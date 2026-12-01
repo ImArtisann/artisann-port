@@ -46,13 +46,22 @@ export const showPhoto = (photo: DeckPhoto, hearts: Hearts): DeckPhoto =>
         }),
     });
 
-/** A heart for the shown photo, counted at once; none when it is hearted or pending already. */
+/**
+ * A heart for the shown photo, counted at once; none when it is hearted or pending already. The
+ * count shown before the heart stays as the floor, so a refusal never shows less than was seen.
+ */
 export const requestHeart = (hearts: Hearts, shown: DeckPhoto): Option.Option<Hearts> => {
     const heart = Option.getOrElse(heartOf(hearts, shown.key), () => unheard);
 
     return shown.hearted || heart.pending !== null
         ? Option.none()
-        : Option.some(withHeart(hearts, shown.key, { ...heart, pending: shown.likes }));
+        : Option.some(
+              withHeart(hearts, shown.key, {
+                  ...heart,
+                  pending: shown.likes,
+                  likes: Math.max(heart.likes, shown.likes),
+              }),
+          );
 };
 
 /** A count the server reported for the photo. */
