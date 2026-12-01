@@ -1,4 +1,4 @@
-import { Command, Component, Head, Router, Subscription } from "@effect/ui";
+import { Command, Component, Head, Router, Subscription, type Renderer } from "@effect/ui";
 import { Html, HtmlHead } from "@effect/ui/html";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -488,3 +488,16 @@ export const App = AppNoDeps.pipe(
         ).pipe(Layer.provideMerge(ScrollMemory.layer)),
     ),
 );
+
+const decodeRootModel = Schema.decodeUnknownEffect(Schema.toCodecJson(AppModel));
+
+/**
+ * The props the server rendered with, read back from the root's Model in the page state, so the
+ * page data ships once. They match because the server runs `init` and no `update`: the Model
+ * still holds the route and the page exactly as `init` copied them from the props.
+ */
+export const appPropsFromState = (state: Renderer.State) =>
+    Effect.map(decodeRootModel(state[`/${AppNoDeps.definition.name}`]), (model): AppProps => ({
+        route: model.route,
+        initialPage: model.page,
+    }));

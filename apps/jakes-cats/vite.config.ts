@@ -13,7 +13,8 @@ const RESOLVED_CLIENT_ASSETS = `\0${CLIENT_ASSETS}`;
 
 /**
  * Gives the Worker the client entry's built file names: read from the client manifest in a
- * build, which therefore builds the client first, and the source files in dev.
+ * build, which therefore builds the client first, and the source files plus the Vite client in
+ * dev.
  */
 const clientAssets = (): Plugin => {
     let config: ResolvedConfig;
@@ -28,8 +29,9 @@ const clientAssets = (): Plugin => {
             if (config.command === "serve")
                 return `export default ${JSON.stringify({
                     entryScript: `/${CLIENT_ENTRY}`,
-                    stylesheets: [],
+                    stylesheets: ["/src/styles.css"],
                     modulePreloads: [],
+                    headScripts: ["/@vite/client"],
                 })};`;
             const manifestPath = manifestOf(config.environments.client!.build.outDir);
             this.addWatchFile(manifestPath);
@@ -48,6 +50,7 @@ const clientAssets = (): Plugin => {
                     (chunk.css ?? []).map((file) => `${config.base}${file}`),
                 ),
                 modulePreloads: imported.map((chunk) => `${config.base}${chunk.file}`),
+                headScripts: [],
             })};`;
         },
     };

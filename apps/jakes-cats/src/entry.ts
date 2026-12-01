@@ -3,7 +3,7 @@ import type { Renderer } from "@effect/ui";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
-import { App } from "./App.ts";
+import { App, appPropsFromState } from "./App.ts";
 import { CatsRoute } from "./routes.ts";
 import "./styles.css";
 
@@ -11,7 +11,7 @@ import "./styles.css";
 const state = JSON.parse(document.getElementById("state")?.textContent ?? "{}") as Renderer.State;
 
 Layer.launch(
-    HtmlHydrate.hydrate(App, HtmlHydrate.decodeProps(App, state), document.body, state).pipe(
+    HtmlHydrate.hydrate(App, appPropsFromState(state), document.body, state).pipe(
         Layer.provide([
             // The app restores its own scroll position once a page's data has loaded.
             BrowserRouter.layer({

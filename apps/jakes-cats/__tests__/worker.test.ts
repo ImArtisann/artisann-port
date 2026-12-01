@@ -2,16 +2,35 @@
  * The Worker's request path against a fake `CATS` binding: what each page answers, and what it
  * forwards, before the browser ever runs.
  */
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { Renderer } from "@effect/ui";
+import { createServer } from "vite";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
+import { appPropsFromState } from "../src/App.ts";
 import type { DeckPayload, LeaderboardPayload, PhotoDetail } from "../src/contracts.ts";
+import { CatsRoute } from "../src/routes.ts";
 import { handleCatsRequest, type ClientAssets } from "../src/ssr.ts";
 import { comment, ID_A, ID_B, photoA, photoB } from "./app-fixtures.ts";
+
+const appRoot = fileURLToPath(new URL("..", import.meta.url));
 
 const assets: ClientAssets = {
     entryScript: "/assets/app-1.js",
     stylesheets: ["/assets/app-1.css"],
     modulePreloads: [],
+    headScripts: [],
 };
+const DevAssetsModule = Schema.Struct({
+    default: Schema.Struct({
+        entryScript: Schema.String,
+        stylesheets: Schema.Array(Schema.String),
+        modulePreloads: Schema.Array(Schema.String),
+        headScripts: Schema.Array(Schema.String),
+    }),
+});
 const visitor = "jc_visitor=v1; Path=/; HttpOnly; Secure; SameSite=Lax";
 
 const fakeCats = (status: (path: string) => number = () => 200) => {
@@ -35,11 +54,11 @@ const fakeCats = (status: (path: string) => number = () => 200) => {
     return { binding, requests };
 };
 
-const get = (path: string, cats = fakeCats(), method = "GET") =>
+const get = (path: string, cats = fakeCats(), method = "GET", client = assets) =>
     handleCatsRequest(
         new Request(`https://jakes.cat${path}`, { method, headers: { cookie: "jc_visitor=v1" } }),
         { CATS: cats.binding },
-        assets,
+        client,
     );
 
 describe("the Cats Worker", () => {
@@ -88,6 +107,25 @@ describe("the Cats Worker", () => {
         expect(html).toContain("So &lt;fluffy&gt; &amp; soft");
     });
 
+    it("ships the page data once and the browser reads its props back from the root Model", async () => {
+        const html = await (await get(`/photos/${ID_A}`)).text();
+        const start = html.indexOf('id="state">') + 'id="state">'.length;
+        // SAFETY: the Worker writes this script from `HtmlServer.serializeState`.
+        const state = JSON.parse(
+            html.slice(start, html.indexOf("</script>", start)),
+        ) as Renderer.State;
+        expect(state["~props"]).toBeUndefined();
+        // Once in the markup, once in the root Model.
+        expect(html.split("fluffy")).toHaveLength(3);
+        const props = await Effect.runPromise(appPropsFromState(state));
+        expect(props.route).toEqual(CatsRoute.Photo({ params: { id: ID_A } }));
+        expect(props.initialPage).toMatchObject({ path: `/photos/${ID_A}`, phase: "Ready" });
+        expect(props.initialPage.detail).toEqual({
+            photo: photoA,
+            comments: [comment(1, "So <fluffy> & soft")],
+        });
+    });
+
     it("answers 404 for unknown paths and missing photos, and 503 when the backend fails", async () => {
         const unknown = await get("/nope");
         expect(unknown.status).toBe(404);
@@ -124,5 +162,29 @@ describe("the Cats Worker", () => {
         expect(head.status).toBe(200);
         expect(head.headers.get("set-cookie")).toBe(visitor);
         expect(await head.text()).toBe("");
+    });
+
+    it("links the source stylesheet and the Vite client in the dev document", async () => {
+        const server = await createServer({
+            root: appRoot,
+            configFile: resolve(appRoot, "vite.config.ts"),
+            logLevel: "silent",
+            appType: "custom",
+            server: { middlewareMode: true, hmr: false, ws: false },
+        });
+        try {
+            const loaded = Schema.decodeUnknownSync(DevAssetsModule)(
+                await server.ssrLoadModule("virtual:cats/client-assets"),
+            );
+            const html = await (await get("/", fakeCats(), "GET", loaded.default)).text();
+            const head = html.slice(0, html.indexOf("</head>"));
+            expect(head).toContain('<link rel="stylesheet" crossorigin href="/src/styles.css">');
+            expect(head).toContain('<script type="module" src="/@vite/client"></script>');
+            expect(html).toContain(
+                '<script type="module" crossorigin src="/src/entry.ts"></script>',
+            );
+        } finally {
+            await server.close();
+        }
     });
 });

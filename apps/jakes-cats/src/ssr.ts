@@ -26,6 +26,8 @@ export interface ClientAssets {
     readonly entryScript: string;
     readonly stylesheets: ReadonlyArray<string>;
     readonly modulePreloads: ReadonlyArray<string>;
+    /** Module scripts at the end of `<head>`: the Vite client in dev. */
+    readonly headScripts: ReadonlyArray<string>;
 }
 
 const DESCRIPTION = "Swipe through Jake's cat photos, heart the good ones, and leave a note.";
@@ -69,6 +71,9 @@ export const renderDocument = (rendered: HtmlServer.Rendered<unknown>, assets: C
         ),
         ...assets.stylesheets.map(
             (href) => `<link rel="stylesheet" crossorigin href="${escapeAttribute(href)}">`,
+        ),
+        ...assets.headScripts.map(
+            (src) => `<script type="module" src="${escapeAttribute(src)}"></script>`,
         ),
         `</head><body${rendered.bodyAttributes === "" ? "" : ` ${rendered.bodyAttributes}`}>${rendered.html}`,
         `<script type="application/json" id="state">${HtmlServer.serializeState(rendered.state)}</script>`,
@@ -117,11 +122,7 @@ export const handleCatsRequest = (
                 cookie: request.headers.get("cookie") ?? "",
                 onSetCookie: (cookie) => cookies.push(cookie),
             }).pipe(Effect.catch(() => Effect.succeed(pageFailure(route, now))));
-            const rendered = yield* HtmlServer.renderToHtml(
-                App,
-                { route, initialPage },
-                { includeProps: true },
-            );
+            const rendered = yield* HtmlServer.renderToHtml(App, { route, initialPage });
             const headers = new Headers({
                 "cache-control": "private, no-store",
                 "content-type": "text/html; charset=utf-8",
