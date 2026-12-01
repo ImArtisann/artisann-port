@@ -6,6 +6,7 @@ import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { loadPage } from "../src/page.ts";
 
 const ID = "123456789012345678";
+
 const photo = {
     key: `cats/${ID}.webp`,
     url: `https://assets.artisann.dev/cats/${ID}.webp`,
@@ -22,10 +23,12 @@ const load = (path: string, requested: Array<string>) =>
                     HttpClient.make((request, url) =>
                         Effect.sync(() => {
                             requested.push(url.pathname);
+
                             const body =
                                 url.pathname === "/api/top"
                                     ? { entries: [{ rank: 1, photo }] }
                                     : { photo, comments: [] };
+
                             return HttpClientResponse.fromWeb(request, Response.json(body));
                         }),
                     ),

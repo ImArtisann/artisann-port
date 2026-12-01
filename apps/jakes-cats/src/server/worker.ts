@@ -6,8 +6,10 @@ import { Cats } from "@artisann-port/cats-domain/cats.model";
 import { CatsApi } from "@artisann-port/cats-domain/cats.api";
 import { DEFAULT_ASSETS_HOST } from "@artisann-port/assets/config";
 import * as Config from "effect/Config";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
@@ -15,7 +17,7 @@ import type { CatsWorkerEnv } from "../env.ts";
 import { Likes } from "./database.ts";
 import { handleCatsRequest, jsonResponse } from "./http.ts";
 import { authorityMode } from "./hearts-service.ts";
-import { makeServerLayer } from "./layer.ts";
+import { CatsServerLive } from "./layer.ts";
 import { PhotoIndexLive } from "./photo-index.ts";
 import { resolveVisitor } from "./visitor.ts";
 
@@ -27,6 +29,7 @@ export default class CatsBackend extends Cloudflare.Worker<CatsBackend>()(
     "CatsBackend",
     Effect.gen(function* () {
         const likes = yield* Likes;
+
         return {
             main: import.meta.url,
             env: {
@@ -44,8 +47,12 @@ export default class CatsBackend extends Cloudflare.Worker<CatsBackend>()(
     }),
     Effect.gen(function* () {
         const publicApi = yield* CatsApi;
-        const photo = yield* Photo;
-        const projection = yield* PhotoIndex.Progress;
+
+        // Handlers may require only Worker services, so they reach this isolate's Domain model here.
+        const domain = Context.make(Photo, yield* Photo).pipe(
+            Context.add(PhotoIndex.Progress, yield* PhotoIndex.Progress),
+        );
+
         return {
             fetch: Effect.gen(function* () {
                 const current = yield* HttpServerRequest.HttpServerRequest;
@@ -54,27 +61,34 @@ export default class CatsBackend extends Cloudflare.Worker<CatsBackend>()(
                 // SAFETY: CatsBackend's env plus the stack's native bindings define this exact surface.
                 const env = native as CatsWorkerEnv;
                 const path = new URL(request.url).pathname;
+
                 if (path === "/api/domain" || path.startsWith("/api/domain/")) {
                     const mode = yield* authorityMode(env.LIKES);
+
                     const response =
                         mode === "domain"
                             ? yield* publicApi.fetch
                             : HttpServerResponse.fromWeb(
                                   jsonResponse({ message: "Hearts unavailable" }, 503),
                               );
+
                     const visitor = resolveVisitor(request);
-                    return visitor.cookie === null
-                        ? response
-                        : HttpServerResponse.setHeader(response, "set-cookie", visitor.cookie);
+
+                    return Option.match(visitor.cookie, {
+                        onNone: () => response,
+                        onSome: (cookie) =>
+                            HttpServerResponse.setHeader(response, "set-cookie", cookie),
+                    });
                 }
+
                 const response = yield* handleCatsRequest(
                     request,
                     Redacted.make(env.CONTENT_WRITER_TOKEN),
-                ).pipe(Effect.provide(makeServerLayer(env)));
+                ).pipe(Effect.provide(CatsServerLive));
+
                 return HttpServerResponse.fromWeb(response);
             }).pipe(
-                Effect.provideService(Photo, photo),
-                Effect.provideService(PhotoIndex.Progress, projection),
+                Effect.provideContext(domain),
                 Effect.catchCause(() =>
                     Effect.succeed(
                         HttpServerResponse.fromWeb(
