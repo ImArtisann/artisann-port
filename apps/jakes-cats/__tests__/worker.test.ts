@@ -15,12 +15,14 @@ import * as Stream from "effect/Stream";
 import * as HttpClient from "effect/http/HttpClient";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { AppNoDeps, HeartPhoto, ReadHeart, RestoreScroll } from "../src/App.ts";
+import { CommentWriter } from "../src/comments/services/CommentWriter.ts";
 import type { DeckPayload, LeaderboardPayload, PhotoDetail } from "../src/domain/Contracts.ts";
 import type * as PagesSource from "../src/entry.server.ts";
 import { PhotoCountsFeed } from "../src/photos/services/PhotoCountsFeed.ts";
 import { AppRoute, resolveAppUrl, routerUrl } from "../src/routes.ts";
 import { ScrollMemory } from "../src/scroll/services/ScrollMemory.ts";
 import type * as WorkerSource from "../src/worker.ts";
+import type { CatsWorkerEnv } from "../src/worker.ts";
 import { comment, homeRoute, ID_A, ID_B, photoA, photoB } from "./fixtures.ts";
 
 type WorkerModule = typeof WorkerSource;
@@ -37,6 +39,7 @@ let worker: WorkerModule["default"];
 
 let pages: PagesModule;
 
+// A cold Vite transform of the whole app can take seconds while the rest of the suite runs.
 beforeAll(async () => {
     vite = await createServer({
         root: appRoot,
@@ -49,7 +52,7 @@ beforeAll(async () => {
     worker = ((await vite.ssrLoadModule("/src/worker.ts")) as WorkerModule).default;
     // SAFETY: as above.
     pages = (await vite.ssrLoadModule("/src/entry.server.ts")) as PagesModule;
-});
+}, 60_000);
 
 afterAll(() => vite.close());
 
@@ -87,9 +90,59 @@ const fakeCats = (status: (path: string) => number = () => 200) => {
     return { binding, requests };
 };
 
-const send = (request: Request, cats = fakeCats()) => worker.fetch(request, { CATS: cats.binding });
+/** A backend that answers every call with `respond`. */
+const answering = (respond: () => Response) => ({
+    binding: { fetch: () => Promise.resolve(respond()) },
+});
 
-const get = (path: string, cats = fakeCats(), method = "GET") =>
+/**
+ * The page response for the app rendered over `scroll` and `http`: the root needs `scroll`, and
+ * the pages fetch through `http`.
+ */
+const renderedResponse = async (
+    scroll: Layer.Layer<ScrollMemory>,
+    http: HttpClient.HttpClient = HttpClient.make(() => Effect.die("unused")),
+) => {
+    const app = AppNoDeps.pipe(
+        Component.provide(
+            Layer.mergeAll(
+                HeartPhoto.toLayer(() => Effect.die("unused")),
+                ReadHeart.toLayer(() => Effect.die("unused")),
+                RestoreScroll.toLayer(() => Effect.void),
+                Layer.succeed(PhotoCountsFeed, { watch: () => Stream.empty }),
+                Layer.succeed(CommentWriter, { post: () => Effect.die("unused") }),
+                scroll,
+            ),
+        ),
+    );
+
+    const rendered = await Effect.runPromise(
+        HtmlServer.renderToHtml(app, { route: homeRoute }).pipe(
+            Effect.provide([
+                Router.static({ routes: AppRoute, url: "/" }),
+                Layer.succeed(HttpClient.HttpClient, http),
+            ]),
+        ),
+    );
+
+    return {
+        rendered,
+        response: pages.pageResponse(rendered, {
+            cookies: [visitor],
+            vary: Option.none(),
+            document: () => "unused",
+        }),
+    };
+};
+
+const send = (request: Request, cats: { readonly binding: CatsWorkerEnv["CATS"] } = fakeCats()) =>
+    worker.fetch(request, { CATS: cats.binding });
+
+const get = (
+    path: string,
+    cats: { readonly binding: CatsWorkerEnv["CATS"] } = fakeCats(),
+    method = "GET",
+) =>
     send(
         new Request(`https://jakes.cat${path}`, { method, headers: { cookie: "jc_visitor=v1" } }),
         cats,
@@ -264,37 +317,11 @@ describe("the Cats Worker", () => {
     });
 
     it("answers a bare 500 when the app itself fails to render", async () => {
-        const broken = AppNoDeps.pipe(
-            Component.provide(
-                Layer.mergeAll(
-                    HeartPhoto.toLayer(() => Effect.die("unused")),
-                    ReadHeart.toLayer(() => Effect.die("unused")),
-                    RestoreScroll.toLayer(() => Effect.void),
-                    Layer.succeed(PhotoCountsFeed, { watch: () => Stream.empty }),
-                    Layer.effect(ScrollMemory, Effect.die(new Error("secret cause"))),
-                ),
-            ),
+        const { rendered, response } = await renderedResponse(
+            Layer.effect(ScrollMemory, Effect.die(new Error("secret cause"))),
         );
 
-        const rendered = await Effect.runPromise(
-            HtmlServer.renderToHtml(broken, { route: homeRoute }).pipe(
-                Effect.provide([
-                    Router.static({ routes: AppRoute, url: "/" }),
-                    Layer.succeed(
-                        HttpClient.HttpClient,
-                        HttpClient.make(() => Effect.die("unused")),
-                    ),
-                ]),
-            ),
-        );
-
-        const response = pages.pageResponse(rendered, {
-            route: homeRoute,
-            outcome: "Answered",
-            cookies: [visitor],
-            vary: Option.none(),
-            document: () => "unused",
-        });
+        expect(rendered.model).toBeUndefined();
 
         expect(response.status).toBe(500);
         expect(response.headers.get("cache-control")).toBe("private, no-store");
@@ -305,6 +332,59 @@ describe("the Cats Worker", () => {
         expect(body).toContain("Something went wrong showing this page.");
         expect(body).not.toContain("secret cause");
         expect(body).not.toContain('id="state"');
+    });
+
+    it("answers a bare 500 when the page below a working root fails", async () => {
+        const { rendered, response } = await renderedResponse(
+            Layer.succeed(ScrollMemory, { track: Stream.never, restore: () => Effect.void }),
+            // Every page's `CatsApi` fails to build on this client; the root builds no `CatsApi`.
+            new Proxy(
+                HttpClient.make(() => Effect.die("unused")),
+                {
+                    get: () => {
+                        throw new Error("secret cause");
+                    },
+                },
+            ),
+        );
+
+        // The root rendered; the home page below it did not.
+        expect(rendered.model).toMatchObject({ route: homeRoute });
+        expect(rendered.failures.map(({ path }) => path)).toEqual(["/App/HomePage[0]"]);
+
+        expect(response.status).toBe(500);
+        expect(response.headers.get("cache-control")).toBe("private, no-store");
+        expect(response.headers.get("set-cookie")).toBe(visitor);
+
+        const body = await response.text();
+
+        expect(body).toContain("Something went wrong showing this page.");
+        expect(body).not.toContain("secret cause");
+    });
+
+    it("answers 503 when the backend's answer doesn't decode", async () => {
+        const emptyLeaderboard = await get(
+            "/top",
+            answering(() => Response.json({}, { headers: { "set-cookie": visitor } })),
+        );
+
+        expect(emptyLeaderboard.status).toBe(503);
+        expect(emptyLeaderboard.headers.get("set-cookie")).toBe(visitor);
+        expect(emptyLeaderboard.headers.get("cache-control")).toBe("private, no-store");
+        expect(await emptyLeaderboard.text()).toContain("The leaderboard is napping.");
+
+        const malformed = await get(
+            `/photos/${ID_A}`,
+            answering(
+                () =>
+                    new Response("{", {
+                        headers: { "content-type": "application/json" },
+                    }),
+            ),
+        );
+
+        expect(malformed.status).toBe(503);
+        expect(await malformed.text()).toContain("Try again");
     });
 
     it("forwards /api requests to the backend untouched, before any rendering", async () => {

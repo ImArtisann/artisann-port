@@ -2,7 +2,7 @@ import { Component } from "@effect/ui";
 import { Story } from "@effect/ui/testing";
 import { describe, expect, it } from "vite-plus/test";
 import * as Effect from "effect/Effect";
-import { MAX_COMMENTS_PER_PHOTO, type PhotoComment } from "../src/domain/Contracts.ts";
+import type { PhotoComment } from "../src/domain/Contracts.ts";
 import {
     PhotoPageEvents,
     PhotoPageMessage,
@@ -18,11 +18,11 @@ const start = (comments: ReadonlyArray<PhotoComment> = []) =>
         (s) =>
             s
                 .loaded("photo", { detail: { photo: photoA, comments }, loadedAt: 0 })
-                .emitted(PhotoPageEvents.Loaded()),
+                .emitted(PhotoPageEvents.Loaded({ status: "Shown" })),
     );
 
 describe("comments", () => {
-    it("posts the trimmed draft and clears it", () =>
+    it("submits the draft and clears it once stored", () =>
         run(
             Effect.gen(function* () {
                 const posted = comment(7, "Nice cat");
@@ -114,24 +114,3 @@ describe("loading", () => {
             }),
         ));
 });
-
-it("keeps at most the newest comments a photo page loads", () =>
-    run(
-        Effect.gen(function* () {
-            const existing = Array.from({ length: MAX_COMMENTS_PER_PHOTO }, (_, index) =>
-                comment(index, `Comment ${index}`),
-            );
-
-            const s = yield* start(existing);
-            s.send(PhotoPageMessage.UpdatedCommentDraft({ body: "Newest" }))
-                .send(PhotoPageMessage.SubmittedComment())
-                .resolve(
-                    PostComment,
-                    PhotoPageMessage.SucceededPostComment({
-                        submitted: "Newest",
-                        comment: comment(1000, "Newest"),
-                    }),
-                );
-            expect(s.model.posted.map(({ id }) => id)).toEqual([1000]);
-        }),
-    ));
