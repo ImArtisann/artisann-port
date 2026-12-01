@@ -358,17 +358,21 @@ in the document head in `apps/web/src/ssr.ts` pointing to
 injection fails with "Could not find Turnscript tag." The composer requires both
 a public site key and `PUBLIC_NOTES_COMPOSER=enabled`.
 
-Traks analytics (<https://traks.dev/docs>) loads from `ssr.ts`. Its queue stub
-and `https://analytics-collect.artisann.dev/t.js` appear only when the build has
-`TRAKS_SITE_KEY`, which is public by design. CI reads it from Actions secrets.
-The key accepts the registered domain, subdomains, and localhost. Custom events
-use `window.traks(name, props?, value?)`.
+Traks analytics (<https://traks.dev/docs>) loads from the document head in
+`ssr.ts`. Its queue stub and `https://analytics-collect.artisann.dev/t.js`
+appear only when the build has `TRAKS_SITE_KEY`, which is public by design.
+`worker.ts` reads the key and `PUBLIC_ASSETS_HOST` at build time and passes them
+to `ssr.ts` as `DocumentSettings`. CI reads the key from Actions secrets. The
+key accepts the registered domain, subdomains, and localhost. Custom events use
+`window.traks(name, props?, value?)`.
 
 Preserve the incumbent design, initial HTML, metadata, routes, accessibility,
-loading states, and failure states. Portfolio stays prerendered. Cats stays
-request-rendered with `private, no-store` HTML and `jc_visitor` propagation.
-Effect UI is experimental. Its server rendering and hydration are accepted
-risks, not proof of Cloudflare runtime behavior.
+loading states, and failure states. Portfolio stays prerendered; its page state
+carries the render props (`includeProps`), and `entry.ts` hydrates from them
+with `HtmlHydrate.decodeProps`. Cats stays request-rendered with
+`private, no-store` HTML and `jc_visitor` propagation. Effect UI is
+experimental. Its server rendering and hydration are accepted risks, not proof
+of Cloudflare runtime behavior.
 
 ## Important files
 
@@ -407,8 +411,11 @@ Application composition starts in these files.
 
 - `package.json`, `vite.config.ts`, `lefthook.yaml`
 - `apps/web/vite.config.ts` builds the client, then the Worker, and prerenders
-  `/` through the built Worker. `apps/jakes-cats/vite.config.ts` builds the
-  client, then the Worker.
+  `/` through the built Worker. Standalone `vite` answers pages through the
+  Worker's handler; under `alchemy dev`, where
+  `ALCHEMY_CLOUDFLARE_VITE_INJECTED=1`, the Cloudflare plugin runs the Worker
+  instead. `vite preview` serves the prerendered `index.html` at `/`.
+  `apps/jakes-cats/vite.config.ts` builds the client, then the Worker.
 - `alchemy.run.ts`, `packages/presence/alchemy.run.ts`,
   `packages/assets/alchemy.run.ts`, `apps/jakes-cats/alchemy.run.ts`,
   `stacks/github.ts`

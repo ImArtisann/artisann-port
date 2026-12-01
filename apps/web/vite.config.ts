@@ -104,7 +104,10 @@ const workerEntryFile = (
     return entry.fileName;
 };
 
-/** Answers a dev request with the Worker's own handler, loaded through Vite. */
+/**
+ * Answers a standalone dev request with the Worker's own handler, loaded through Vite. Under
+ * `alchemy dev` the injected Cloudflare plugin runs the Worker in workerd instead.
+ */
 const devPages = (): Plugin => ({
     name: "portfolio:dev-pages",
     configureServer: (server) => () => {
@@ -127,6 +130,21 @@ const devPages = (): Plugin => ({
                     outgoing.end(Buffer.from(await response.arrayBuffer()));
                 })
                 .catch(next);
+        });
+    },
+});
+
+/**
+ * With `appType: "custom"`, `vite preview` serves `dist/client` without an HTML fallback, so `/`
+ * would 404. Send it to the prerendered page, as Cloudflare's assets do; other paths keep theirs.
+ */
+const previewHome = (): Plugin => ({
+    name: "portfolio:preview-home",
+    configurePreviewServer: (server) => {
+        server.middlewares.use((incoming: IncomingMessage, _outgoing, next) => {
+            const url = incoming.url ?? "/";
+            if (url === "/" || url.startsWith("/?")) incoming.url = `/index.html${url.slice(1)}`;
+            next();
         });
     },
 });
@@ -177,7 +195,12 @@ export default defineConfig(({ mode }) => {
                 },
             },
         },
-        plugins: [tailwindcss(), clientAssets(), devPages()],
+        plugins: [
+            tailwindcss(),
+            clientAssets(),
+            process.env.ALCHEMY_CLOUDFLARE_VITE_INJECTED === "1" ? null : devPages(),
+            previewHome(),
+        ],
         envPrefix: ["VITE_", "PUBLIC_"],
         define: { "import.meta.env.TRAKS_SITE_KEY": JSON.stringify(env.TRAKS_SITE_KEY ?? "") },
         server: {

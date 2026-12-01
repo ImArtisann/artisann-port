@@ -1,6 +1,6 @@
 import type { SiteContent } from "@artisann-port/portfolio-domain/content";
 import { requireAssetPath } from "@artisann-port/assets/urls";
-import { Command, Component, Head, Subscription, type Renderer } from "@effect/ui";
+import { Command, Component, Head, Subscription } from "@effect/ui";
 import { Html, HtmlHead } from "@effect/ui/html";
 import {
     ArrowUpRight01Icon,
@@ -24,10 +24,8 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
-import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { PortfolioHttp, portfolioHttpLayer } from "../lib/api-client.ts";
-import { NOTES_SETTINGS } from "../lib/notes-settings.ts";
 import { projectImageSource } from "../lib/project-image.ts";
 import { Gallery } from "./gallery.ts";
 import { GetGithubActivity, GetWeather, LivePresence, PublishedContentFeed } from "./live-data.ts";
@@ -696,19 +694,3 @@ export const Portfolio = PortfolioNoDeps.pipe(
         ).pipe(Layer.provideMerge(portfolioHttpLayer(""))),
     ),
 );
-
-const decodeRootModel = Schema.decodeUnknownEffect(Schema.toCodecJson(PortfolioModel));
-
-/**
- * The props the server rendered with, read back from the root's Model in the page state, so
- * the content ships once. They match because the server runs `init` and no `update`.
- */
-export const portfolioPropsFromState = (state: Renderer.State) =>
-    Effect.map(
-        decodeRootModel(state[`/${PortfolioNoDeps.definition.name}`]),
-        (model): PortfolioProps => ({
-            initialContent: model.content,
-            initialYear: model.year,
-            ...NOTES_SETTINGS,
-        }),
-    );
