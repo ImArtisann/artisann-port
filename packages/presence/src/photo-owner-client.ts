@@ -47,9 +47,9 @@ export interface PhotoOwnerUploadInput extends Schema.Schema.Type<typeof UploadI
 
 export type PhotoOwnerDeletionInput = typeof DeleteInput.Type;
 
-export type PhotoOwnerUploadReceipt = typeof UploadReceipt.Type;
+export type PhotoOwnerUploadReceipt = UploadReceipt;
 
-export type PhotoOwnerDeletionReceipt = typeof DeleteReceipt.Type;
+export type PhotoOwnerDeletionReceipt = DeleteReceipt;
 
 const uncertain = () => new PhotoMutationError({ reason: "Uncertain", outcome: "unknown" });
 
@@ -122,7 +122,7 @@ export class PhotoOwnerClient extends Context.Service<
 
         const upload = Effect.fn("PhotoOwner.upload")(
             function* (input: PhotoOwnerUploadInput) {
-                yield* Schema.decodeUnknownEffect(UploadInput)(input).pipe(
+                yield* Schema.decodeEffect(UploadInput)(input).pipe(
                     Effect.tapError((error) =>
                         Effect.logWarning("PhotoOwner.upload failed", error._tag),
                     ),
@@ -169,7 +169,7 @@ export class PhotoOwnerClient extends Context.Service<
 
         const deletePhoto = Effect.fn("PhotoOwner.delete")(
             function* (input: PhotoOwnerDeletionInput) {
-                yield* Schema.decodeUnknownEffect(DeleteInput)(input).pipe(
+                yield* Schema.decodeEffect(DeleteInput)(input).pipe(
                     Effect.tapError((error) =>
                         Effect.logWarning("PhotoOwner.delete failed", error._tag),
                     ),

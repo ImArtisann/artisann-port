@@ -41,10 +41,10 @@ const SHARD_COUNT = 1;
 const GUILD_TEXT_CHANNEL = 0;
 
 /** Startup identity verification failed for a named variable. */
-export class BotStartupError extends Schema.TaggedError<BotStartupError>()(
-    "Discord.BotStartupError",
-    { variable: Schema.String, issue: Schema.String },
-) {}
+export class BotStartupError extends Schema.TaggedError<
+    BotStartupError,
+    { readonly brand: unique symbol }
+>()("Discord.BotStartupError", { variable: Schema.String, issue: Schema.String }) {}
 
 /** dfx config built from the strict BotConfig service. */
 export const discordConfigFromBotConfig: Layer.Layer<

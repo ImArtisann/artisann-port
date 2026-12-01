@@ -78,13 +78,13 @@ export interface PhotoUploadInput {
     readonly bytes: Uint8Array;
     readonly operationId: string;
     readonly mode: PhotoUploadMode;
-    readonly actor: typeof PhotoWriter.Type;
+    readonly actor: PhotoWriter;
 }
 
 export interface PhotoDeletionInput {
     readonly key: string;
     readonly operationId: string;
-    readonly actor: typeof PhotoWriter.Type;
+    readonly actor: PhotoWriter;
     readonly expectedEtag?: string;
     /** Only an object written by this upload operation may be deleted. */
     readonly expectedUploadOperationId?: string;
@@ -126,7 +126,7 @@ export const PhotoReconciliationRequest = Schema.Union([
 ]);
 
 export type PhotoReconciliationInput = typeof PhotoReconciliationRequest.Type & {
-    readonly actor: typeof PhotoWriter.Type;
+    readonly actor: PhotoWriter;
 };
 
 export const PhotoReconciliationResult = Schema.Struct({
@@ -191,10 +191,69 @@ const digestBytes = Effect.fn("Photos.digest")(function* (bytes: Uint8Array) {
     return hex;
 });
 
+/** The published URL of an upload that passes every check made before its operation begins. */
+const validateUpload = Effect.fn("PhotosService.validateUpload")(function* (
+    input: PhotoUploadInput,
+    host: string,
+) {
+    const { key, tag, bytes, operationId, mode, actor } = input;
+
+    if (
+        !isManagedKey(key) ||
+        !isPhotoTag(tag) ||
+        !key.startsWith(`${tag}/`) ||
+        !isOperationId(operationId) ||
+        !isWriter(actor) ||
+        (mode !== "create-only" && mode !== "replace")
+    ) {
+        return yield* new PhotoMutationError({ reason: "InvalidKey", outcome: "not-applied" });
+    }
+
+    if (bytes.byteLength > PHOTO_WRITER_MAX_BYTES) {
+        return yield* new PhotoMutationError({ reason: "TooLarge", outcome: "not-applied" });
+    }
+
+    if (!isWebp(bytes)) {
+        return yield* new PhotoMutationError({ reason: "InvalidImage", outcome: "not-applied" });
+    }
+
+    const published = photoUrl(key, host);
+
+    if (Option.isNone(published))
+        return yield* new PhotoMutationError({ reason: "Unavailable", outcome: "not-applied" });
+
+    return published.value;
+});
+
+function isValidDeletion(input: PhotoDeletionInput): boolean {
+    return (
+        isManagedKey(input.key) &&
+        isOperationId(input.operationId) &&
+        isWriter(input.actor) &&
+        input.expectedEtag !== "" &&
+        (input.expectedUploadOperationId === undefined ||
+            isOperationId(input.expectedUploadOperationId))
+    );
+}
+
+/** The stored object is not the one the deletion prepared for, or not the one its caller expects. */
+function deletionTargetChanged(
+    object: PhotoStoredObject,
+    prepared: PhotoOperationState,
+    input: PhotoDeletionInput,
+): boolean {
+    return (
+        object.etag !== prepared.deletionEtag ||
+        (input.expectedEtag !== undefined && object.etag !== input.expectedEtag) ||
+        (input.expectedUploadOperationId !== undefined &&
+            object.customMetadata?.photoOperationId !== input.expectedUploadOperationId)
+    );
+}
+
 function reconciliationResult(
     key: string,
     operationId: string,
-    operation: typeof PhotoOperationState.Type,
+    operation: PhotoOperationState,
     stored: Option.Option<PhotoStoredObject>,
 ): PhotoReconciliationResult {
     const request = operation.request;
@@ -275,43 +334,7 @@ export class PhotosService extends Context.Service<
 
         const upload = Effect.fn("PhotosService.upload")(function* (input: PhotoUploadInput) {
             const { key, tag, bytes, operationId, mode, actor } = input;
-
-            if (
-                !isManagedKey(key) ||
-                !isPhotoTag(tag) ||
-                !key.startsWith(`${tag}/`) ||
-                !isOperationId(operationId) ||
-                !isWriter(actor) ||
-                (mode !== "create-only" && mode !== "replace")
-            ) {
-                return yield* new PhotoMutationError({
-                    reason: "InvalidKey",
-                    outcome: "not-applied",
-                });
-            }
-
-            if (bytes.byteLength > PHOTO_WRITER_MAX_BYTES) {
-                return yield* new PhotoMutationError({
-                    reason: "TooLarge",
-                    outcome: "not-applied",
-                });
-            }
-
-            if (!isWebp(bytes)) {
-                return yield* new PhotoMutationError({
-                    reason: "InvalidImage",
-                    outcome: "not-applied",
-                });
-            }
-
-            const published = photoUrl(key, config.assetsHost);
-
-            if (Option.isNone(published))
-                return yield* new PhotoMutationError({
-                    reason: "Unavailable",
-                    outcome: "not-applied",
-                });
-            const url = published.value;
+            const url = yield* validateUpload(input, config.assetsHost);
             const digest = yield* digestBytes(bytes);
 
             const { operation: state, execute } = yield* domain.begin(
@@ -475,14 +498,7 @@ export class PhotosService extends Context.Service<
         ) {
             const { key, operationId, actor, expectedEtag, expectedUploadOperationId } = input;
 
-            if (
-                !isManagedKey(key) ||
-                !isOperationId(operationId) ||
-                !isWriter(actor) ||
-                expectedEtag === "" ||
-                (expectedUploadOperationId !== undefined &&
-                    !isOperationId(expectedUploadOperationId))
-            ) {
+            if (!isValidDeletion(input)) {
                 return yield* new PhotoMutationError({
                     reason: "InvalidKey",
                     outcome: "not-applied",
@@ -547,14 +563,7 @@ export class PhotosService extends Context.Service<
                 return { key, operationId };
             }
 
-            const object = current.value;
-
-            if (
-                object.etag !== prepared.deletionEtag ||
-                (expectedEtag !== undefined && object.etag !== expectedEtag) ||
-                (expectedUploadOperationId !== undefined &&
-                    object.customMetadata?.photoOperationId !== expectedUploadOperationId)
-            ) {
+            if (deletionTargetChanged(current.value, prepared, input)) {
                 yield* domain.complete(key, operationId, state.generation, ChangedOutcome.make({}));
 
                 return yield* new PhotoMutationError({
@@ -589,9 +598,7 @@ export class PhotosService extends Context.Service<
                     });
                 }
 
-                const request = yield* Schema.decodeUnknownEffect(PhotoReconciliationRequest)(
-                    input,
-                ).pipe(
+                const request = yield* Schema.decodeEffect(PhotoReconciliationRequest)(input).pipe(
                     Effect.tapError((error) =>
                         Effect.logWarning("PhotosService.reconcile failed", error._tag),
                     ),

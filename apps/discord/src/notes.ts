@@ -28,6 +28,7 @@ import {
     parseDiscordWebhookUrl,
     parseNoteCustomId,
     NoteSubmissionId,
+    type NoteReviewPayload,
 } from "@artisann-port/presence/notes";
 import type { BotConfigService } from "./config.ts";
 import { BotConfig } from "./config.ts";
@@ -45,15 +46,15 @@ import {
 } from "./interaction-jobs.ts";
 
 /** Startup validation refused the configured notes webhook. */
-export class NotesWebhookError extends Schema.TaggedError<NotesWebhookError>()(
-    "Discord.NotesWebhookError",
-    {
-        /** Which configuration field failed; never the secret value. */
-        field: Schema.String,
-        /** Sanitized reason tag, safe to log and to show the owner. */
-        reason: Schema.String,
-    },
-) {}
+export class NotesWebhookError extends Schema.TaggedError<
+    NotesWebhookError,
+    { readonly brand: unique symbol }
+>()("Discord.NotesWebhookError", {
+    /** Which configuration field failed; never the secret value. */
+    field: Schema.String,
+    /** Sanitized reason tag, safe to log and to show the owner. */
+    reason: Schema.String,
+}) {}
 
 /** The moderation services one decision job is serialized through. */
 export interface NoteModerationService {
@@ -172,6 +173,61 @@ const writerRefusalMessage = (
         : "Rejection failed; try again.";
 };
 
+/** Publish a pending note; only an approval storage accepted finalizes the message. */
+const publishApproval = (input: DecisionJobInput, payload: NoteReviewPayload) =>
+    Effect.gen(function* () {
+        const approval: NoteApproval = {
+            id: payload.id,
+            name: Option.fromNullishOr(payload.name),
+            body: payload.body,
+            submittedAt: payload.submittedAt,
+        };
+
+        const approved = yield* Effect.result(input.content.approveNote(approval));
+
+        if (Result.isFailure(approved)) {
+            // Publication refused (capacity, conflict) or uncertain:
+            // controls remain, nothing was finalized, and a retry
+            // re-consults the authoritative writer. The owner learns
+            // why through an ephemeral followup.
+            yield* reportOwner(input, writerRefusalMessage("approve", approved.failure));
+            yield* logDecisionFailure(
+                "approve",
+                Schema.is(BotStorageError)(approved.failure)
+                    ? `status-${approved.failure.status ?? "unknown"}`
+                    : approved.failure._tag,
+            );
+
+            return;
+        }
+
+        yield* finalizeMessage(input, "approved");
+    });
+
+/** Reject a pending note; an id storage already published stays labeled approved. */
+const recordRejection = (input: DecisionJobInput, payload: NoteReviewPayload) =>
+    Effect.gen(function* () {
+        const rejected = yield* Effect.result(input.content.rejectNote(payload.id));
+
+        if (Result.isFailure(rejected)) {
+            yield* reportOwner(input, writerRefusalMessage("reject", rejected.failure));
+            // rejectNote fails only with BotStorageError, so its status is always the reason.
+            yield* logDecisionFailure("reject", `status-${rejected.failure.status ?? "unknown"}`);
+
+            return;
+        }
+
+        if (rejected.success === "already-approved") {
+            // The durable decision for this id is approval: the message must
+            // never display Rejected.
+            yield* finalizeMessage(input, "approved");
+
+            return;
+        }
+
+        yield* finalizeMessage(input, "rejected");
+    });
+
 /**
  * Run one decision against the freshly fetched source message. Every
  * failure mode is fail-closed: the review controls stay usable, nothing is
@@ -233,80 +289,17 @@ const decisionJob = (input: DecisionJobInput) =>
             return;
         }
 
-        if (input.action === "approve") {
-            if (payload.state === "approved") {
-                yield* finalizeMessage(input, "approved");
-
-                return;
-            }
-
-            if (payload.state === "rejected") {
-                yield* finalizeMessage(input, "rejected");
-
-                return;
-            }
-
-            const approval: NoteApproval = {
-                id: payload.id,
-                name: Option.fromNullishOr(payload.name),
-                body: payload.body,
-                submittedAt: payload.submittedAt,
-            };
-
-            const approved = yield* Effect.result(input.content.approveNote(approval));
-
-            if (Result.isFailure(approved)) {
-                // Publication refused (capacity, conflict) or uncertain:
-                // controls remain, nothing was finalized, and a retry
-                // re-consults the authoritative writer. The owner learns
-                // why through an ephemeral followup.
-                yield* reportOwner(input, writerRefusalMessage("approve", approved.failure));
-                yield* logDecisionFailure(
-                    "approve",
-                    Schema.is(BotStorageError)(approved.failure)
-                        ? `status-${approved.failure.status ?? "unknown"}`
-                        : approved.failure._tag,
-                );
-
-                return;
-            }
-
-            yield* finalizeMessage(input, "approved");
+        if (payload.state !== "pending") {
+            // A durable decision already exists: the message shows it, whichever button was
+            // clicked, and storage is not consulted again.
+            yield* finalizeMessage(input, payload.state);
 
             return;
         }
 
-        if (payload.state === "rejected") {
-            yield* finalizeMessage(input, "rejected");
-
-            return;
-        }
-
-        if (payload.state === "approved") {
-            yield* finalizeMessage(input, "approved");
-
-            return;
-        }
-
-        const rejected = yield* Effect.result(input.content.rejectNote(payload.id));
-
-        if (Result.isFailure(rejected)) {
-            yield* reportOwner(input, writerRefusalMessage("reject", rejected.failure));
-            // rejectNote fails only with BotStorageError, so its status is always the reason.
-            yield* logDecisionFailure("reject", `status-${rejected.failure.status ?? "unknown"}`);
-
-            return;
-        }
-
-        if (rejected.success === "already-approved") {
-            // The durable decision for this id is approval: the message must
-            // never display Rejected.
-            yield* finalizeMessage(input, "approved");
-
-            return;
-        }
-
-        yield* finalizeMessage(input, "rejected");
+        yield* input.action === "approve"
+            ? publishApproval(input, payload)
+            : recordRejection(input, payload);
     });
 
 /**

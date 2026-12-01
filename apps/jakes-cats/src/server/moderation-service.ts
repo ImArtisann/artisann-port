@@ -32,7 +32,10 @@ const ModerationVerdict = Schema.Struct({
     score: Schema.Finite,
 });
 
-export class ModerationError extends Schema.TaggedError<ModerationError>()("Moderation.Error", {
+export class ModerationError extends Schema.TaggedError<
+    ModerationError,
+    { readonly brand: unique symbol }
+>()("Moderation.Error", {
     reason: Schema.Literals(["Unavailable"]),
     cause: Schema.optional(Schema.Defect()),
 }) {}

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Option from "effect/Option";
 import * as Scheduler from "effect/Scheduler";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -240,13 +241,15 @@ describe("reconnect supervisor on the test clock", () => {
 
         yield* failLatest;
 
-        for (let seconds = 1; seconds <= 60; seconds++) {
-            yield* TestClock.adjust(Duration.seconds(1));
+        const reconnectedAt = yield* Effect.findFirst(
+            Array.from({ length: 60 }, (_, index) => index + 1),
+            () =>
+                TestClock.adjust(Duration.seconds(1)).pipe(
+                    Effect.map(() => sockets.length > count),
+                ),
+        );
 
-            if (sockets.length > count) return seconds;
-        }
-
-        return Number.POSITIVE_INFINITY;
+        return Option.getOrElse(reconnectedAt, () => Number.POSITIVE_INFINITY);
     });
 
     const measureReconnects = (times: number) =>

@@ -17,7 +17,10 @@ import { DEFAULT_ASSETS_HOST } from "@artisann-port/assets/config";
 import { isPortfolioApiOrigin } from "@artisann-port/presence/config";
 
 /** Startup refused a variable. `issue` is a fixed phrase, never the value. */
-export class BotConfigError extends Schema.TaggedError<BotConfigError>()("Discord.BotConfigError", {
+export class BotConfigError extends Schema.TaggedError<
+    BotConfigError,
+    { readonly brand: unique symbol }
+>()("Discord.BotConfigError", {
     variable: Schema.String,
     issue: Schema.String,
 }) {}

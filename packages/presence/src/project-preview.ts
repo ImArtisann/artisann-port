@@ -5,6 +5,7 @@ import * as Stream from "effect/Stream";
 import { decodeHTMLAttribute } from "entities/decode";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
+import type { HttpClientError } from "effect/http/HttpClientError";
 import type { HttpClientResponse } from "effect/http/HttpClientResponse";
 import type { DeployedApp, SiteContent } from "@artisann-port/portfolio-domain/content";
 import { isPublicDnsHostname } from "@artisann-port/portfolio-domain/project-hosts";
@@ -17,9 +18,14 @@ export interface ProjectImageCache {
     put(request: Request, response: ReturnType<Response["clone"]>): Promise<void>;
 }
 
-class PreviewError extends Schema.TaggedError<PreviewError>()("PreviewError", {
-    message: Schema.String,
-}) {}
+class PreviewError extends Schema.TaggedError<PreviewError, { readonly brand: unique symbol }>()(
+    "PreviewError",
+    {
+        message: Schema.String,
+    },
+) {}
+
+const MAX_REDIRECTS = 3;
 
 function allowedUrl(value: string, base: string, hosts: readonly string[]): URL {
     const url = new URL(value, base);
@@ -40,13 +46,22 @@ function allowedUrl(value: string, base: string, hosts: readonly string[]): URL 
     return url;
 }
 
-const fetchAllowed = Effect.fn("ProjectPreview.fetch")(function* (
+/** The fetch at `url`, after `redirects` approved redirects from `initial`. */
+const fetchHop = (
+    url: string,
     initial: string,
     hosts: readonly string[],
-) {
-    let url = initial;
+    redirects: number,
+): Effect.Effect<
+    { readonly response: HttpClientResponse; readonly url: string },
+    PreviewError | HttpClientError,
+    HttpClient.HttpClient
+> =>
+    Effect.gen(function* () {
+        if (redirects > MAX_REDIRECTS) {
+            return yield* new PreviewError({ message: "Too many project preview redirects" });
+        }
 
-    for (let redirects = 0; redirects <= 3; redirects++) {
         const checked = yield* Effect.try({
             try: () => allowedUrl(url, initial, hosts),
             catch: () => new PreviewError({ message: "Unsafe project preview URL" }),
@@ -56,11 +71,12 @@ const fetchAllowed = Effect.fn("ProjectPreview.fetch")(function* (
         const location = response.headers.location;
 
         if (response.status >= 300 && response.status < 400 && location) {
-            url = yield* Effect.try({
+            const next = yield* Effect.try({
                 try: () => new URL(location, checked).href,
                 catch: () => new PreviewError({ message: "Unsafe project preview redirect" }),
             });
-            continue;
+
+            return yield* fetchHop(next, initial, hosts, redirects + 1);
         }
 
         if (response.status !== 200) {
@@ -70,9 +86,13 @@ const fetchAllowed = Effect.fn("ProjectPreview.fetch")(function* (
         }
 
         return { response, url: checked.href };
-    }
+    });
 
-    return yield* new PreviewError({ message: "Too many project preview redirects" });
+const fetchAllowed = Effect.fn("ProjectPreview.fetch")(function* (
+    initial: string,
+    hosts: readonly string[],
+) {
+    return yield* fetchHop(initial, initial, hosts, 0);
 });
 
 const readBounded = Effect.fn("ProjectPreview.readBody")(function* (

@@ -93,7 +93,13 @@ const topImage = (position: number, count = 3) =>
 const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
 
 const settleFrames = Effect.gen(function* () {
-    for (let frame = 0; frame < 120; frame += 1) yield* TestAnimationFrames.fire(16);
+    yield* Effect.forEach(
+        Arr.makeBy(120, () => 16),
+        (ms) => TestAnimationFrames.fire(ms),
+        {
+            discard: true,
+        },
+    );
     yield* TestHost.settle;
 });
 
@@ -122,12 +128,19 @@ describe("Gallery", () => {
                 // Each placement still shuffles its own deck from the shared result.
                 const timeline = TestHost.formatTimeline(p.root.log());
 
-                for (const placement of ["life-desktop", "life-mobile"] as const) {
-                    expect(timeline).toContain(
-                        `/LifeGalleries/Gallery[${placement}] Update ShuffledPhotos`,
-                    );
-                    yield* p.expect(Locator.inside(lifeGroup(placement), topImage(1))).toExist();
-                }
+                yield* Effect.forEach(
+                    ["life-desktop", "life-mobile"] as const,
+                    (placement) =>
+                        Effect.gen(function* () {
+                            expect(timeline).toContain(
+                                `/LifeGalleries/Gallery[${placement}] Update ShuffledPhotos`,
+                            );
+                            yield* p
+                                .expect(Locator.inside(lifeGroup(placement), topImage(1)))
+                                .toExist();
+                        }),
+                    { discard: true },
+                );
 
                 yield* TestClock.adjust("59 seconds");
                 yield* TestHost.settle;
@@ -136,8 +149,12 @@ describe("Gallery", () => {
                 yield* TestHost.settle;
                 expect(http.calls).toEqual(["life", "life"]);
 
-                for (const placement of ["life-desktop", "life-mobile"] as const)
-                    yield* p.expect(Locator.inside(lifeGroup(placement), topImage(1, 4))).toExist();
+                yield* Effect.forEach(
+                    ["life-desktop", "life-mobile"] as const,
+                    (placement) =>
+                        p.expect(Locator.inside(lifeGroup(placement), topImage(1, 4))).toExist(),
+                    { discard: true },
+                );
             }),
             http.layer,
         );
@@ -209,12 +226,16 @@ describe("Gallery", () => {
                             GalleryMessage.StartedPointer({ pointerId: 1, x: 200, y: 100, at: 0 }),
                         );
 
-                        for (const [x, at] of moves)
-                            yield* p.mounted(
-                                top,
-                                TrackSwipe,
-                                GalleryMessage.MovedPointer({ pointerId: 1, x, y: 102, at }),
-                            );
+                        yield* Effect.forEach(
+                            moves,
+                            ([x, at]) =>
+                                p.mounted(
+                                    top,
+                                    TrackSwipe,
+                                    GalleryMessage.MovedPointer({ pointerId: 1, x, y: 102, at }),
+                                ),
+                            { discard: true },
+                        );
                         const [x] = moves.at(-1) ?? [200];
                         yield* p.mounted(
                             top,
@@ -393,15 +414,20 @@ describe("Gallery", () => {
                 yield* TestHost.settle;
                 yield* expectShown(second, 2, 4);
 
-                for (const [photo, position] of [
-                    [third, 3],
-                    [extra, 4],
-                    [first, 1],
-                    [second, 2],
-                ] as const) {
-                    yield* p.keydown(group, "ArrowRight");
-                    yield* expectShown(photo, position, 4);
-                }
+                yield* Effect.forEach(
+                    [
+                        [third, 3],
+                        [extra, 4],
+                        [first, 1],
+                        [second, 2],
+                    ] as const,
+                    ([photo, position]) =>
+                        Effect.gen(function* () {
+                            yield* p.keydown(group, "ArrowRight");
+                            yield* expectShown(photo, position, 4);
+                        }),
+                    { discard: true },
+                );
 
                 // The shown photo was deleted: its first surviving successor takes its place.
                 http.respond("life", [extra, first, third]);

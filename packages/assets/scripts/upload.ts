@@ -35,9 +35,10 @@ import { collectAssets, hashedKey, type CollectedAsset } from "../src/sources.ts
 
 const CONCURRENCY = 8;
 
-class UploadError extends Schema.TaggedError<UploadError>()("UploadError", {
-    message: Schema.String,
-}) {}
+class UploadError extends Schema.TaggedError<UploadError, { readonly brand: unique symbol }>()(
+    "UploadError",
+    { message: Schema.String },
+) {}
 
 /**
  * Object-level R2 access. `head` answers "does this key already hold bytes",

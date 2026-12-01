@@ -54,9 +54,12 @@ const GraphqlResponse = Schema.Struct({
     errors: Schema.optionalKey(Schema.Array(Schema.Struct({ message: Schema.String }))),
 });
 
-class GithubError extends Schema.TaggedError<GithubError>()("GithubError", {
-    message: Schema.String,
-}) {}
+class GithubError extends Schema.TaggedError<GithubError, { readonly brand: unique symbol }>()(
+    "GithubError",
+    {
+        message: Schema.String,
+    },
+) {}
 
 export const readGithub = Effect.fn("Github.read")(function* (namespace: PresenceKvBinding) {
     const document = yield* Effect.tryPromise({

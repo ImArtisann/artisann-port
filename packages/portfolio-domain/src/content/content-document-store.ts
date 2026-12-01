@@ -3,10 +3,10 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type { SiteContent } from "../content.ts";
 
-export class ContentDocumentUnavailable extends Schema.TaggedError<ContentDocumentUnavailable>()(
-    "ContentDocumentUnavailable",
-    {},
-) {}
+export class ContentDocumentUnavailable extends Schema.TaggedError<
+    ContentDocumentUnavailable,
+    { readonly brand: unique symbol }
+>()("ContentDocumentUnavailable", {}) {}
 
 export class ContentDocumentStore extends Context.Service<
     ContentDocumentStore,

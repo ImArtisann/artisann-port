@@ -24,18 +24,21 @@ import { HeartsService } from "./hearts-service.ts";
 import { ModerationService } from "./moderation-service.ts";
 import { parseManagedKey } from "./photo-id.ts";
 
-export class HeartError extends Schema.TaggedError<HeartError>()("Heart.Error", {
-    reason: Schema.Literals([
-        "InvalidKey",
-        "NotFound",
-        "RateLimited",
-        "Unavailable",
-        "EmptyComment",
-        "CommentTooLong",
-        "Filtered",
-    ]),
-    cause: Schema.optional(Schema.Defect()),
-}) {}
+export class HeartError extends Schema.TaggedError<HeartError, { readonly brand: unique symbol }>()(
+    "Heart.Error",
+    {
+        reason: Schema.Literals([
+            "InvalidKey",
+            "NotFound",
+            "RateLimited",
+            "Unavailable",
+            "EmptyComment",
+            "CommentTooLong",
+            "Filtered",
+        ]),
+        cause: Schema.optional(Schema.Defect()),
+    },
+) {}
 
 /** Cloudflare's simple edge rate limiter (60 requests / 60 seconds per key). */
 export class RateLimitBinding extends Context.Service<RateLimitBinding, VisitorRateLimitBinding>()(

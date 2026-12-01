@@ -21,10 +21,10 @@ import * as Schema from "effect/Schema";
  * binding failures. It never carries a provider message or a header set —
  * domain callers see an operation name and a status number, nothing else.
  */
-export class DocumentStoreError extends Schema.TaggedError<DocumentStoreError>()(
-    "Document.StoreError",
-    { operation: Schema.String, status: Schema.NullOr(Schema.Int) },
-) {}
+export class DocumentStoreError extends Schema.TaggedError<
+    DocumentStoreError,
+    { readonly brand: unique symbol }
+>()("Document.StoreError", { operation: Schema.String, status: Schema.NullOr(Schema.Int) }) {}
 
 /**
  * The whole persistence surface a document needs: read the stored document,

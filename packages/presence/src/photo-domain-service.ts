@@ -20,23 +20,23 @@ import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 
-export class PhotoMutationError extends Schema.TaggedError<PhotoMutationError>()(
-    "PhotoMutationError",
-    {
-        reason: Schema.Literals([
-            "InvalidKey",
-            "InvalidImage",
-            "TooLarge",
-            "Collision",
-            "OperationConflict",
-            "Unavailable",
-            "Uncertain",
-            "Partial",
-            "Unauthorized",
-        ]),
-        outcome: Schema.Literals(["not-applied", "unknown", "applied"]),
-    },
-) {}
+export class PhotoMutationError extends Schema.TaggedError<
+    PhotoMutationError,
+    { readonly brand: unique symbol }
+>()("PhotoMutationError", {
+    reason: Schema.Literals([
+        "InvalidKey",
+        "InvalidImage",
+        "TooLarge",
+        "Collision",
+        "OperationConflict",
+        "Unavailable",
+        "Uncertain",
+        "Partial",
+        "Unauthorized",
+    ]),
+    outcome: Schema.Literals(["not-applied", "unknown", "applied"]),
+}) {}
 
 export interface PhotoOperationStart {
     readonly operation: PhotoOperationState;

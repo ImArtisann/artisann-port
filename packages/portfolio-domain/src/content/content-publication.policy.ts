@@ -25,13 +25,11 @@ export const ContentPublicationConfirmationLive = ContentPublicationConfirmation
         const content = yield* SiteContentAggregate;
 
         return Effect.fn("Portfolio.confirmPublication")(function* ({ source, event, envelope }) {
-            yield* progress
-                .caughtUp(
-                    { stream: envelope.stream, version: envelope.seq, events: [event] },
-                    { timeout: "10 seconds" },
-                )
-                .pipe(Effect.orDie);
-            const receipt = yield* publications.peek(source).pipe(Effect.orDie);
+            yield* progress.caughtUp(
+                { stream: envelope.stream, version: envelope.seq, events: [event] },
+                { timeout: "10 seconds" },
+            );
+            const receipt = yield* publications.peek(source);
 
             if (Option.isNone(receipt)) return;
             yield* content
@@ -45,7 +43,7 @@ export const ContentPublicationConfirmationLive = ContentPublicationConfirmation
                         commandId: `publication:${receipt.value.envelope.stream}:${receipt.value.envelope.seq}`,
                     },
                 )
-                .pipe(Effect.provideService(CurrentPortfolioActor, "publisher"), Effect.orDie);
-        });
+                .pipe(Effect.provideService(CurrentPortfolioActor, "publisher"));
+        }, Effect.orDie);
     }),
 );

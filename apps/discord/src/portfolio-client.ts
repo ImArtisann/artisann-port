@@ -24,23 +24,23 @@ import { PresenceSnapshot } from "@artisann-port/presence/schema";
 import { PhotoMutationError } from "@artisann-port/presence/photo-owner-client";
 import { BotConfig } from "./config.ts";
 
-export class BotStorageError extends Schema.TaggedError<BotStorageError>()(
-    "Discord.BotStorageError",
-    {
-        operation: Schema.String,
-        status: Schema.NullOr(Schema.Finite),
-        reason: Schema.String,
-        /** Present when the owner must reconcile this photo operation before retrying. */
-        operationId: Schema.optional(Schema.String),
-    },
-) {}
+export class BotStorageError extends Schema.TaggedError<
+    BotStorageError,
+    { readonly brand: unique symbol }
+>()("Discord.BotStorageError", {
+    operation: Schema.String,
+    status: Schema.NullOr(Schema.Finite),
+    reason: Schema.String,
+    /** Present when the owner must reconcile this photo operation before retrying. */
+    operationId: Schema.optional(Schema.String),
+}) {}
 
-export class ContentValidationError extends Schema.TaggedError<ContentValidationError>()(
-    "Discord.ContentValidationError",
-    {
-        message: Schema.String,
-    },
-) {}
+export class ContentValidationError extends Schema.TaggedError<
+    ContentValidationError,
+    { readonly brand: unique symbol }
+>()("Discord.ContentValidationError", {
+    message: Schema.String,
+}) {}
 
 export type ApiStorageFailure =
     | ApiUnavailable

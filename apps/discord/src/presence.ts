@@ -162,27 +162,93 @@ export const makePresenceWorker = Effect.fn("Presence.makeWorker")(function* (
             }));
         });
 
+    const setGuildAvailability = (guildAvailable: boolean) =>
+        Ref.update(state, (current) => ({
+            ...current,
+            pendingNonce: Option.none(),
+            guildAvailable,
+        }));
+
+    const reduceChunk = (chunk: MemberChunkEvent) =>
+        Effect.gen(function* () {
+            if (chunk.guildId !== options.serverId) return;
+            const current = yield* Ref.get(state);
+
+            if (
+                Option.isNone(chunk.nonce) ||
+                !Option.contains(current.pendingNonce, chunk.nonce.value)
+            )
+                return;
+
+            if (chunk.chunkIndex !== 0 || chunk.chunkCount !== 1) {
+                yield* Effect.logError(
+                    "Presence: rejecting an unexpected multi-chunk member response",
+                );
+
+                return;
+            }
+
+            // The request is answered either way; consume it first.
+            yield* Ref.update(state, (pending) => ({
+                ...pending,
+                pendingNonce: Option.none(),
+            }));
+
+            if (chunk.notFound) {
+                // `not_found` is unknown membership, never offline.
+                yield* Effect.logDebug("Presence: targeted member request returned not_found");
+
+                return;
+            }
+
+            if (!chunk.memberIds.includes(options.userId)) {
+                // An absent member is unknown, not offline.
+                return;
+            }
+
+            if (chunk.presenceUnknown) {
+                // Presence data we cannot attribute or decode is unknown:
+                // renew nothing rather than report an offline status.
+                yield* Effect.logError(
+                    "Presence: member chunk carried no usable presence for the target",
+                );
+
+                return;
+            }
+
+            if (Option.isNone(chunk.presence)) {
+                // A returned member with no presence confirms offline.
+                yield* acceptObservation(OFFLINE_PRESENCE);
+
+                return;
+            }
+
+            if (!Option.contains(chunk.presenceUserId, options.userId)) {
+                // Another member's presence is unknown for the target,
+                // never the target's own status.
+                yield* Effect.logError(
+                    "Presence: member chunk carried a presence for another user",
+                );
+
+                return;
+            }
+
+            yield* acceptObservation(chunk.presence.value);
+        });
+
     const reduce = (event: PresenceEvent) =>
         Effect.gen(function* () {
             switch (event.kind) {
                 case "session-open": {
                     // Old nonces are void; confirmation reopens immediately.
-                    yield* Ref.update(state, (current) => ({
-                        ...current,
-                        pendingNonce: Option.none(),
-                        guildAvailable: true,
-                    }));
+                    yield* setGuildAvailability(true);
 
                     return;
                 }
 
                 case "guild-available": {
                     if (event.guildId !== options.serverId) return;
-                    yield* Ref.update(state, (current) => ({
-                        ...current,
-                        pendingNonce: Option.none(),
-                        guildAvailable: true,
-                    }));
+                    yield* setGuildAvailability(true);
 
                     return;
                 }
@@ -190,11 +256,7 @@ export const makePresenceWorker = Effect.fn("Presence.makeWorker")(function* (
                 case "guild-unavailable": {
                     if (event.guildId !== options.serverId) return;
                     // Unknown, not offline: stop confirming until it returns.
-                    yield* Ref.update(state, (current) => ({
-                        ...current,
-                        pendingNonce: Option.none(),
-                        guildAvailable: false,
-                    }));
+                    yield* setGuildAvailability(false);
 
                     return;
                 }
@@ -208,73 +270,7 @@ export const makePresenceWorker = Effect.fn("Presence.makeWorker")(function* (
                 }
 
                 case "chunk": {
-                    const chunk = event.chunk;
-
-                    if (chunk.guildId !== options.serverId) return;
-                    const current = yield* Ref.get(state);
-
-                    if (
-                        Option.isNone(chunk.nonce) ||
-                        !Option.contains(current.pendingNonce, chunk.nonce.value)
-                    )
-                        return;
-
-                    if (chunk.chunkIndex !== 0 || chunk.chunkCount !== 1) {
-                        yield* Effect.logError(
-                            "Presence: rejecting an unexpected multi-chunk member response",
-                        );
-
-                        return;
-                    }
-
-                    // The request is answered either way; consume it first.
-                    yield* Ref.update(state, (pending) => ({
-                        ...pending,
-                        pendingNonce: Option.none(),
-                    }));
-
-                    if (chunk.notFound) {
-                        // `not_found` is unknown membership, never offline.
-                        yield* Effect.logDebug(
-                            "Presence: targeted member request returned not_found",
-                        );
-
-                        return;
-                    }
-
-                    if (!chunk.memberIds.includes(options.userId)) {
-                        // An absent member is unknown, not offline.
-                        return;
-                    }
-
-                    if (chunk.presenceUnknown) {
-                        // Presence data we cannot attribute or decode is unknown:
-                        // renew nothing rather than report an offline status.
-                        yield* Effect.logError(
-                            "Presence: member chunk carried no usable presence for the target",
-                        );
-
-                        return;
-                    }
-
-                    if (Option.isNone(chunk.presence)) {
-                        // A returned member with no presence confirms offline.
-                        yield* acceptObservation(OFFLINE_PRESENCE);
-
-                        return;
-                    }
-
-                    if (!Option.contains(chunk.presenceUserId, options.userId)) {
-                        // Another member's presence is unknown for the target,
-                        // never the target's own status.
-                        yield* Effect.logError(
-                            "Presence: member chunk carried a presence for another user",
-                        );
-
-                        return;
-                    }
-
-                    yield* acceptObservation(chunk.presence.value);
+                    yield* reduceChunk(event.chunk);
 
                     return;
                 }
@@ -353,6 +349,44 @@ export const makePresenceWorker = Effect.fn("Presence.makeWorker")(function* (
     } satisfies PresenceWorker;
 }, Effect.provide(SecureRandom.layerWebCrypto));
 
+/** Narrow a GUILD_MEMBERS_CHUNK dispatch to the requested member's presence evidence. */
+const toMemberChunkEvent = (
+    data: Discord.GatewayGuildMembersChunkDispatchData,
+): MemberChunkEvent => {
+    const memberIds = data.members.flatMap((member) =>
+        member.user?.id === undefined ? [] : [member.user.id],
+    );
+
+    const rawPresences = data.presences ?? [];
+
+    // Select the returned member's own presence: a chunk can carry
+    // several, and index 0 is not necessarily the requested member.
+    const rawPresence = rawPresences.find((presence) =>
+        memberIds.includes(presence.user?.id ?? ""),
+    );
+
+    const presence = Option.flatMap(
+        Option.fromNullishOr(rawPresence),
+        Schema.decodeUnknownOption(DiscordPresence),
+    );
+
+    return {
+        guildId: data.guild_id,
+        nonce: Option.fromNullishOr(data.nonce),
+        chunkIndex: data.chunk_index,
+        chunkCount: data.chunk_count,
+        memberIds,
+        notFound: (data.not_found?.length ?? 0) > 0,
+        // Presence data Discord sent but that does not describe the
+        // target: either it failed to decode, or it belongs to
+        // someone else.
+        presenceUnknown:
+            rawPresence === undefined ? rawPresences.length > 0 : Option.isNone(presence),
+        presenceUserId: Option.fromNullishOr(rawPresence?.user?.id),
+        presence,
+    };
+};
+
 /** Map one raw Gateway dispatch onto a reducer event, or ignore it. */
 const toPresenceEvent = (payload: Discord.GatewayReceivePayload): Option.Option<PresenceEvent> => {
     if (!("t" in payload) || payload.t === null || payload.t === undefined) return Option.none();
@@ -384,47 +418,8 @@ const toPresenceEvent = (payload: Discord.GatewayReceivePayload): Option.Option<
                     payload: presence,
                 }),
             );
-        case "GUILD_MEMBERS_CHUNK": {
-            const memberIds = payload.d.members.flatMap((member) =>
-                member.user?.id === undefined ? [] : [member.user.id],
-            );
-
-            const rawPresences = payload.d.presences ?? [];
-
-            // Select the returned member's own presence: a chunk can carry
-            // several, and index 0 is not necessarily the requested member.
-            const rawPresence = rawPresences.find((presence) =>
-                memberIds.includes(presence.user?.id ?? ""),
-            );
-
-            const presenceUserId = Option.fromNullishOr(rawPresence?.user?.id);
-
-            const presence = Option.flatMap(
-                Option.fromNullishOr(rawPresence),
-                Schema.decodeUnknownOption(DiscordPresence),
-            );
-
-            return Option.some({
-                kind: "chunk",
-                chunk: {
-                    guildId: payload.d.guild_id,
-                    nonce: Option.fromNullishOr(payload.d.nonce),
-                    chunkIndex: payload.d.chunk_index,
-                    chunkCount: payload.d.chunk_count,
-                    memberIds,
-                    notFound: (payload.d.not_found?.length ?? 0) > 0,
-                    // Presence data Discord sent but that does not describe the
-                    // target: either it failed to decode, or it belongs to
-                    // someone else.
-                    presenceUnknown:
-                        rawPresence === undefined
-                            ? rawPresences.length > 0
-                            : Option.isNone(presence),
-                    presenceUserId,
-                    presence,
-                },
-            });
-        }
+        case "GUILD_MEMBERS_CHUNK":
+            return Option.some({ kind: "chunk", chunk: toMemberChunkEvent(payload.d) });
 
         default:
             return Option.none();

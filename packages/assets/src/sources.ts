@@ -14,9 +14,10 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { ASSET_CONTENT_TYPES, ASSET_SOURCE_DIRECTORY, type AssetEntry } from "./config.ts";
 
-export class AssetError extends Schema.TaggedError<AssetError>()("AssetError", {
-    message: Schema.String,
-}) {}
+export class AssetError extends Schema.TaggedError<AssetError, { readonly brand: unique symbol }>()(
+    "AssetError",
+    { message: Schema.String },
+) {}
 
 export interface CollectedAsset extends AssetEntry {
     /** Absolute path of the source file on disk. */

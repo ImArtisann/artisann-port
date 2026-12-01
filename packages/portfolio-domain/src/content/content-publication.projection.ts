@@ -29,19 +29,24 @@ export const ContentPublicationLive = ContentPublication.toLayer(
         const receipts = yield* PublicationReceipts;
 
         return Effect.fn("Portfolio.projectContent")(function* (batch) {
-            for (const input of batch) {
-                const state = yield* content.state(input.source);
+            yield* Effect.forEach(
+                batch,
+                (input) =>
+                    Effect.gen(function* () {
+                        const state = yield* content.state(input.source);
 
-                if (!state.active) continue;
-                yield* documents.write(state.content).pipe(Effect.orDie);
-                yield* receipts.append(
-                    input,
-                    new ContentProjectionSucceeded({
-                        content: state.content,
-                        revision: state.revision,
+                        if (!state.active) return;
+                        yield* documents.write(state.content).pipe(Effect.orDie);
+                        yield* receipts.append(
+                            input,
+                            new ContentProjectionSucceeded({
+                                content: state.content,
+                                revision: state.revision,
+                            }),
+                        );
                     }),
-                );
-            }
+                { discard: true },
+            );
         });
     }),
 );

@@ -18,7 +18,10 @@ import { MAX_PHOTO_EDGE_PX, MAX_UPLOAD_BYTES, type UploadResult } from "#domain/
 import { HeartsService } from "./hearts-service.ts";
 import { nextPhotoId } from "./photo-id.ts";
 
-export class UploadError extends Schema.TaggedError<UploadError>()("Upload.Error", {
+export class UploadError extends Schema.TaggedError<
+    UploadError,
+    { readonly brand: unique symbol }
+>()("Upload.Error", {
     reason: Schema.Literals(["InvalidImage", "TooLarge", "Unavailable"]),
     cause: Schema.optional(Schema.Defect()),
 }) {}

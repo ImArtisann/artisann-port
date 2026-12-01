@@ -128,7 +128,10 @@ const decodePhotosR2Page = Schema.decodeUnknownEffect(PhotosR2PageBoundary, {
 });
 
 /** R2 refused to answer, or answered in a shape the gallery cannot honor. */
-export class PhotosError extends Schema.TaggedError<PhotosError>()("Photos.Error", {
+export class PhotosError extends Schema.TaggedError<
+    PhotosError,
+    { readonly brand: unique symbol }
+>()("Photos.Error", {
     operation: Schema.String,
     cause: Schema.Defect(),
 }) {}
@@ -143,37 +146,63 @@ export const collectPhotos = Effect.fn("Photos.collect")(function* <E, R>(
 ) {
     const photos: Photo[] = [];
     const cursors = new Set<string>();
-    let cursor = Option.none<string>();
 
-    for (;;) {
-        const page = yield* readPage(cursor);
+    const collectFrom = (
+        cursor: Option.Option<string>,
+    ): Effect.Effect<Photo[], E | PhotosError, R> =>
+        Effect.gen(function* () {
+            const page = yield* readPage(cursor);
 
-        if (page.tag !== tag || page.photos.some((photo) => !photo.key.startsWith(`${tag}/`))) {
-            return yield* new PhotosError({
-                operation: "photos.collect",
-                cause: "Page contains another collection",
-            });
-        }
+            if (page.tag !== tag || page.photos.some((photo) => !photo.key.startsWith(`${tag}/`))) {
+                return yield* new PhotosError({
+                    operation: "photos.collect",
+                    cause: "Page contains another collection",
+                });
+            }
 
-        photos.push(...page.photos);
+            photos.push(...page.photos);
 
-        if (page.nextCursor === null) {
-            return photos.sort(
-                (a, b) => b.uploadedAt.localeCompare(a.uploadedAt) || a.key.localeCompare(b.key),
-            );
-        }
+            if (page.nextCursor === null) {
+                return photos.sort(
+                    (a, b) =>
+                        b.uploadedAt.localeCompare(a.uploadedAt) || a.key.localeCompare(b.key),
+                );
+            }
 
-        if (page.nextCursor === "" || cursors.has(page.nextCursor)) {
-            return yield* new PhotosError({
-                operation: "photos.collect",
-                cause: "Invalid or repeated continuation cursor",
-            });
-        }
+            if (page.nextCursor === "" || cursors.has(page.nextCursor)) {
+                return yield* new PhotosError({
+                    operation: "photos.collect",
+                    cause: "Invalid or repeated continuation cursor",
+                });
+            }
 
-        cursors.add(page.nextCursor);
-        cursor = Option.some(page.nextCursor);
-    }
+            cursors.add(page.nextCursor);
+
+            return yield* collectFrom(Option.some(page.nextCursor));
+        });
+
+    return yield* collectFrom(Option.none());
 });
+
+const managedPhoto = (object: PhotosR2Object, host: string) => {
+    const url = photoUrl(object.key, host);
+
+    if (Option.isNone(url) || object.etag === "") {
+        return Effect.fail(
+            new PhotosError({
+                operation: "r2.list",
+                cause: `R2 object ${object.key} is not a usable managed photo`,
+            }),
+        );
+    }
+
+    return Effect.succeed<Photo>({
+        key: object.key,
+        url: url.value,
+        uploadedAt: object.uploaded.toISOString(),
+        etag: object.etag,
+    });
+};
 
 /**
  * Read one gallery page: one native R2 `list` call with the exact collection
@@ -211,28 +240,13 @@ export const readPhotos = Effect.fn("Photos.read")(function* (
         Effect.mapError((cause) => new PhotosError({ operation: "r2.list", cause })),
     );
 
-    const photos: Photo[] = [];
-
-    for (const object of page.objects) {
-        if (!object.key.startsWith(`${tag}/`)) continue;
-
-        if (!MANAGED_PHOTO_KEY_PATTERN.test(object.key)) continue;
-        const url = photoUrl(object.key, host);
-
-        if (Option.isNone(url) || object.etag === "") {
-            return yield* new PhotosError({
-                operation: "r2.list",
-                cause: `R2 object ${object.key} is not a usable managed photo`,
-            });
-        }
-
-        photos.push({
-            key: object.key,
-            url: url.value,
-            uploadedAt: object.uploaded.toISOString(),
-            etag: object.etag,
-        });
-    }
+    const photos = yield* Effect.forEach(
+        page.objects.filter(
+            (object) =>
+                object.key.startsWith(`${tag}/`) && MANAGED_PHOTO_KEY_PATTERN.test(object.key),
+        ),
+        (object) => managedPhoto(object, host),
+    );
 
     if (page.truncated && (page.cursor === undefined || page.cursor === "")) {
         return yield* new PhotosError({

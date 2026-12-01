@@ -3,6 +3,7 @@ import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -11,9 +12,12 @@ import { superviseForever } from "../src/supervise.ts";
 
 const SECRET = "secret-token-in-a-failure";
 
-class LeakyFailure extends Schema.TaggedError<LeakyFailure>()("LeakyFailure", {
-    token: Schema.String,
-}) {}
+class LeakyFailure extends Schema.TaggedError<LeakyFailure, { readonly brand: unique symbol }>()(
+    "LeakyFailure",
+    {
+        token: Schema.String,
+    },
+) {}
 
 /** Every log line the supervised program writes, with its message and cause rendered. */
 const captureLogs = (lines: Array<string>) =>
@@ -44,16 +48,16 @@ describe("superviseForever", () => {
                 yield* TestClock.adjust("1 millis");
                 const afterSpacing = yield* Ref.get(counter);
 
-                for (let restart = 0; restart < 98; restart++) {
-                    yield* TestClock.adjust("5 seconds");
-                }
+                yield* TestClock.adjust("5 seconds").pipe(
+                    Effect.replicateEffect(98, { discard: true }),
+                );
 
                 const afterManyFailures = yield* Ref.get(counter);
                 const stillRunning = fiber.pollUnsafe() === undefined;
                 yield* Fiber.interrupt(fiber);
 
                 return { beforeSpacing, afterSpacing, afterManyFailures, stillRunning };
-            }).pipe(Effect.provide(TestClock.layer()), Effect.provide(captureLogs(lines))),
+            }).pipe(Effect.provide(Layer.mergeAll(TestClock.layer(), captureLogs(lines)))),
         );
 
         expect(attempts).toEqual({

@@ -21,6 +21,10 @@ interface Exchange {
     readonly ifMatch: Option.Option<string>;
 }
 
+const UNCERTAIN_DELETE = Schema.encodeSync(PhotoMutationError)(
+    new PhotoMutationError({ reason: "Uncertain", outcome: "unknown" }),
+);
+
 const photoWorld = (exchanges: Array<Exchange>) => {
     const transport = HttpClient.make((request, url) =>
         Effect.sync(() => {
@@ -50,12 +54,7 @@ const photoWorld = (exchanges: Array<Exchange>) => {
 
             return HttpClientResponse.fromWeb(
                 request,
-                Response.json(
-                    Schema.encodeSync(PhotoMutationError)(
-                        new PhotoMutationError({ reason: "Uncertain", outcome: "unknown" }),
-                    ),
-                    { status: 503 },
-                ),
+                Response.json(UNCERTAIN_DELETE, { status: 503 }),
             );
         }),
     );

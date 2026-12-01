@@ -13,6 +13,7 @@ import { SITE_CONTENT_ID } from "@artisann-port/portfolio-domain/content/site-co
 import { NoteReview } from "@artisann-port/portfolio-domain/notes/note-review.aggregate";
 import { NoteReviewQueued } from "@artisann-port/portfolio-domain/notes/confirm-note-review-queued.command";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
@@ -343,8 +344,11 @@ it("migrates a long decision history in bounded pages and keeps every decision f
     const world = portfolioWorld();
     await Effect.runPromise(
         Effect.gen(function* () {
-            for (let number = 1; number <= 150; number++)
-                yield* write({ action: "reject", id: noteId(number) }, `reject-${number}`);
+            yield* Effect.forEach(
+                Array.from({ length: 150 }, (_, index) => index + 1),
+                (number) => write({ action: "reject", id: noteId(number) }, `reject-${number}`),
+                { discard: true },
+            );
             yield* write(approval(151), "approve-151");
             yield* write({ action: "delete", id: noteId(151) }, "delete-151");
             const prepared = yield* migration("prepare", { epoch: EPOCH });
@@ -377,15 +381,22 @@ it("migrates a long decision history in bounded pages and keeps every decision f
             expect((yield* migration("import", { take: 100 })).converged).toBe(true);
             yield* world.published((yield* migration("handoff", {})).target.revision);
 
-            for (const [id, outcome] of [
-                [noteId(0), "already-rejected"],
-                [noteId(1), "already-rejected"],
-                [noteId(150), "already-rejected"],
-                [noteId(151), "not-found"],
-            ] as const)
-                expect(
-                    (yield* write(approval(Number.parseInt(id, 16)), `stale-${id}`)).outcome,
-                ).toBe(outcome);
+            yield* Effect.forEach(
+                [
+                    [noteId(0), "already-rejected"],
+                    [noteId(1), "already-rejected"],
+                    [noteId(150), "already-rejected"],
+                    [noteId(151), "not-found"],
+                ] as const,
+                ([id, outcome]) =>
+                    Effect.gen(function* () {
+                        expect(
+                            (yield* write(approval(Number.parseInt(id, 16)), `stale-${id}`))
+                                .outcome,
+                        ).toBe(outcome);
+                    }),
+                { discard: true },
+            );
         }).pipe(Effect.scoped, Effect.provide(world.layer)),
     );
 });
@@ -590,7 +601,10 @@ it("never lets a timed-out KV publication land after a newer one", async () => {
                     world.kv.documents.get("site-content"),
                 ),
             ).toEqual(newer);
-        }).pipe(Effect.scoped, Effect.provide(world.layer), Effect.provide(TestClock.layer())),
+        }).pipe(
+            Effect.scoped,
+            Effect.provide(world.layer.pipe(Layer.provideMerge(TestClock.layer()))),
+        ),
     );
 });
 
@@ -609,12 +623,14 @@ it("withholds a failed Domain projection, preserves the committed approval and r
                 "domain-publication-outage",
             ).pipe(Effect.forkChild);
 
-            for (
-                let attempt = 0;
-                world.memory.control.failures.length === 0 && attempt < 1000;
-                attempt++
-            )
-                yield* Effect.yieldNow;
+            let attempt = 0;
+            yield* Effect.whileLoop({
+                while: () => world.memory.control.failures.length === 0 && attempt < 1000,
+                body: () => Effect.yieldNow,
+                step: () => {
+                    attempt++;
+                },
+            });
             expect(world.memory.control.failures.length).toBeGreaterThan(0);
             yield* Effect.promise(() => vi.advanceTimersByTimeAsync(10_010));
             const unavailable = yield* Fiber.join(pending);
@@ -732,7 +748,7 @@ it("keeps pending and rejected text in private review delivery and refuses publi
                 request.url.startsWith("https://discord.com/"),
             );
 
-            const delivered = Schema.decodeUnknownSync(
+            const delivered = yield* Schema.decodeEffect(
                 Schema.fromJsonString(
                     Schema.Struct({
                         embeds: Schema.Array(
@@ -832,73 +848,88 @@ describe("HTTP guards and permanent binary photo route", () => {
         const world = portfolioWorld();
         await Effect.runPromise(
             Effect.gen(function* () {
-                for (const [path, headers, expected] of [
-                    ["/api/writer/content", { "x-command-id": "untrusted" }, 401],
-                    ["/api/migration/prepare", { authorization: "Bearer incorrect" }, 401],
+                yield* Effect.forEach(
                     [
-                        "/api/writer/photos?tag=cats&key=cats/12345678901234567.webp",
-                        { authorization: "Bearer incorrect" },
-                        401,
-                    ],
-                    ["/api/notes", { origin: "https://attacker.invalid" }, 403],
-                ] as const) {
-                    let reads = 0;
+                        ["/api/writer/content", { "x-command-id": "untrusted" }, 401],
+                        ["/api/migration/prepare", { authorization: "Bearer incorrect" }, 401],
+                        [
+                            "/api/writer/photos?tag=cats&key=cats/12345678901234567.webp",
+                            { authorization: "Bearer incorrect" },
+                            401,
+                        ],
+                        ["/api/notes", { origin: "https://attacker.invalid" }, 403],
+                    ] as const,
+                    ([path, headers, expected]) =>
+                        Effect.gen(function* () {
+                            let reads = 0;
 
-                    const request = new Request(`https://portfolio.invalid${path}`, {
-                        method: "POST",
-                        headers,
-                        body: new ReadableStream<Uint8Array>(
-                            {
-                                pull(controller) {
-                                    reads++;
-                                    controller.enqueue(new Uint8Array([0]));
-                                },
-                            },
-                            { highWaterMark: 0 },
-                        ),
-                        duplex: "half",
-                    });
+                            const request = new Request(`https://portfolio.invalid${path}`, {
+                                method: "POST",
+                                headers,
+                                body: new ReadableStream<Uint8Array>(
+                                    {
+                                        pull(controller) {
+                                            reads++;
+                                            controller.enqueue(new Uint8Array([0]));
+                                        },
+                                    },
+                                    { highWaterMark: 0 },
+                                ),
+                                duplex: "half",
+                            });
 
-                    const response = yield* handlePortfolioHttp(request);
-                    expect(response.status).toBe(expected);
-                    expect(reads).toBe(0);
-                    expect(response.headers.get("access-control-allow-origin")).toBeNull();
-                    yield* Effect.promise(() => request.body?.cancel() ?? Promise.resolve());
-                }
-
-                for (const [path, maximum, headers] of [
-                    [
-                        "/api/writer/content",
-                        1_048_576,
-                        { authorization: `Bearer ${TOKEN}`, "x-command-id": "oversized-content" },
-                    ],
-                    ["/api/migration/prepare", 8 * 1024, { authorization: `Bearer ${TOKEN}` }],
-                    ["/api/notes", 8 * 1024, { origin: ORIGIN }],
-                    [
-                        "/api/writer/photos?tag=cats&key=cats/12345678901234567.webp",
-                        32 * 1024 * 1024,
-                        {
-                            authorization: `Bearer ${TOKEN}`,
-                            "x-photo-operation-id": "oversized-photo",
-                        },
-                    ],
-                ] as const) {
-                    const response = yield* handlePortfolioHttp(
-                        new Request(`https://portfolio.invalid${path}`, {
-                            method: "POST",
-                            headers: { ...headers, "content-length": "1" },
-                            body: new Uint8Array(maximum + 1),
+                            const response = yield* handlePortfolioHttp(request);
+                            expect(response.status).toBe(expected);
+                            expect(reads).toBe(0);
+                            expect(response.headers.get("access-control-allow-origin")).toBeNull();
+                            yield* Effect.promise(
+                                () => request.body?.cancel() ?? Promise.resolve(),
+                            );
                         }),
-                    );
+                    { discard: true },
+                );
 
-                    expect(response.status).toBe(413);
-                    expect(yield* Effect.promise(() => response.json())).toEqual(
-                        Struct.pick(new HttpRequestFailure({ status: 413, code: "BodyTooLarge" }), [
-                            "_tag",
-                            "code",
-                        ]),
-                    );
-                }
+                yield* Effect.forEach(
+                    [
+                        [
+                            "/api/writer/content",
+                            1_048_576,
+                            {
+                                authorization: `Bearer ${TOKEN}`,
+                                "x-command-id": "oversized-content",
+                            },
+                        ],
+                        ["/api/migration/prepare", 8 * 1024, { authorization: `Bearer ${TOKEN}` }],
+                        ["/api/notes", 8 * 1024, { origin: ORIGIN }],
+                        [
+                            "/api/writer/photos?tag=cats&key=cats/12345678901234567.webp",
+                            32 * 1024 * 1024,
+                            {
+                                authorization: `Bearer ${TOKEN}`,
+                                "x-photo-operation-id": "oversized-photo",
+                            },
+                        ],
+                    ] as const,
+                    ([path, maximum, headers]) =>
+                        Effect.gen(function* () {
+                            const response = yield* handlePortfolioHttp(
+                                new Request(`https://portfolio.invalid${path}`, {
+                                    method: "POST",
+                                    headers: { ...headers, "content-length": "1" },
+                                    body: new Uint8Array(maximum + 1),
+                                }),
+                            );
+
+                            expect(response.status).toBe(413);
+                            expect(yield* Effect.promise(() => response.json())).toEqual(
+                                Struct.pick(
+                                    new HttpRequestFailure({ status: 413, code: "BodyTooLarge" }),
+                                    ["_tag", "code"],
+                                ),
+                            );
+                        }),
+                    { discard: true },
+                );
 
                 expect(world.photos.puts).toBe(0);
                 expect(world.outgoing).toEqual([]);

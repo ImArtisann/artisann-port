@@ -75,10 +75,10 @@ export const ContentMigrationReason = Schema.Literals([
     "invalid",
 ]);
 
-export class ContentMigrationFailure extends Schema.TaggedError<ContentMigrationFailure>()(
-    "ContentMigrationFailure",
-    { reason: ContentMigrationReason },
-) {}
+export class ContentMigrationFailure extends Schema.TaggedError<
+    ContentMigrationFailure,
+    { readonly brand: unique symbol }
+>()("ContentMigrationFailure", { reason: ContentMigrationReason }) {}
 
 /**
  * Durable Object RPC keeps only an error's message, so typed migration
@@ -155,6 +155,52 @@ const readControl = (storage: DurableObjectTransactionLike) =>
 const entryKey = (sequence: number) => `${ENTRY_PREFIX}${sequence.toString().padStart(16, "0")}`;
 
 const decodeMarker = Schema.decodeUnknownEffect(ContentDecision);
+
+/** Reads markers from `DECISION_PREFIXES[index]` onward into `decisions` until `take` are read. */
+const scanDecisions = (
+    storage: DurableObjectTransactionLike,
+    take: number,
+    decisions: ContentDecision[],
+    index: number,
+    cursor: ContentDecisionPage["cursor"],
+): Effect.Effect<ContentDecisionPage, ContentMigrationFailure> => {
+    const prefix = DECISION_PREFIXES[index];
+
+    if (prefix === undefined) return Effect.succeed({ decisions, cursor, complete: true });
+
+    if (cursor !== null && cursor > prefix && !cursor.startsWith(prefix))
+        return scanDecisions(storage, take, decisions, index + 1, cursor);
+
+    return Effect.gen(function* () {
+        const rows = yield* call(() =>
+            storage.list<Schema.Json>({
+                prefix,
+                startAfter: cursor?.startsWith(prefix) ? cursor : undefined,
+                limit: take - decisions.length,
+            }),
+        );
+
+        const markers = yield* Effect.forEach(rows, ([key, value]) =>
+            decodeMarker(value).pipe(
+                Effect.tapError((error) =>
+                    Effect.logWarning("ContentMigration.decisions failed", error._tag),
+                ),
+                Effect.mapError(() => new ContentMigrationFailure({ reason: "unavailable" })),
+                Effect.filterOrFail(
+                    (marker) => key === `${prefix}${marker.id}` && `${marker.decision}:` === prefix,
+                    () => new ContentMigrationFailure({ reason: "unavailable" }),
+                ),
+            ),
+        );
+
+        decisions.push(...markers);
+        const next = [...rows.keys()].at(-1) ?? cursor;
+
+        if (decisions.length === take) return { decisions, cursor: next, complete: false };
+
+        return yield* scanDecisions(storage, take, decisions, index + 1, next);
+    });
+};
 
 const snapshot = Effect.fn("ContentMigration.snapshot")(function* (
     storage: DurableObjectTransactionLike,
@@ -339,19 +385,17 @@ export class ContentSourceJournal {
                     }),
                 );
 
-                const entries: ContentMigrationRecord[] = [];
-
-                for (const [key, value] of rows) {
-                    const record = yield* decode(ContentMigrationRecord, value);
-
-                    if (
-                        record.epoch !== control.epoch ||
-                        key !== entryKey(record.sequence) ||
-                        record.sequence !== after + entries.length + 1
-                    )
-                        return yield* new ContentMigrationFailure({ reason: "unavailable" });
-                    entries.push(record);
-                }
+                const entries = yield* Effect.forEach(rows, ([key, value], index) =>
+                    decode(ContentMigrationRecord, value).pipe(
+                        Effect.filterOrFail(
+                            (record) =>
+                                record.epoch === control.epoch &&
+                                key === entryKey(record.sequence) &&
+                                record.sequence === after + index + 1,
+                            () => new ContentMigrationFailure({ reason: "unavailable" }),
+                        ),
+                    ),
+                );
 
                 return { entries, sequence: control.sequence } satisfies ContentMigrationPage;
             }),
@@ -377,41 +421,8 @@ export class ContentSourceJournal {
 
                 if (Option.isNone(yield* readControl(storage)))
                     return yield* new ContentMigrationFailure({ reason: "not-prepared" });
-                const decisions: ContentDecision[] = [];
-                let cursor = after;
 
-                for (const prefix of DECISION_PREFIXES) {
-                    if (cursor !== null && cursor > prefix && !cursor.startsWith(prefix)) continue;
-
-                    const rows = yield* call(() =>
-                        storage.list<Schema.Json>({
-                            prefix,
-                            startAfter: cursor?.startsWith(prefix) ? cursor : undefined,
-                            limit: take - decisions.length,
-                        }),
-                    );
-
-                    for (const [key, value] of rows) {
-                        const marker = yield* decodeMarker(value).pipe(
-                            Effect.tapError((error) =>
-                                Effect.logWarning("ContentMigration.decisions failed", error._tag),
-                            ),
-                            Effect.mapError(
-                                () => new ContentMigrationFailure({ reason: "unavailable" }),
-                            ),
-                        );
-
-                        if (key !== `${prefix}${marker.id}` || `${marker.decision}:` !== prefix)
-                            return yield* new ContentMigrationFailure({ reason: "unavailable" });
-                        decisions.push(marker);
-                        cursor = key;
-                    }
-
-                    if (decisions.length === take)
-                        return { decisions, cursor, complete: false } satisfies ContentDecisionPage;
-                }
-
-                return { decisions, cursor, complete: true } satisfies ContentDecisionPage;
+                return yield* scanDecisions(storage, take, [], 0, after);
             }),
         );
     }

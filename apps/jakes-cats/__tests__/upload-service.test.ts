@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as Random from "effect/Random";
 import * as TestClock from "effect/testing/TestClock";
 import * as Redacted from "effect/Redacted";
@@ -101,16 +102,16 @@ describe("permanent iPhone upload API through the photo owner", () => {
                     );
                 }).pipe(
                     Effect.scoped,
-                    Effect.provide(world.layer),
-                    Effect.provide(TestClock.layer()),
+                    Effect.provide(Layer.provideMerge(world.layer, TestClock.layer())),
                 ),
             );
         } finally {
             world.db.sqlite.close();
         }
     });
-    it("compensates a failed registry claim through the owner and never reports failed cleanup as success", async () => {
-        for (const failDelete of [false, true]) {
+    it.each([false, true])(
+        "compensates a failed registry claim through the owner and never reports failed cleanup as success (delete fails: %s)",
+        async (failDelete) => {
             const world = uploadWorld();
             world.db.sqlite.exec("DROP TABLE photos");
             world.script.failDelete = failDelete;
@@ -133,8 +134,8 @@ describe("permanent iPhone upload API through the photo owner", () => {
             } finally {
                 world.db.sqlite.close();
             }
-        }
-    });
+        },
+    );
     it("does not reroll, register or falsely compensate an uncertain owner result", async () => {
         const world = uploadWorld();
         world.script.uncertainOnce = true;

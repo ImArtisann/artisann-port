@@ -25,13 +25,19 @@ import {
 import type { PhotosR2ReadBinding } from "../env.ts";
 import { HeartsService } from "./hearts-service.ts";
 
-export class DeckError extends Schema.TaggedError<DeckError>()("Deck.Error", {
-    operation: Schema.Literals(["deck.read", "leaderboard.read", "photo.read"]),
-    cause: Schema.optional(Schema.Defect()),
-}) {}
+export class DeckError extends Schema.TaggedError<DeckError, { readonly brand: unique symbol }>()(
+    "Deck.Error",
+    {
+        operation: Schema.Literals(["deck.read", "leaderboard.read", "photo.read"]),
+        cause: Schema.optional(Schema.Defect()),
+    },
+) {}
 
 /** The requested id names no managed cat photo present in the bucket. */
-export class PhotoNotFound extends Schema.TaggedError<PhotoNotFound>()("Deck.PhotoNotFound", {
+export class PhotoNotFound extends Schema.TaggedError<
+    PhotoNotFound,
+    { readonly brand: unique symbol }
+>()("Deck.PhotoNotFound", {
     id: Schema.String,
 }) {}
 
@@ -65,15 +71,24 @@ export interface DeckOperations {
 const shuffle = Effect.fn("Deck.shuffle")(function* <A>(items: ReadonlyArray<A>) {
     const shuffled = [...items];
 
-    for (let index = shuffled.length - 1; index > 0; index--) {
-        const target = yield* Random.nextIntBetween(0, index);
-        const held = shuffled[index];
-        const displaced = shuffled[target];
+    yield* Effect.forEach(
+        items
+            .map((_, index) => index)
+            .slice(1)
+            .reverse(),
+        (index) =>
+            Random.nextIntBetween(0, index).pipe(
+                Effect.map((target) => {
+                    const held = shuffled[index];
+                    const displaced = shuffled[target];
 
-        if (held === undefined || displaced === undefined) continue;
-        shuffled[index] = displaced;
-        shuffled[target] = held;
-    }
+                    if (held === undefined || displaced === undefined) return;
+                    shuffled[index] = displaced;
+                    shuffled[target] = held;
+                }),
+            ),
+        { discard: true },
+    );
 
     return shuffled;
 });

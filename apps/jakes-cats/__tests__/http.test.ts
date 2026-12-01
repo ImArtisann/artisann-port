@@ -1,6 +1,7 @@
 import { expect, it } from "vite-plus/test";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
 import { TestClock } from "effect/testing";
 import * as Redacted from "effect/Redacted";
 import type * as Schema from "effect/Schema";
@@ -204,7 +205,10 @@ it("refuses an unprojected heart and its no-op repeat, then recovers without inf
                 );
 
                 expect(yield* Effect.promise(() => top.text())).toContain('"likes":2');
-            }).pipe(Effect.scoped, Effect.provide(world.layer), Effect.provide(TestClock.layer())),
+            }).pipe(
+                Effect.scoped,
+                Effect.provide(Layer.provideMerge(world.layer, TestClock.layer())),
+            ),
         );
     } finally {
         world.db.sqlite.close();

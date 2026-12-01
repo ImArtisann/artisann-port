@@ -67,7 +67,7 @@ export class KvContentDocuments extends Context.Service<
                         duration: "10 seconds",
                         orElse: () => Effect.fail(new ContentDocumentUnavailable()),
                     }),
-                    lock.withPermit,
+                    (effect) => lock.withPermit(effect),
                 );
             }),
         };

@@ -86,13 +86,17 @@ export const presenceStream = (endpoint: string): Stream.Stream<PresenceState> =
 
                         while (true) {
                             const frames = yield* pull;
-                            let latest = yield* decodePresenceDocument(frames[0]);
+                            const first = yield* decodePresenceDocument(frames[0]);
 
-                            for (let index = 1; index < frames.length; index++) {
-                                latest = yield* decodePresenceDocument(frames[index]).pipe(
-                                    Effect.tapError(() => Queue.offer(snapshots, latest)),
-                                );
-                            }
+                            // A later frame that fails to decode still publishes the last valid one.
+                            const latest = yield* Effect.reduce(
+                                frames.slice(1),
+                                () => first,
+                                (previous, frame) =>
+                                    decodePresenceDocument(frame).pipe(
+                                        Effect.tapError(() => Queue.offer(snapshots, previous)),
+                                    ),
+                            );
 
                             yield* Queue.offer(snapshots, latest);
                         }

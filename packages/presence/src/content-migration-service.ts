@@ -128,7 +128,9 @@ export class PortfolioMigration extends Context.Service<
                 writer.migrationDecisions(Option.getOrNull(cursor), take),
             );
 
-            for (const decision of page.decisions) yield* importDecision(epoch, decision);
+            yield* Effect.forEach(page.decisions, (decision) => importDecision(epoch, decision), {
+                discard: true,
+            });
             yield* content
                 .send(
                     SITE_CONTENT_ID,
@@ -249,7 +251,7 @@ export class PortfolioMigration extends Context.Service<
                     writer.migrationEntries(target.sourceSequence, take),
                 );
 
-                for (const record of page.entries) yield* importRecord(record);
+                yield* Effect.forEach(page.entries, importRecord, { discard: true });
 
                 return yield* status;
             },

@@ -419,6 +419,42 @@ const Icon = <M>(h: Html.H<M>, glyph: IconGlyph, size: number) =>
         "aria-hidden": "true",
     });
 
+/** The top card follows the drag and tilts up to 15° at 200px; reduced motion keeps it flat. */
+const cardStyle = (model: GalleryModel, offset: number, swipeable: boolean) => {
+    const top = offset === 0;
+
+    const tilt =
+        top && !model.reducedMotion ? Math.max(-15, Math.min(15, (model.x * 15) / 200)) : 0;
+
+    return {
+        zIndex: String(3 - offset),
+        transform: `translateX(${top ? model.x : 0}px) rotate(${tilt}deg)`,
+        willChange: swipeable ? "transform" : "auto",
+    };
+};
+
+const photoContent = GalleryDef.fragment((h, model: GalleryModel, photo: Photo, alt: string) =>
+    model.failedKeys.includes(photo.key)
+        ? h.div
+              .class("flex flex-col items-center gap-2")
+              .children(
+                  Icon(h, ImageNotFound01Icon, 28),
+                  h.p
+                      .class("text-image-caption text-muted-foreground")
+                      .children("Photo unavailable"),
+              )
+        : h.img
+              .attrs({
+                  src: photo.url,
+                  alt,
+                  loading: "lazy",
+                  decoding: "async",
+                  draggable: "false",
+              })
+              .on("error", GalleryMessage.FailedImage({ key: photo.key }))
+              .class("size-full rounded-xl object-cover select-none"),
+);
+
 const cards = GalleryDef.fragment((h, model: GalleryModel, deck: PhotoDeck) => {
     const photos = deck.photos;
     const position = positionOf(deck, model.selectedKey);
@@ -434,40 +470,25 @@ const cards = GalleryDef.fragment((h, model: GalleryModel, deck: PhotoDeck) => {
 
             if (photo === undefined) return null;
 
+            const swipeable = top && canSwipe;
+
             const card = h.div
                 .key(photo.key)
                 .attr("aria-hidden", top ? "false" : "true")
                 .class(
-                    `absolute inset-0 flex items-center justify-center overflow-hidden rounded-xl bg-muted${top && canSwipe ? " cursor-grab touch-pan-y active:cursor-grabbing" : ""}${!top ? " pointer-events-none" : ""}`,
+                    `absolute inset-0 flex items-center justify-center overflow-hidden rounded-xl bg-muted${swipeable ? " cursor-grab touch-pan-y active:cursor-grabbing" : ""}${!top ? " pointer-events-none" : ""}`,
                 )
-                .style({
-                    zIndex: String(3 - offset),
-                    transform: `translateX(${top ? model.x : 0}px) rotate(${top && !model.reducedMotion ? Math.max(-15, Math.min(15, (model.x * 15) / 200)) : 0}deg)`,
-                    willChange: top && canSwipe ? "transform" : "auto",
-                })
+                .style(cardStyle(model, offset, swipeable))
                 .attr("data-gallery-top", top ? "" : undefined);
 
-            const content = model.failedKeys.includes(photo.key)
-                ? h.div
-                      .class("flex flex-col items-center gap-2")
-                      .children(
-                          Icon(h, ImageNotFound01Icon, 28),
-                          h.p
-                              .class("text-image-caption text-muted-foreground")
-                              .children("Photo unavailable"),
-                      )
-                : h.img
-                      .attrs({
-                          src: photo.url,
-                          alt: top ? `${photoNoun} ${index + 1} of ${photos.length}` : "",
-                          loading: "lazy",
-                          decoding: "async",
-                          draggable: "false",
-                      })
-                      .on("error", GalleryMessage.FailedImage({ key: photo.key }))
-                      .class("size-full rounded-xl object-cover select-none");
+            const content = photoContent(
+                h,
+                model,
+                photo,
+                top ? `${photoNoun} ${index + 1} of ${photos.length}` : "",
+            );
 
-            return top && canSwipe
+            return swipeable
                 ? card
                       .onMount(
                           TrackSwipe({
@@ -531,29 +552,20 @@ const trackVisibility = TrackVisibility().pipe(
     Mount.map((visible) => GalleryMessage.ChangedVisibility({ visible })),
 );
 
-const galleryView = GalleryDef.view((h, model) => {
+const emptyMedia = GalleryDef.fragment((h, size: number) =>
+    h.div
+        .attrs({ "data-slot": "empty-icon", "data-variant": "default" })
+        .class(emptyMediaClass)
+        .children(Icon(h, ImagesIcon, size)),
+);
+
+const emptyDescription = GalleryDef.fragment((h, unavailable: boolean) => {
     const placement = h.props.placement;
-    const result = h.queries.photos;
-    const deck = deckFor(model, result);
-    const photos = deck.photos;
-    const unavailable = AsyncResult.isFailure(result);
     const cats = placement === "cats";
-    const desktop = placement === "life-desktop";
-    const count = photos.length;
-    const position = positionOf(deck, model.selectedKey);
-    const current = photos[position];
-    const alt = `${cats ? "Cat" : "Life"} photo ${position + 1} of ${count}`;
-    const status = `${current === undefined ? "" : `${alt}. `}${unavailable ? "Photo updates are temporarily unavailable." : ""}`;
 
-    const media = (size: number) =>
-        h.div
-            .attrs({ "data-slot": "empty-icon", "data-variant": "default" })
-            .class(emptyMediaClass)
-            .children(Icon(h, ImagesIcon, size));
-
-    const description = h.div
+    return h.div
         .attr("data-slot", "empty-description")
-        .class(`${descriptionClass}${desktop ? " text-aside" : ""}`)
+        .class(`${descriptionClass}${placement === "life-desktop" ? " text-aside" : ""}`)
         .children(
             unavailable
                 ? `${cats ? "Cat" : "Life"} photos are temporarily unavailable.`
@@ -561,30 +573,41 @@ const galleryView = GalleryDef.view((h, model) => {
                   ? "Cat photos go here"
                   : "A few moments from my life",
         );
+});
 
-    const liveStatus = h.p
-        .attrs({
-            role: "status",
-            // Automatic advances stay silent; arrow keys and swipes pause rotation and are announced.
-            "aria-live": rotating(model, count) && !unavailable ? "off" : "polite",
-        })
-        .class(
-            cats
-                ? "sr-only"
-                : `text-image-caption text-muted-foreground${unavailable ? "" : " sr-only"}`,
-        )
-        .children(status);
+const liveStatus = GalleryDef.fragment(
+    (h, model: GalleryModel, deck: PhotoDeck, unavailable: boolean) => {
+        const cats = h.props.placement === "cats";
+        const count = deck.photos.length;
+        const position = positionOf(deck, model.selectedKey);
+        const current = deck.photos[position];
+        const alt = `${cats ? "Cat" : "Life"} photo ${position + 1} of ${count}`;
+        const status = `${current === undefined ? "" : `${alt}. `}${unavailable ? "Photo updates are temporarily unavailable." : ""}`;
 
-    const rootId = `portfolio-gallery-${placement}`;
+        return h.p
+            .attrs({
+                role: "status",
+                // Automatic advances stay silent; arrow keys and swipes pause rotation and are announced.
+                "aria-live": rotating(model, count) && !unavailable ? "off" : "polite",
+            })
+            .class(
+                cats
+                    ? "sr-only"
+                    : `text-image-caption text-muted-foreground${unavailable ? "" : " sr-only"}`,
+            )
+            .children(status);
+    },
+);
 
-    if (cats) {
+const catsGallery = GalleryDef.fragment(
+    (h, model: GalleryModel, deck: PhotoDeck, unavailable: boolean) => {
         const content =
-            count === 0
+            deck.photos.length === 0
                 ? h.div
                       .attr("data-slot", "empty")
                       .class(`${emptyClass} aspect-4/5 min-h-0 flex-1 gap-3`)
                       .attr("role", unavailable ? "status" : undefined)
-                      .children(media(32), description)
+                      .children(emptyMedia(h, 32), emptyDescription(h, unavailable))
                 : Carousel(
                       h.div
                           .attrs({
@@ -595,47 +618,66 @@ const galleryView = GalleryDef.view((h, model) => {
                   ).children(cards(h, model, deck));
 
         return h.div
-            .id(rootId)
+            .id(`portfolio-gallery-${h.props.placement}`)
             .attr("data-slot", "card-content")
             .class("px-(--card-spacing) relative flex min-h-0 flex-1 flex-col")
             .onMount(trackVisibility)
-            .children(content, liveStatus);
-    }
+            .children(content, liveStatus(h, model, deck, unavailable));
+    },
+);
 
-    const root = h.div.id(rootId).attrs({
-        "data-design-node": desktop ? "B2q4fP" : "P9RRLh",
-        "data-portfolio-section": desktop ? undefined : "personal-photos",
-    });
+const lifeGallery = GalleryDef.fragment(
+    (h, model: GalleryModel, deck: PhotoDeck, unavailable: boolean) => {
+        const placement = h.props.placement;
+        const desktop = placement === "life-desktop";
 
-    const sidebarSize = desktop
-        ? "h-85 max-h-110 flex-none gap-2 max-lg:hidden"
-        : "aspect-4/5 max-h-110 flex-none gap-2 lg:hidden";
+        const root = h.div.id(`portfolio-gallery-${placement}`).attrs({
+            "data-design-node": desktop ? "B2q4fP" : "P9RRLh",
+            "data-portfolio-section": desktop ? undefined : "personal-photos",
+        });
 
-    if (count === 0)
-        return root
-            .attr("data-slot", "empty")
-            .class(`${emptyClass} ${sidebarSize}`)
-            .attr("role", unavailable ? "status" : undefined)
+        const sidebarSize = desktop
+            ? "h-85 max-h-110 flex-none gap-2 max-lg:hidden"
+            : "aspect-4/5 max-h-110 flex-none gap-2 lg:hidden";
+
+        if (deck.photos.length === 0)
+            return root
+                .attr("data-slot", "empty")
+                .class(`${emptyClass} ${sidebarSize}`)
+                .attr("role", unavailable ? "status" : undefined)
+                .onMount(trackVisibility)
+                .children(
+                    h.div
+                        .attr("data-slot", "empty-header")
+                        .class("flex max-w-sm flex-col items-center gap-2")
+                        .children(emptyMedia(h, 26), emptyDescription(h, unavailable)),
+                );
+
+        return Carousel(
+            root
+                .attrs({ role: "group", "aria-label": "Life photo carousel, swipe to browse" })
+                .class(
+                    `flex min-w-0 flex-none flex-col ${desktop ? "max-lg:hidden" : "lg:hidden"}`,
+                ),
+        )
             .onMount(trackVisibility)
             .children(
                 h.div
-                    .attr("data-slot", "empty-header")
-                    .class("flex max-w-sm flex-col items-center gap-2")
-                    .children(media(26), description),
+                    .class(`${frameClass} ${sidebarSize} w-full p-2.5`)
+                    .children(cards(h, model, deck)),
+                liveStatus(h, model, deck, unavailable),
             );
+    },
+);
 
-    return Carousel(
-        root
-            .attrs({ role: "group", "aria-label": "Life photo carousel, swipe to browse" })
-            .class(`flex min-w-0 flex-none flex-col ${desktop ? "max-lg:hidden" : "lg:hidden"}`),
-    )
-        .onMount(trackVisibility)
-        .children(
-            h.div
-                .class(`${frameClass} ${sidebarSize} w-full p-2.5`)
-                .children(cards(h, model, deck)),
-            liveStatus,
-        );
+const galleryView = GalleryDef.view((h, model) => {
+    const result = h.queries.photos;
+    const deck = deckFor(model, result);
+    const unavailable = AsyncResult.isFailure(result);
+
+    return h.props.placement === "cats"
+        ? catsGallery(h, model, deck, unavailable)
+        : lifeGallery(h, model, deck, unavailable);
 });
 
 export const GalleryNoDeps = GalleryDef.make({

@@ -8,7 +8,10 @@ import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 
 /** Raised inside the stream the moment the byte ceiling is crossed. */
-export class BodyTooLarge extends Schema.TaggedError<BodyTooLarge>()("Body.TooLarge", {
+export class BodyTooLarge extends Schema.TaggedError<
+    BodyTooLarge,
+    { readonly brand: unique symbol }
+>()("Body.TooLarge", {
     limit: Schema.Int,
 }) {}
 

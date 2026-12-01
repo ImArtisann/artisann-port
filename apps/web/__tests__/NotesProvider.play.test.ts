@@ -253,10 +253,15 @@ describe("Notes", () => {
             Effect.gen(function* () {
                 const play = yield* HtmlPlay.make(pageWith(), props([]));
 
-                for (const placement of ["desktop", "mobile"] as const) {
-                    yield* play.expect(inPlacement(placement, "My pending note")).toExist();
-                    yield* play.expect(inPlacement(placement, "— Me")).toExist();
-                }
+                yield* Effect.forEach(
+                    ["desktop", "mobile"] as const,
+                    (placement) =>
+                        Effect.gen(function* () {
+                            yield* play.expect(inPlacement(placement, "My pending note")).toExist();
+                            yield* play.expect(inPlacement(placement, "— Me")).toExist();
+                        }),
+                    { discard: true },
+                );
 
                 yield* play.expect(next).toHaveAttribute("disabled");
 
@@ -327,11 +332,12 @@ describe("Notes", () => {
         );
     });
 
-    for (const [label, button, shown] of [
+    it.each([
         ["a click", "Approve and step", "First approved note"],
         ["a measurement", "Approve and measure", "My pending note"],
-    ] as const) {
-        it(`forgets an approved pending note in storage when ${label} beats the content update`, () => {
+    ] as const)(
+        "forgets an approved pending note in storage when %s beats the content update",
+        (_label, button, shown) => {
             const storage = memoryStorage(withPending);
             vi.stubGlobal("localStorage", storage);
 
@@ -349,8 +355,8 @@ describe("Notes", () => {
                     expect(storage.values.get(LOCAL_NOTES_KEY)).toBe("[]");
                 }).pipe(Effect.scoped, Effect.provide(host)),
             );
-        });
-    }
+        },
+    );
 
     it("leaves the selection to the load when a measurement arrives before local notes load", () => {
         vi.stubGlobal("localStorage", memoryStorage(withPending));

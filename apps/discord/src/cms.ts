@@ -1541,105 +1541,123 @@ const usesSubmission = (
         return deferredEphemeralAck;
     });
 
+interface EntryPlan {
+    readonly change: ContentChange;
+    readonly success: string;
+}
+
+const planEntry = <Fields>(
+    input: Result.Result<Fields, string>,
+    change: (id: string, fields: Fields) => ContentChange,
+    id: string,
+    success: (fields: Fields) => string,
+): Result.Result<EntryPlan, string> =>
+    Result.map(input, (fields) => ({ change: change(id, fields), success: success(fields) }));
+
 /** The change and report for one add/edit submission, or the reason it failed. */
 const entryChange = (
     section: EntrySection,
     action: "add" | "edit",
     id: string,
     fields: Map<string, ModalField>,
-): Result.Result<{ readonly change: ContentChange; readonly success: string }, string> => {
+): Result.Result<EntryPlan, string> => {
+    const adding = action === "add";
+    const verb = adding ? "Added" : "Updated";
+
     switch (section) {
-        case "apps": {
-            const input = parseAppFields(fields);
-
-            if (Result.isFailure(input)) return Result.fail(input.failure);
-
-            return Result.succeed(
-                action === "add"
-                    ? {
-                          change: addApp(id, input.success),
-                          success: `Added the app **${input.success.name}**.`,
-                      }
-                    : {
-                          change: editApp(id, input.success),
-                          success: `Updated the app **${input.success.name}**.`,
-                      },
+        case "apps":
+            return planEntry(
+                parseAppFields(fields),
+                adding ? addApp : editApp,
+                id,
+                (app) => `${verb} the app **${app.name}**.`,
             );
-        }
-
-        case "opensource": {
-            const input = parseProjectFields(fields);
-
-            if (Result.isFailure(input)) return Result.fail(input.failure);
-
-            return Result.succeed(
-                action === "add"
-                    ? {
-                          change: addProject(id, input.success),
-                          success: `Added the project **${input.success.name}**.`,
-                      }
-                    : {
-                          change: editProject(id, input.success),
-                          success: `Updated the project **${input.success.name}**.`,
-                      },
+        case "opensource":
+            return planEntry(
+                parseProjectFields(fields),
+                adding ? addProject : editProject,
+                id,
+                (project) => `${verb} the project **${project.name}**.`,
             );
-        }
-
-        case "socials": {
-            const input = parseSocialFields(fields);
-
-            if (Result.isFailure(input)) return Result.fail(input.failure);
-
-            return Result.succeed(
-                action === "add"
-                    ? {
-                          change: addSocial(id, input.success),
-                          success: `Added the social link **${input.success.label}**.`,
-                      }
-                    : {
-                          change: editSocial(id, input.success),
-                          success: `Updated the social link **${input.success.label}**.`,
-                      },
+        case "socials":
+            return planEntry(
+                parseSocialFields(fields),
+                adding ? addSocial : editSocial,
+                id,
+                (social) => `${verb} the social link **${social.label}**.`,
             );
-        }
-
-        case "experience": {
-            const input = parseExperienceFields(fields);
-
-            if (Result.isFailure(input)) return Result.fail(input.failure);
-
-            return Result.succeed(
-                action === "add"
-                    ? {
-                          change: addExperience(id, input.success),
-                          success: `Added experience at **${input.success.company}**.`,
-                      }
-                    : {
-                          change: editExperience(id, input.success),
-                          success: `Updated experience at **${input.success.company}**.`,
-                      },
+        case "experience":
+            return planEntry(
+                parseExperienceFields(fields),
+                adding ? addExperience : editExperience,
+                id,
+                (experience) => `${verb} experience at **${experience.company}**.`,
             );
-        }
-
-        case "facts": {
-            const input = parseFactFields(fields);
-
-            if (Result.isFailure(input)) return Result.fail(input.failure);
-
-            return Result.succeed(
-                action === "add"
-                    ? {
-                          change: addFact(id, input.success),
-                          success: `Added the fact **${input.success.label}**.`,
-                      }
-                    : {
-                          change: editFact(id, input.success),
-                          success: `Updated the fact **${input.success.label}**.`,
-                      },
+        case "facts":
+            return planEntry(
+                parseFactFields(fields),
+                adding ? addFact : editFact,
+                id,
+                (fact) => `${verb} the fact **${fact.label}**.`,
             );
-        }
     }
 };
+
+/**
+ * The entry id an add/edit submission targets, or the reason its custom id is refused. A new entry
+ * is identified by the interaction that created it.
+ */
+const submittedEntryId = (
+    parsed: ParsedCmsCustomId,
+    interactionId: string,
+): Result.Result<string, string> => {
+    if (parsed.action === "add") {
+        if (Option.isSome(parsed.id)) return Result.fail(UNKNOWN_ACTION);
+
+        return ENTRY_ID.test(interactionId)
+            ? Result.succeed(interactionId)
+            : Result.fail("That interaction cannot be used as an entry id.");
+    }
+
+    if (parsed.action !== "edit" || Option.isNone(parsed.id)) return Result.fail(UNKNOWN_ACTION);
+
+    return Result.succeed(parsed.id.value);
+};
+
+const entrySubmission = (
+    section: EntrySection,
+    parsed: ParsedCmsCustomId,
+    fields: Map<string, ModalField>,
+    interaction: Discord.APIInteraction,
+    config: BotConfigService,
+) =>
+    Effect.gen(function* () {
+        const id = submittedEntryId(parsed, interaction.id);
+
+        if (Result.isFailure(id)) return ephemeralResponse(id.failure);
+        const action = parsed.action === "add" ? "add" : "edit";
+        const planned = entryChange(section, action, id.success, fields);
+
+        if (Result.isFailure(planned)) return ephemeralResponse(planned.failure);
+        const storage = yield* BotContentClient;
+        const rest = yield* DiscordREST;
+        const reporter: Reporter = { rest, clientId: config.clientId };
+        yield* queueJob(
+            asJob(
+                reporter,
+                interaction,
+                applyChange(
+                    storage,
+                    reporter,
+                    interaction,
+                    planned.success.change,
+                    planned.success.success,
+                ),
+            ),
+        );
+
+        return deferredEphemeralAck;
+    });
 
 /**
  * Every `cms:` modal submit: re-authorize, validate the fields with no storage
@@ -1687,44 +1705,8 @@ export const handleCmsModal = Effect.gen(function* () {
         case "opensource":
         case "experience":
         case "facts":
-        case "socials": {
-            const section = parsed.section;
-
-            if (parsed.action === "add") {
-                if (Option.isSome(parsed.id)) return ephemeralResponse(UNKNOWN_ACTION);
-
-                // A new entry is identified by the interaction that created it.
-                if (!ENTRY_ID.test(interaction.id)) {
-                    return ephemeralResponse("That interaction cannot be used as an entry id.");
-                }
-            } else if (parsed.action !== "edit" || Option.isNone(parsed.id)) {
-                return ephemeralResponse(UNKNOWN_ACTION);
-            }
-
-            const action = parsed.action === "add" ? "add" : "edit";
-            const id = Option.getOrElse(parsed.id, () => interaction.id);
-            const planned = entryChange(section, action, id, fields);
-
-            if (Result.isFailure(planned)) return ephemeralResponse(planned.failure);
-            const storage = yield* BotContentClient;
-            const rest = yield* DiscordREST;
-            const reporter: Reporter = { rest, clientId: config.clientId };
-            yield* queueJob(
-                asJob(
-                    reporter,
-                    interaction,
-                    applyChange(
-                        storage,
-                        reporter,
-                        interaction,
-                        planned.success.change,
-                        planned.success.success,
-                    ),
-                ),
-            );
-
-            return deferredEphemeralAck;
-        }
+        case "socials":
+            return yield* entrySubmission(parsed.section, parsed, fields, interaction, config);
 
         default:
             return ephemeralResponse(UNKNOWN_ACTION);

@@ -28,7 +28,8 @@ import { photoKey, photoUrl } from "@artisann-port/presence/photos";
 import { PHOTO_TAGS } from "@artisann-port/presence/photos";
 import type { Photo, PhotoTag } from "@artisann-port/presence/photos";
 import { BotConfig } from "./config.ts";
-import { BotPhotoClient } from "./photo-client.ts";
+import { BotPhotoClient, type BotPhotoClientService } from "./photo-client.ts";
+import type { BotStorageError } from "./portfolio-client.ts";
 import {
     asJob,
     authorizeOwner,
@@ -55,13 +56,13 @@ const MAX_DIMENSION = 1920;
  * Anything wrong with an upload, in one sanitized user-facing error. The
  * cause is kept for logs only; messages never contain URLs or file names.
  */
-export class AttachmentError extends Schema.TaggedError<AttachmentError>()(
-    "Discord.AttachmentError",
-    {
-        message: Schema.String,
-        cause: Schema.Defect(),
-    },
-) {}
+export class AttachmentError extends Schema.TaggedError<
+    AttachmentError,
+    { readonly brand: unique symbol }
+>()("Discord.AttachmentError", {
+    message: Schema.String,
+    cause: Schema.Defect(),
+}) {}
 
 /**
  * Validate an attachment URL before any network access: HTTPS only, Discord's
@@ -607,6 +608,145 @@ export const browsePhotosFlow = Effect.fn("Photos.browseFlow")(function* (
     return deferredEphemeralAck;
 });
 
+const ALREADY_DELETED_NOTICE = "That photo was already deleted — showing the newest.";
+
+const galleryIndexOf = (tag: PhotoTag, photos: readonly Photo[], photoId: string) =>
+    photos.findIndex((photo) => Option.contains(photoIdFromKey(tag, photo.key), photoId));
+
+/** `prev`/`next`: step from the shown photo, wrapping; a vanished photo resets to the newest. */
+const stepGallery = (
+    tag: PhotoTag,
+    photos: readonly Photo[],
+    photoId: string,
+    delta: number,
+): GalleryPayload => {
+    if (photos.length === 0) return emptyGalleryPayload(tag);
+    const current = galleryIndexOf(tag, photos, photoId);
+
+    if (current === -1)
+        return renderGallery(
+            tag,
+            photos,
+            Option.none(),
+            Option.some("The gallery changed — showing the newest photo."),
+        );
+    const target = (current + photos.length + delta) % photos.length;
+
+    const targetId = Option.fromNullishOr(photos[target]).pipe(
+        Option.flatMap((photo) => photoIdFromKey(tag, photo.key)),
+    );
+
+    return renderGallery(tag, photos, targetId, Option.none());
+};
+
+const selectFromGallery = (
+    tag: PhotoTag,
+    photos: readonly Photo[],
+    chosenFromSelect: Option.Option<string>,
+): GalleryPayload => {
+    const chosen = Option.filter(chosenFromSelect, (id) => galleryIndexOf(tag, photos, id) !== -1);
+
+    return renderGallery(
+        tag,
+        photos,
+        chosen,
+        Option.isNone(chosen)
+            ? Option.some("That photo is no longer in the gallery — showing the newest.")
+            : Option.none(),
+    );
+};
+
+/** `delete`: ask for confirmation, carrying the listed ETag in the confirm button. */
+const deletionPrompt = Effect.fn("Photos.deletionPrompt")(function* (
+    tag: PhotoTag,
+    photos: readonly Photo[],
+    photoId: string,
+) {
+    const photo = photos[galleryIndexOf(tag, photos, photoId)];
+
+    if (photo === undefined)
+        return renderGallery(tag, photos, Option.none(), Option.some(ALREADY_DELETED_NOTICE));
+    const listedId = photoIdFromKey(tag, photo.key);
+
+    const confirmId = Option.flatMap(listedId, (id) => photosConfirmCustomId(tag, id, photo.etag));
+
+    if (Option.isNone(listedId) || Option.isNone(confirmId)) {
+        return yield* new AttachmentError({
+            message: "Stored photo key or version is invalid.",
+            cause: undefined,
+        });
+    }
+
+    return renderDeleteConfirmation(tag, photo, listedId.value, confirmId.value);
+});
+
+/** `confirm`: delete only the exact version the owner saw, then render the fresh listing. */
+const deleteConfirmedPhoto = Effect.fn("Photos.deleteConfirmed")(function* (
+    photoClient: BotPhotoClientService,
+    parsed: ParsedPhotosCustomId,
+    photos: readonly Photo[],
+) {
+    const tag = parsed.tag;
+
+    if (photoKey(tag, parsed.photoId) === null)
+        return renderGallery(tag, photos, Option.none(), Option.some(ALREADY_DELETED_NOTICE));
+    const confirmed = photos[galleryIndexOf(tag, photos, parsed.photoId)];
+
+    if (confirmed === undefined)
+        return renderGallery(
+            tag,
+            photos,
+            Option.none(),
+            Option.some("Already deleted — showing the newest photo."),
+        );
+
+    if (Option.isNone(parsed.etag) || confirmed.etag !== parsed.etag.value)
+        return renderGallery(
+            tag,
+            photos,
+            Option.some(parsed.photoId),
+            Option.some("That photo changed after you chose it — nothing was deleted."),
+        );
+
+    yield* photoClient.deletePhoto(tag, parsed.photoId, parsed.etag.value);
+    const remaining = yield* photoClient.listPhotos(tag);
+
+    return renderGallery(tag, remaining, Option.none(), Option.none());
+});
+
+const galleryAfterAction = (
+    photoClient: BotPhotoClientService,
+    parsed: ParsedPhotosCustomId,
+    chosenFromSelect: Option.Option<string>,
+    photos: readonly Photo[],
+): Effect.Effect<GalleryPayload, AttachmentError | BotStorageError> => {
+    const tag = parsed.tag;
+
+    switch (parsed.action) {
+        case "prev":
+            return Effect.succeed(stepGallery(tag, photos, parsed.photoId, -1));
+        case "next":
+            return Effect.succeed(stepGallery(tag, photos, parsed.photoId, 1));
+        case "select":
+            return Effect.succeed(selectFromGallery(tag, photos, chosenFromSelect));
+        case "delete":
+            return deletionPrompt(tag, photos, parsed.photoId);
+        case "confirm":
+            return deleteConfirmedPhoto(photoClient, parsed, photos);
+        case "cancel":
+            return Effect.succeed(
+                renderGallery(
+                    tag,
+                    photos,
+                    galleryIndexOf(tag, photos, parsed.photoId) === -1
+                        ? Option.none()
+                        : Option.some(parsed.photoId),
+                    Option.none(),
+                ),
+            );
+    }
+};
+
 /**
  * Every `photos:` component: revalidate owner/guild, reread the fresh
  * listing, and act on the exact photo id in the custom id — never a position.
@@ -628,195 +768,10 @@ export const handlePhotosComponent = Effect.gen(function* () {
     const chosenFromSelect =
         "values" in data ? Option.fromNullishOr(data.values[0]) : Option.none<string>();
 
-    const tag = parsed.tag;
-
     const job = Effect.gen(function* () {
-        const photos = yield* photoClient.listPhotos(tag);
-
-        const indexOf = (photoId: string) =>
-            photos.findIndex((photo) => Option.contains(photoIdFromKey(tag, photo.key), photoId));
-
-        switch (parsed.action) {
-            case "prev":
-            case "next": {
-                const delta = parsed.action === "prev" ? -1 : 1;
-                const current = indexOf(parsed.photoId);
-
-                if (photos.length === 0) {
-                    yield* patchGallery(reporter, interaction, emptyGalleryPayload(tag));
-
-                    return;
-                }
-
-                if (current === -1) {
-                    yield* patchGallery(
-                        reporter,
-                        interaction,
-                        renderGallery(
-                            tag,
-                            photos,
-                            Option.none(),
-                            Option.some("The gallery changed — showing the newest photo."),
-                        ),
-                    );
-
-                    return;
-                }
-
-                const target = (current + photos.length + delta) % photos.length;
-
-                const targetId = Option.fromNullishOr(photos[target]).pipe(
-                    Option.flatMap((photo) => photoIdFromKey(tag, photo.key)),
-                );
-
-                yield* patchGallery(
-                    reporter,
-                    interaction,
-                    renderGallery(tag, photos, targetId, Option.none()),
-                );
-
-                return;
-            }
-
-            case "select": {
-                const chosen = Option.filter(chosenFromSelect, (id) => indexOf(id) !== -1);
-
-                yield* patchGallery(
-                    reporter,
-                    interaction,
-                    renderGallery(
-                        tag,
-                        photos,
-                        chosen,
-                        Option.isNone(chosen)
-                            ? Option.some(
-                                  "That photo is no longer in the gallery — showing the newest.",
-                              )
-                            : Option.none(),
-                    ),
-                );
-
-                return;
-            }
-
-            case "delete": {
-                const photo = photos[indexOf(parsed.photoId)];
-
-                if (photo === undefined) {
-                    yield* patchGallery(
-                        reporter,
-                        interaction,
-                        renderGallery(
-                            tag,
-                            photos,
-                            Option.none(),
-                            Option.some("That photo was already deleted — showing the newest."),
-                        ),
-                    );
-
-                    return;
-                }
-
-                const photoId = photoIdFromKey(tag, photo.key);
-
-                const confirmId = Option.flatMap(photoId, (id) =>
-                    photosConfirmCustomId(tag, id, photo.etag),
-                );
-
-                if (Option.isNone(photoId) || Option.isNone(confirmId)) {
-                    return yield* new AttachmentError({
-                        message: "Stored photo key or version is invalid.",
-                        cause: undefined,
-                    });
-                }
-
-                yield* patchGallery(
-                    reporter,
-                    interaction,
-                    renderDeleteConfirmation(tag, photo, photoId.value, confirmId.value),
-                );
-
-                return;
-            }
-
-            case "confirm": {
-                if (photoKey(tag, parsed.photoId) === null) {
-                    yield* patchGallery(
-                        reporter,
-                        interaction,
-                        renderGallery(
-                            tag,
-                            photos,
-                            Option.none(),
-                            Option.some("That photo was already deleted — showing the newest."),
-                        ),
-                    );
-
-                    return;
-                }
-
-                const confirmed = photos[indexOf(parsed.photoId)];
-
-                if (confirmed === undefined) {
-                    yield* patchGallery(
-                        reporter,
-                        interaction,
-                        renderGallery(
-                            tag,
-                            photos,
-                            Option.none(),
-                            Option.some("Already deleted — showing the newest photo."),
-                        ),
-                    );
-
-                    return;
-                }
-
-                if (Option.isNone(parsed.etag) || confirmed.etag !== parsed.etag.value) {
-                    yield* patchGallery(
-                        reporter,
-                        interaction,
-                        renderGallery(
-                            tag,
-                            photos,
-                            Option.some(parsed.photoId),
-                            Option.some(
-                                "That photo changed after you chose it — nothing was deleted.",
-                            ),
-                        ),
-                    );
-
-                    return;
-                }
-
-                yield* photoClient.deletePhoto(tag, parsed.photoId, parsed.etag.value);
-                const remaining = yield* photoClient.listPhotos(tag);
-                yield* patchGallery(
-                    reporter,
-                    interaction,
-                    renderGallery(tag, remaining, Option.none(), Option.none()),
-                );
-
-                return;
-            }
-
-            case "cancel": {
-                yield* patchGallery(
-                    reporter,
-                    interaction,
-                    renderGallery(
-                        tag,
-                        photos,
-                        indexOf(parsed.photoId) === -1
-                            ? Option.none()
-                            : Option.some(parsed.photoId),
-                        Option.none(),
-                    ),
-                );
-
-                return;
-            }
-        }
+        const photos = yield* photoClient.listPhotos(parsed.tag);
+        const payload = yield* galleryAfterAction(photoClient, parsed, chosenFromSelect, photos);
+        yield* patchGallery(reporter, interaction, payload);
     });
 
     // Failures fall through to `asJob`, which reports them by editing the

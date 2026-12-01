@@ -17,10 +17,13 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
-export class ApiError extends Schema.TaggedError<ApiError>()("PortfolioApiError", {
-    operation: Schema.String,
-    cause: Schema.Defect(),
-}) {}
+export class ApiError extends Schema.TaggedError<ApiError, { readonly brand: unique symbol }>()(
+    "PortfolioApiError",
+    {
+        operation: Schema.String,
+        cause: Schema.Defect(),
+    },
+) {}
 
 export class PortfolioHttp extends Context.Service<
     PortfolioHttp,

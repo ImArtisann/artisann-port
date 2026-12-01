@@ -3,7 +3,6 @@ import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
-import * as HttpBody from "effect/http/HttpBody";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as Layer from "effect/Layer";
@@ -44,7 +43,10 @@ import {
 } from "../src/photos.ts";
 import type { Photo } from "@artisann-port/presence/photos";
 
-class AckRefused extends Schema.TaggedError<AckRefused>()("Test.AckRefused", {}) {}
+class AckRefused extends Schema.TaggedError<AckRefused, { readonly brand: unique symbol }>()(
+    "Test.AckRefused",
+    {},
+) {}
 
 const interactionData = {
     id: "100000000000000008",

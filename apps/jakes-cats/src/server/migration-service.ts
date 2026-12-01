@@ -8,7 +8,10 @@ import { Photo } from "@artisann-port/cats-domain/photo.aggregate";
 import { PhotoIndex } from "@artisann-port/cats-domain/photo-index.projection";
 import { HeartsBinding } from "./hearts-service.ts";
 
-export class MigrationError extends Schema.TaggedError<MigrationError>()("Cats.MigrationError", {
+export class MigrationError extends Schema.TaggedError<
+    MigrationError,
+    { readonly brand: unique symbol }
+>()("Cats.MigrationError", {
     reason: Schema.Literals([
         "Unavailable",
         "NotPrepared",
@@ -278,33 +281,40 @@ export class MigrationService extends Context.Service<MigrationService, Migratio
 
                 const facts = yield* readPage(phase, cursor, high, limit);
 
-                for (const fact of facts) {
-                    const receipt = yield* photo
-                        .send(
-                            fact.photo_key,
-                            new ImportPhotoFact({
-                                kind: fact.kind,
-                                visitorId: fact.visitor_id,
-                                createdAt: fact.created_at,
-                                commentId: fact.comment_id,
-                                body: fact.body,
-                            }),
-                            {
-                                commandId:
-                                    phase === "changes"
-                                        ? `cats-source-change:${fact.cursor}`
-                                        : `cats-baseline:${phase}:${fact.cursor}`,
-                            },
-                        )
-                        .pipe(
-                            Effect.mapError(
-                                (error) =>
-                                    new MigrationError({ reason: "InvalidSource", cause: error }),
+                yield* Effect.forEach(
+                    facts,
+                    (fact) =>
+                        photo
+                            .send(
+                                fact.photo_key,
+                                new ImportPhotoFact({
+                                    kind: fact.kind,
+                                    visitorId: fact.visitor_id,
+                                    createdAt: fact.created_at,
+                                    commentId: fact.comment_id,
+                                    body: fact.body,
+                                }),
+                                {
+                                    commandId:
+                                        phase === "changes"
+                                            ? `cats-source-change:${fact.cursor}`
+                                            : `cats-baseline:${phase}:${fact.cursor}`,
+                                },
+                            )
+                            .pipe(
+                                Effect.mapError(
+                                    (error) =>
+                                        new MigrationError({
+                                            reason: "InvalidSource",
+                                            cause: error,
+                                        }),
+                                ),
+                                Effect.flatMap((receipt) =>
+                                    projection.caughtUp(receipt).pipe(Effect.mapError(unavailable)),
+                                ),
                             ),
-                        );
-
-                    yield* projection.caughtUp(receipt).pipe(Effect.mapError(unavailable));
-                }
+                    { discard: true },
+                );
 
                 const last =
                     facts[facts.length - 1]?.cursor ?? (phase === "changes" ? cursor : high);

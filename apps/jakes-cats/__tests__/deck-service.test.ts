@@ -1,4 +1,5 @@
 import { expect, it } from "vite-plus/test";
+import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import { CatsInternalApi } from "@artisann-port/cats-domain/cats-internal.api";
 import { DeckService } from "../src/server/deck-service.ts";
@@ -19,16 +20,23 @@ it("removes deleted leaders before selecting the twenty highest live photos", as
                 yield* migration.handoff;
                 const api = yield* CatsInternalApi.clientInProcess;
 
-                for (let photo = 1; photo <= 23; photo++) {
-                    const key = `cats/${123456789012345600n + BigInt(photo)}.webp`;
-                    world.objects.set(key, new Date(ORIGINAL_TIME));
+                yield* Effect.forEach(
+                    Arr.range(1, 23),
+                    (photo) => {
+                        const key = `cats/${123456789012345600n + BigInt(photo)}.webp`;
+                        world.objects.set(key, new Date(ORIGINAL_TIME));
 
-                    for (let visitor = 1; visitor <= photo; visitor++) {
-                        yield* api.HeartPhoto(key, {
-                            visitorId: visitor.toString(16).padStart(32, "0"),
-                        });
-                    }
-                }
+                        return Effect.forEach(
+                            Arr.range(1, photo),
+                            (visitor) =>
+                                api.HeartPhoto(key, {
+                                    visitorId: visitor.toString(16).padStart(32, "0"),
+                                }),
+                            { discard: true },
+                        );
+                    },
+                    { discard: true },
+                );
 
                 yield* world.settle;
                 world.objects.delete("cats/123456789012345623.webp");

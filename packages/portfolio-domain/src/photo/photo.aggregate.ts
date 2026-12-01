@@ -13,6 +13,7 @@ import { PhotoOperationResumed } from "./photo-operation-resumed.event.ts";
 import {
     ManagedPhotoKey,
     PhotoOperationsState,
+    type PhotoOperationOutcome,
     type PhotoOperationRequest,
     type PhotoOperationState,
 } from "./photo-operation.ts";
@@ -60,19 +61,62 @@ function pending(request: PhotoOperationRequest): PhotoOperationState {
     };
 }
 
-function update(
-    state: typeof PhotoOperationsState.Type,
-    operationId: string,
-    operation: PhotoOperationState,
-) {
+function update(state: PhotoOperationsState, operationId: string, operation: PhotoOperationState) {
     return { ...state, operations: { ...state.operations, [operationId]: operation } };
 }
 
 function operationAt(
-    state: typeof PhotoOperationsState.Type,
+    state: PhotoOperationsState,
     operationId: string,
 ): Option.Option<PhotoOperationState> {
     return Record.get(state.operations, operationId);
+}
+
+function isUnsettled(status: PhotoOperationState["status"]): boolean {
+    return status === "pending" || status === "uncertain" || status === "resumable";
+}
+
+/** `replay` means the operation already settled with this outcome, so completion is a no-op. */
+type CompletionCheck = "conflict" | "replay" | "apply";
+
+function uploadedCheck(operation: PhotoOperationState, etag: string): CompletionCheck {
+    if (!Predicate.isTagged(operation.request, "Upload")) return "conflict";
+
+    return operation.status === "uploaded" && operation.etag === etag ? "replay" : "apply";
+}
+
+function deletionCheck(
+    operation: PhotoOperationState,
+    settled: "deleted" | "changed",
+): CompletionCheck {
+    if (!Predicate.isTagged(operation.request, "Delete") || !operation.deletionInspected)
+        return "conflict";
+
+    return operation.status === settled ? "replay" : "apply";
+}
+
+function collisionCheck(operation: PhotoOperationState): CompletionCheck {
+    if (
+        !Predicate.isTagged(operation.request, "Upload") ||
+        operation.request.mode !== "create-only"
+    )
+        return "conflict";
+
+    return operation.status === "collision" ? "replay" : "apply";
+}
+
+function completionCheck(
+    operation: PhotoOperationState,
+    outcome: PhotoOperationOutcome,
+): CompletionCheck {
+    return Match.value(outcome).pipe(
+        Match.tagsExhaustive({
+            Uploaded: (uploaded) => uploadedCheck(operation, uploaded.etag),
+            Deleted: () => deletionCheck(operation, "deleted"),
+            Changed: () => deletionCheck(operation, "changed"),
+            Collision: () => collisionCheck(operation),
+        }),
+    );
 }
 
 /** Per-key reservations fence owner writes. Receipts never determine live R2 availability. */
@@ -170,48 +214,23 @@ export class PhotoOperations extends Domain.Aggregate("PhotoOperations", {
 
             if (Option.isNone(found) || found.value.generation !== command.generation)
                 return new PhotoOperationConflict();
-            const operation = found.value;
-            const outcome = command.outcome;
+            const check = completionCheck(found.value, command.outcome);
 
-            if (Predicate.isTagged(outcome, "Uploaded")) {
-                if (!Predicate.isTagged(operation.request, "Upload"))
-                    return new PhotoOperationConflict();
-
-                if (operation.status === "uploaded" && operation.etag === outcome.etag) return [];
-            } else if (
-                Predicate.isTagged(outcome, "Deleted") ||
-                Predicate.isTagged(outcome, "Changed")
-            ) {
-                if (
-                    !Predicate.isTagged(operation.request, "Delete") ||
-                    !operation.deletionInspected
-                )
-                    return new PhotoOperationConflict();
-
-                if (
-                    operation.status ===
-                    (Predicate.isTagged(outcome, "Deleted") ? "deleted" : "changed")
-                )
-                    return [];
-            } else {
-                if (
-                    !Predicate.isTagged(operation.request, "Upload") ||
-                    operation.request.mode !== "create-only"
-                )
-                    return new PhotoOperationConflict();
-
-                if (operation.status === "collision") return [];
-            }
+            if (check === "replay") return [];
 
             if (
+                check === "conflict" ||
                 state.active !== command.operationId ||
-                (operation.status !== "pending" &&
-                    operation.status !== "uncertain" &&
-                    operation.status !== "resumable")
+                !isUnsettled(found.value.status)
             )
                 return new PhotoOperationConflict();
 
-            return [new PhotoOperationCompleted({ operationId: command.operationId, outcome })];
+            return [
+                new PhotoOperationCompleted({
+                    operationId: command.operationId,
+                    outcome: command.outcome,
+                }),
+            ];
         },
         RecordPhotoUncertainty: (state, command) => {
             const found = operationAt(state, command.operationId);
@@ -251,9 +270,7 @@ export class PhotoOperations extends Domain.Aggregate("PhotoOperations", {
                 Option.isNone(found) ||
                 found.value.generation !== command.expectedGeneration ||
                 state.active !== command.operationId ||
-                (found.value.status !== "pending" &&
-                    found.value.status !== "uncertain" &&
-                    found.value.status !== "resumable")
+                !isUnsettled(found.value.status)
             )
                 return new PhotoOperationConflict();
 

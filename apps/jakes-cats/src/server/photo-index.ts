@@ -6,10 +6,10 @@ import { PhotoIndex } from "@artisann-port/cats-domain/photo-index.projection";
 import type { CatsWorkerEnv } from "../env.ts";
 
 /** The D1 batch behind one projection step was rejected. */
-class PhotoIndexWriteError extends Schema.TaggedError<PhotoIndexWriteError>()(
-    "Cats.PhotoIndexWriteError",
-    { cause: Schema.Defect() },
-) {}
+class PhotoIndexWriteError extends Schema.TaggedError<
+    PhotoIndexWriteError,
+    { readonly brand: unique symbol }
+>()("Cats.PhotoIndexWriteError", { cause: Schema.Defect() }) {}
 
 export const PhotoIndexLive = PhotoIndex.toLayer(
     Effect.gen(function* () {

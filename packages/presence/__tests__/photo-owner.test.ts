@@ -210,8 +210,9 @@ it("does not repeat a pending upload or let deletion race it", async () => {
         Effect.gen(function* () {
             const started = yield* Deferred.make<void>();
             const release = yield* Deferred.make<void>();
+            const context = yield* Effect.context<never>();
             bucket.beforePut = Option.some(() =>
-                Effect.runPromise(
+                Effect.runPromiseWith(context)(
                     Effect.gen(function* () {
                         yield* Deferred.succeed(started, undefined);
                         yield* Deferred.await(release);
@@ -441,8 +442,9 @@ it("confirms R2 evidence after a writer crash without another upload", async () 
         Effect.gen(function* () {
             const stored = yield* Deferred.make<void>();
             const release = yield* Deferred.make<void>();
+            const context = yield* Effect.context<never>();
             bucket.afterPut = Option.some(() =>
-                Effect.runPromise(
+                Effect.runPromiseWith(context)(
                     Effect.gen(function* () {
                         yield* Deferred.succeed(stored, undefined);
                         yield* Deferred.await(release);

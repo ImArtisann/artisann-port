@@ -20,7 +20,7 @@ import { ModerationService, ModerationError } from "../src/server/moderation-ser
 import { PhotoIndexLive } from "../src/server/photo-index.ts";
 import type { PhotosR2ReadBinding } from "../src/env.ts";
 
-const SqlValue = Schema.Union([Schema.String, Schema.Number, Schema.Null]);
+const SqlValue = Schema.Union([Schema.String, Schema.Finite, Schema.Null]);
 
 type SqlValue = typeof SqlValue.Type;
 
@@ -29,7 +29,7 @@ class SqlStatement implements HeartsStatement {
     constructor(
         private readonly db: DatabaseSync,
         private readonly query: string,
-        private readonly beforeWrite: (sql: string) => void | Promise<void>,
+        private readonly beforeWrite: (sql: string) => Promise<void>,
     ) {}
     bind(...values: unknown[]): SqlStatement {
         this.values = [...Schema.decodeUnknownSync(Schema.Array(SqlValue))(values)];

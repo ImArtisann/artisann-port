@@ -100,10 +100,10 @@ type WriterOutcome = ContentWriterResult | { readonly error: ContentWriterErrorK
  * A native storage or KV call rejected. Nothing catches it: like the defect it
  * replaces, it fails the whole invocation.
  */
-class ContentWriterStorageFailure extends Schema.TaggedError<ContentWriterStorageFailure>()(
-    "ContentWriterStorageFailure",
-    { operation: Schema.String },
-) {}
+class ContentWriterStorageFailure extends Schema.TaggedError<
+    ContentWriterStorageFailure,
+    { readonly brand: unique symbol }
+>()("ContentWriterStorageFailure", { operation: Schema.String }) {}
 
 function native<A>(operation: string, evaluate: () => Promise<A>) {
     return Effect.tryPromise({

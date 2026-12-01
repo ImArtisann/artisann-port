@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import * as Domain from "@alchemy.run/domain";
+import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import { Cats } from "@artisann-port/cats-domain/cats.model";
 import { CatsApi } from "@artisann-port/cats-domain/cats.api";
@@ -186,12 +187,15 @@ it("returns only the newest hundred accepted comments with reader-specific owner
                 yield* migration.handoff;
                 const api = yield* CatsInternalApi.clientInProcess;
 
-                for (let index = 1; index <= 101; index++) {
-                    yield* api.AcceptComment(PHOTO_A, {
-                        visitorId: index % 2 === 0 ? VISITOR_A : VISITOR_B,
-                        body: `Accepted comment ${index}`,
-                    });
-                }
+                yield* Effect.forEach(
+                    Arr.range(1, 101),
+                    (index) =>
+                        api.AcceptComment(PHOTO_A, {
+                            visitorId: index % 2 === 0 ? VISITOR_A : VISITOR_B,
+                            body: `Accepted comment ${index}`,
+                        }),
+                    { discard: true },
+                );
 
                 const detail = yield* (yield* DeckService).detail("123456789012345678", VISITOR_A);
                 expect(detail.comments).toHaveLength(100);

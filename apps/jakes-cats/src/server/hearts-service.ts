@@ -30,7 +30,10 @@ export class HeartsBinding extends Context.Service<HeartsBinding, HeartsD1Bindin
     "Hearts.Binding",
 ) {}
 
-export class HeartsError extends Schema.TaggedError<HeartsError>()("Hearts.Error", {
+export class HeartsError extends Schema.TaggedError<
+    HeartsError,
+    { readonly brand: unique symbol }
+>()("Hearts.Error", {
     operation: Schema.Literals(["counts", "hearted", "heart", "register", "comments", "comment"]),
     cause: Schema.optional(Schema.Defect()),
 }) {}

@@ -54,10 +54,10 @@ import {
 import { superviseForever } from "./supervise.ts";
 
 /** Command synchronization or identity verification refused to start. */
-export class CommandsStartupError extends Schema.TaggedError<CommandsStartupError>()(
-    "Discord.CommandsStartupError",
-    { stage: Schema.String, reason: Schema.String },
-) {}
+export class CommandsStartupError extends Schema.TaggedError<
+    CommandsStartupError,
+    { readonly brand: unique symbol }
+>()("Discord.CommandsStartupError", { stage: Schema.String, reason: Schema.String }) {}
 
 /** Answer for an interaction whose required option Discord did not send. */
 const MISSING_OPTION = ephemeralResponse("That command was missing required input.");
