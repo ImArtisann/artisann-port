@@ -2,11 +2,12 @@ import { Router } from "@effect/ui";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
-import { CatsRoute } from "../src/routes.ts";
-import { ScrollMemory } from "../src/scroll.ts";
+import { AppRoute } from "../src/routes.ts";
+import { ScrollMemory } from "../src/scroll/services/ScrollMemory.ts";
 
 class FakeNavigationTiming implements PerformanceEntry {
     readonly name = "document";
@@ -24,21 +25,23 @@ class FakeNavigationTiming implements PerformanceEntry {
  * fires the scroll listener, as the browser does.
  */
 const browser = (storage: Map<string, string>, navigationType: string) => {
-    let listener: (() => void) | undefined;
-    const listening = Effect.runSync(Deferred.make<void>());
+    let listener = Option.none<() => void>();
+    const listening = Deferred.makeUnsafe<void>();
+
     const window = {
         scrollY: 0,
         scrollTo: ({ top }: { readonly top: number }) => {
             window.scrollY = top;
         },
         addEventListener: (_type: string, handler: () => void) => {
-            listener = handler;
+            listener = Option.some(handler);
             Deferred.doneUnsafe(listening, Effect.void);
         },
         removeEventListener: () => {
-            listener = undefined;
+            listener = Option.none();
         },
     };
+
     vi.stubGlobal("window", window);
     vi.stubGlobal("history", { scrollRestoration: "auto" });
     vi.stubGlobal("sessionStorage", {
@@ -49,6 +52,7 @@ const browser = (storage: Map<string, string>, navigationType: string) => {
     });
     vi.stubGlobal("requestAnimationFrame", (frame: () => void) => {
         frame();
+
         return 0;
     });
     vi.stubGlobal("cancelAnimationFrame", () => undefined);
@@ -56,11 +60,12 @@ const browser = (storage: Map<string, string>, navigationType: string) => {
     vi.spyOn(performance, "getEntriesByType").mockImplementation(() => [
         new FakeNavigationTiming(navigationType),
     ]);
+
     return {
         listening: Deferred.await(listening),
         scrollBy: (top: number) => {
             window.scrollY = top;
-            listener?.();
+            Option.map(listener, (handler) => handler());
         },
         top: () => window.scrollY,
     };
@@ -75,7 +80,7 @@ const run = <A, E>(
             Effect.scoped,
             Effect.provide(
                 ScrollMemory.layer.pipe(
-                    Layer.provideMerge(Router.memory({ routes: CatsRoute, url })),
+                    Layer.provideMerge(Router.memory({ routes: AppRoute, url })),
                 ),
             ),
         ),
@@ -87,6 +92,7 @@ const tracked = (listening: Effect.Effect<void>) =>
         const memory = yield* ScrollMemory;
         yield* Effect.forkScoped(Stream.runDrain(memory.track));
         yield* listening;
+
         return memory;
     });
 

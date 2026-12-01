@@ -13,7 +13,7 @@ import {
     SERVER_FAILURE_MESSAGES,
     SITE_MARK_URL,
     isServerFailureMessage,
-} from "../src/contracts.ts";
+} from "../src/domain/Contracts.ts";
 
 const decodeComment = Schema.decodeUnknownSync(CommentInput);
 
