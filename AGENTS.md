@@ -144,6 +144,7 @@ bun run dev:cats                    # jakes.cat via alchemy dev (local D1, LIVE 
 bun run discord                     # bot via .env.discord
 bun run check                       # vp check + astro check
 bun run lint                        # vp lint
+bun run integrity                   # fail on weakened checks vs the default branch
 bun run format                      # vp fmt
 bun run test                        # vp test (single run, not watch)
 bun run test --run path/to/file.ts  # scoped
@@ -205,7 +206,12 @@ Config lives only in `vite.config.ts`. No Prettier, ESLint, or EditorConfig.
 - 100 columns, 4-space indent, semicolons, double quotes.
 - Markdown: 80 columns, `proseWrap: always`.
 - Type-aware oxlint (`@effect/tsgo/oxlint-presets` plus
-  `tools/oxlint/{anti-slop,effect}`).
+  `tools/oxlint/{anti-slop,effect}`). `tools/oxlint/anti-slop` is vendored
+  upstream source; its `UPSTREAM.md` records the commit and local deviations.
+  Update it with the `install-anti-slop` skill, never by hand edits.
+- Jev rules (`anti-slop-effect-jev/*`, `anti-slop-martinfowler-jev/*`) send paid
+  model requests when `TYPESAFE_API_KEY` is set and skip otherwise. Keep the key
+  out of the editor's environment; CI fails without it.
 - Type assertions need a `// SAFETY:` comment.
 - Relative imports keep the `.ts` / `.tsx` extension.
 
@@ -232,7 +238,7 @@ In React event/animation handlers, prefix with
 
 ### Effect, errors, async
 
-Effect **4.0.5**. Import `effect/http/*`, `effect/rpc/*`, `effect/reactivity/*`,
+Effect **4.1.7**. Import `effect/http/*`, `effect/rpc/*`, `effect/reactivity/*`,
 and `effect/socket/*`. Do not use Effect 3 paths.
 
 - Named functions: `Effect.fn("Name")`. Service methods: `Effect.withSpan`.
@@ -419,8 +425,9 @@ under real `dfx`/`RpcTest`, or hand-written doubles (`MemoryStorage`,
 Web tests use `react-dom/server` `renderToString` and a real `AtomRegistry`. No
 jsdom, no Testing Library.
 
-No coverage thresholds. Pre-commit formats and lints only. CI: `check` → `test`
-→ `build`.
+No coverage thresholds. Pre-commit formats and lints staged files without Jev
+credentials. Pre-push runs `bun run integrity`. CI: `check` → `integrity` (pull
+requests) → `test` → `build`.
 
 Untested: `packages/ui`, `packages/assets` (use `verify`), Alchemy stacks, most
 Astro components. Local tests do not prove live Discord, Turnstile, or Worker
