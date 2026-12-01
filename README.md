@@ -8,7 +8,7 @@ listening to, and a little about life in Dallas.
 ## Run the project locally
 
 Use Bun `1.4.2` and install from the repository root with `bun install`. The
-root catalog pins Effect `4.1.4`, Alchemy `2.0.0-beta.85`, Foldkit `0.170.0`,
+root catalog pins Effect `4.1.7`, Alchemy `2.0.0-beta.85`, Foldkit `0.170.0`,
 and `@foldkit/vite-plugin` `0.29.0`. Cloudflare and GitHub providers come from
 `@alchemy.run/cloudflare` and `@alchemy.run/github`. Domain uses
 `@alchemy.run/domain`. Do not copy APIs from a newer Alchemy release.

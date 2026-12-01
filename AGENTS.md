@@ -280,7 +280,7 @@ subscriptions use typed Effect commands and application resources.
 
 ### Effect, errors, async
 
-Effect **4.1.4**. Use Effect 4 paths such as `effect/http/*` and
+Effect **4.1.7**. Use Effect 4 paths such as `effect/http/*` and
 `effect/socket/*`. Do not use Effect 3 paths.
 
 - Named functions: `Effect.fn("Name")`. Service methods: `Effect.withSpan`.
