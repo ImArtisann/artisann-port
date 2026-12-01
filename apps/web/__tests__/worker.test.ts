@@ -2,6 +2,8 @@
  * The Worker's request path against a fake `PORTFOLIO` binding: what it forwards, what it
  * renders, and what it refuses, before the browser ever runs.
  */
+import { createServer as createHttpServer, get, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_SITE_CONTENT, SiteContent } from "@artisann-port/portfolio-domain/content";
@@ -194,4 +196,37 @@ describe("the portfolio Worker", () => {
             await server.close();
         }
     });
+
+    it("leaves / to Alchemy's Cloudflare plugin under alchemy dev", async () => {
+        vi.stubEnv("ALCHEMY_CLOUDFLARE_VITE_INJECTED", "1");
+        const vite = await createServer({
+            root: appRoot,
+            configFile: resolve(appRoot, "vite.config.ts"),
+            logLevel: "silent",
+            server: { middlewareMode: true, hmr: false, ws: false },
+        });
+        const http = createHttpServer(vite.middlewares);
+        try {
+            const listening = Promise.withResolvers<void>();
+            http.listen(0, "127.0.0.1", listening.resolve);
+            await listening.promise;
+            // Nothing in this Vite answers it: the injected plugin's Worker proxy would.
+            expect(await statusOf(http, "/")).toBe(404);
+        } finally {
+            http.close();
+            await vite.close();
+            vi.unstubAllEnvs();
+        }
+    });
 });
+
+const statusOf = (server: Server, path: string) => {
+    const status = Promise.withResolvers<number | undefined>();
+    // SAFETY: a server listening on a TCP port reports an AddressInfo.
+    const { port } = server.address() as AddressInfo;
+    get({ host: "127.0.0.1", port, path, headers: { accept: "text/html" } }, (response) => {
+        response.resume();
+        status.resolve(response.statusCode);
+    }).on("error", status.reject);
+    return status.promise;
+};
