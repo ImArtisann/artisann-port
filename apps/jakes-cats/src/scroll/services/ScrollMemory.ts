@@ -24,10 +24,11 @@ const encodePositions = Schema.encodeSync(SavedPositions);
 
 /**
  * The Router rewrites `history.state` whenever it leaves an entry, so positions are kept in
- * session storage, keyed by the Router's history entry index, and survive a reload. That index
- * names no single entry: a push after Back and a new document reuse it. So each entry writes
- * its own position, 0 included, when a push or a new document creates it, before any stale
- * position under its index can be restored.
+ * session storage and survive a reload. Each is keyed by its history entry's Navigation API key,
+ * which no other entry or document reuses and which survives a reload and a traversal. Without
+ * that API the key is the Router's entry index, which a push after Back and a new document reuse.
+ * So each entry also writes its own position, 0 included, when a push or a new document creates
+ * it, before any stale position under its key can be restored.
  */
 const readPositions = (): Readonly<Record<string, number>> => {
     try {
@@ -58,6 +59,18 @@ const isTraversal = () =>
                 (entry.type === "reload" || entry.type === "back_forward"),
         );
 
+/** The current history entry's key: the Navigation API's, else the Router's entry index. */
+const entryKey = (index: number) =>
+    Option.match(
+        Option.flatMap(Option.fromNullishOr(globalThis.navigation), (navigation) =>
+            Option.fromNullishOr(navigation.currentEntry),
+        ),
+        {
+            onNone: () => String(index),
+            onSome: (entry) => `entry:${entry.key}`,
+        },
+    );
+
 /** Whether the page shows a new history entry, which starts at the top. */
 const isNewEntry = (target: ScrollTarget) =>
     target === "Top" || (target === "Initial" && !isTraversal());
@@ -81,7 +94,7 @@ export class ScrollMemory extends Context.Service<
                         history.scrollRestoration = "manual";
 
                         const handler = () =>
-                            writePosition(String(router.location().index), window.scrollY);
+                            writePosition(entryKey(router.location().index), window.scrollY);
 
                         window.addEventListener("scroll", handler, { passive: true });
 
@@ -92,7 +105,7 @@ export class ScrollMemory extends Context.Service<
             ),
             restore: (target) =>
                 Effect.suspend(() => {
-                    const entry = String(router.location().index);
+                    const entry = entryKey(router.location().index);
                     const fresh = isNewEntry(target);
 
                     if (fresh) writePosition(entry, 0);

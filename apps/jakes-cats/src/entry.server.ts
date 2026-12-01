@@ -5,7 +5,6 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Predicate from "effect/Predicate";
 import * as Ref from "effect/Ref";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientError from "effect/http/HttpClientError";
@@ -16,7 +15,8 @@ import * as HttpServerError from "effect/http/HttpServerError";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { document } from "virtual:@effect/ui/document";
-import { App } from "./App.ts";
+import type { PageStatus } from "#domain/PageStatus";
+import { App, type AppModel } from "./App.ts";
 import { classifyDocumentRequest } from "./document/DocumentRequest.ts";
 import { AppRoute, resolveAppUrl, routerUrl } from "./routes.ts";
 
@@ -25,9 +25,6 @@ export class CatsBinding extends Context.Service<
     CatsBinding,
     { readonly fetch: (request: Request) => Promise<Response> }
 >()("cats/CatsBinding") {}
-
-/** What the backend answered while a page rendered, which sets the page's status. */
-type BackendOutcome = "Answered" | "Missing" | "Failed";
 
 /**
  * Longer than the API client's own 15 second timeout, so a slow backend fails the page with a
@@ -42,24 +39,24 @@ const RENDER_FAILED_DOCUMENT = [
     "<body><p>Something went wrong showing this page. Try again in a moment.</p></body></html>",
 ].join("\n");
 
-const outcomeOf = (path: string, status: number): Option.Option<BackendOutcome> => {
-    if (status >= 200 && status < 300) return Option.none();
-
-    return Option.some(status === 404 && path.startsWith("/api/photo/") ? "Missing" : "Failed");
+/** The response status for what the page shows; a load that never settled failed. */
+const STATUS: Readonly<Record<PageStatus, number>> = {
+    Shown: 200,
+    Missing: 404,
+    Failed: 503,
+    Loading: 503,
 };
 
 /**
- * The page's response: a root that failed to render gets a bare 500 that names no cause, a missing
- * page or photo a 404, and a page whose data the backend didn't give a 503.
+ * The page's response, with the status of what the root says the page shows. A failed root, or a
+ * failed page below it, gets a bare 500 that names no cause.
  */
 export const pageResponse = (
-    rendered: HtmlServer.Rendered<unknown>,
+    rendered: HtmlServer.Rendered<AppModel>,
     options: {
-        readonly route: AppRoute;
-        readonly outcome: BackendOutcome;
         readonly cookies: ReadonlyArray<string>;
         readonly vary: Option.Option<string>;
-        readonly document: (rendered: HtmlServer.Rendered<unknown>) => string;
+        readonly document: (rendered: HtmlServer.Rendered<AppModel>) => string;
     },
 ): Response => {
     const headers = new Headers({
@@ -71,48 +68,32 @@ export const pageResponse = (
 
     Option.map(options.vary, (vary) => headers.set("vary", vary));
 
-    if (rendered.model === undefined)
+    if (rendered.model === undefined || rendered.failures.length > 0)
         return new Response(RENDER_FAILED_DOCUMENT, { status: 500, headers });
 
-    const missing = Predicate.isTagged(options.route, "NotFound") || options.outcome === "Missing";
-    const status = missing ? 404 : options.outcome === "Failed" ? 503 : 200;
-
-    return new Response(options.document(rendered), { status, headers });
+    return new Response(options.document(rendered), {
+        status: STATUS[rendered.model.status],
+        headers,
+    });
 };
 
 /**
  * The backend as the render's `HttpClient`: calls reach `CATS` at the page's origin with the
- * visitor's cookie, and each answer is recorded with the cookies it sets.
+ * visitor's cookie, and the cookies each answer sets are collected for the page's response.
  */
 const backendClient = (
     cats: CatsBinding["Service"],
     origin: string,
     cookie: string,
-    record: {
-        readonly outcome: Ref.Ref<BackendOutcome>;
-        readonly cookies: Ref.Ref<ReadonlyArray<string>>;
-    },
-) => {
-    const failed = Ref.set(record.outcome, "Failed");
-
-    return HttpClient.make((request, url, signal) =>
+    cookies: Ref.Ref<ReadonlyArray<string>>,
+) =>
+    HttpClient.make((request, _url, signal) =>
         HttpClientRequest.toWeb(request, { signal }).pipe(
             Effect.flatMap((native) => Effect.tryPromise(() => cats.fetch(native))),
             Effect.tap((response) =>
-                Effect.all([
-                    Ref.update(record.cookies, (cookies) => [
-                        ...cookies,
-                        ...response.headers.getSetCookie(),
-                    ]),
-                    Option.match(outcomeOf(url.pathname, response.status), {
-                        onNone: () => Effect.void,
-                        onSome: (outcome) => Ref.set(record.outcome, outcome),
-                    }),
-                ]),
+                Ref.update(cookies, (set) => [...set, ...response.headers.getSetCookie()]),
             ),
             Effect.map((response) => HttpClientResponse.fromWeb(request, response)),
-            Effect.tapError(() => failed),
-            Effect.onInterrupt(() => failed),
             Effect.mapError(
                 (cause) =>
                     new HttpClientError.HttpClientError({
@@ -124,7 +105,6 @@ const backendClient = (
         HttpClient.mapRequest(HttpClientRequest.prependUrl(origin)),
         HttpClient.mapRequest(HttpClientRequest.setHeader("cookie", cookie)),
     );
-};
 
 /**
  * Renders the app for one request with the visitor's cookie, and answers with its status, the
@@ -155,12 +135,8 @@ const renderPage = Effect.fn("CatsPage.render")(function* (
     const { route, routable } = resolveAppUrl(url.pathname);
     const cats = yield* CatsBinding;
 
-    const record = {
-        outcome: yield* Ref.make<BackendOutcome>("Answered"),
-        cookies: yield* Ref.make<ReadonlyArray<string>>([]),
-    };
-
-    const client = backendClient(cats, url.origin, request.headers.cookie ?? "", record);
+    const cookies = yield* Ref.make<ReadonlyArray<string>>([]);
+    const client = backendClient(cats, url.origin, request.headers.cookie ?? "", cookies);
 
     const rendered = yield* HtmlServer.renderToHtml(App, { route }, { budget: RENDER_BUDGET }).pipe(
         Effect.provide(
@@ -174,15 +150,13 @@ const renderPage = Effect.fn("CatsPage.render")(function* (
         ),
     );
 
-    if (rendered.model === undefined)
+    if (rendered.model === undefined || rendered.failures.length > 0)
         yield* Effect.logError("The Cats page failed to render", {
-            failures: rendered.failures.length,
+            failed: rendered.failures.map(({ path }) => path),
         });
 
     return pageResponse(rendered, {
-        route,
-        outcome: yield* Ref.get(record.outcome),
-        cookies: yield* Ref.get(record.cookies),
+        cookies: yield* Ref.get(cookies),
         vary: negotiated.vary,
         document,
     });

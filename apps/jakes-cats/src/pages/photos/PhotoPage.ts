@@ -8,6 +8,7 @@ import { SiteHead } from "#components/SiteHead";
 import { CatsApiFailure, failureMessage } from "#domain/ApiFailure";
 import { DeckPhoto, MAX_COMMENTS_PER_PHOTO, PhotoComment, PhotoId } from "#domain/Contracts";
 import { Hearts, showPhoto } from "#domain/Heart";
+import { PageStatus, settledStatus } from "#domain/PageStatus";
 import { GetPhoto, type LoadedPhoto } from "#queries/GetPhoto";
 import { Command, Component, Subscription, UiSchema } from "@effect/ui";
 import { Html } from "@effect/ui/html";
@@ -20,11 +21,12 @@ import * as Stream from "effect/Stream";
 import { AsyncResult } from "effect/reactivity";
 import { CommentForm } from "../../comments/components/CommentForm.ts";
 import { CommentList } from "../../comments/components/CommentList.ts";
+import { CommentWriter } from "../../comments/services/CommentWriter.ts";
 import { CatsApi } from "../../photos/services/CatsApi.ts";
 import { PhotoCountsFeed } from "../../photos/services/PhotoCountsFeed.ts";
 
 export const PhotoPageMessage = UiSchema.TaggedEnum({
-    LoadedPhoto: {},
+    LoadedPhoto: { status: PageStatus },
     ClickedRetry: {},
     ClickedHeart: {},
     UpdatedCommentDraft: { body: Schema.String },
@@ -39,8 +41,8 @@ export const PhotoPageMessage = UiSchema.TaggedEnum({
 export type PhotoPageMessage = typeof PhotoPageMessage.Type;
 
 export const PhotoPageEvents = UiSchema.TaggedEnum({
-    /** The photo loaded or failed to; the page shows what it will show. */
-    Loaded: {},
+    /** The photo loaded, turned out missing, or failed to; the page shows what it will show. */
+    Loaded: { status: PageStatus },
     /** The visitor asked for the photo again. */
     Retried: {},
     /** The heart button asks to heart the photo. */
@@ -73,17 +75,20 @@ export const PhotoPageModel = Schema.Struct({
 
 export type PhotoPageModel = typeof PhotoPageModel.Type;
 
-/** Posts the trimmed draft as the visitor's comment on the photo. */
+/**
+ * Posts the trimmed draft as the visitor's comment on the photo. The root's `CommentWriter` runs
+ * the write, so leaving the page drops only the answer, never the comment.
+ */
 export class PostComment extends Command.Service<PostComment>()("comments/PostComment", {
     args: { key: Schema.String, submitted: Schema.String },
     success: PhotoPageMessage,
 }) {
     static readonly layer = this.toLayer(
         Effect.gen(function* () {
-            const api = yield* CatsApi;
+            const writer = yield* CommentWriter;
 
             return ({ key, submitted }) =>
-                api.comment({ key, body: submitted.trim() }).pipe(
+                writer.post({ key, body: submitted.trim() }).pipe(
                     Effect.match({
                         onSuccess: ({ comment }) =>
                             PhotoPageMessage.SucceededPostComment({ submitted, comment }),
@@ -107,6 +112,12 @@ export const ReloadPhoto = Command.make(
 type PhotoResult = AsyncResult.AsyncResult<LoadedPhoto, CatsApiFailure>;
 
 const isLoading = (result: PhotoResult) => AsyncResult.isInitial(result) || result.waiting;
+
+/** A photo the backend doesn't have shows the 404 page. */
+const photoStatus = (result: PhotoResult): PageStatus =>
+    AsyncResult.isSuccess(result) && result.value.detail === null
+        ? "Missing"
+        : settledStatus(result);
 
 /** The loaded photo with its comments, the visitor's own posts first; none while it can't show. */
 const shownPhoto = (result: PhotoResult, model: PhotoPageModel, hearts: Hearts) =>
@@ -133,7 +144,10 @@ export const PhotoPageNoDeps = Html.component({
         photo: {
             query: GetPhoto,
             args: ({ props }) => ({ id: props.id, visit: props.visit }),
-            onChange: (result) => (isLoading(result) ? undefined : PhotoPageMessage.LoadedPhoto()),
+            onChange: (result) =>
+                isLoading(result)
+                    ? undefined
+                    : PhotoPageMessage.LoadedPhoto({ status: photoStatus(result) }),
         },
     },
     // Each navigation loads the photo again, so history keeps nothing of this one.
@@ -141,7 +155,7 @@ export const PhotoPageNoDeps = Html.component({
 }).make({
     init: () => ({ draft: "", sending: false, posted: [], failedImages: [], now: null }),
     update: {
-        LoadedPhoto: ($) => $.emit(PhotoPageEvents.Loaded()),
+        LoadedPhoto: ($, { status }) => $.emit(PhotoPageEvents.Loaded({ status })),
         ClickedRetry: ($) =>
             $.evolve({ now: null })
                 .run(ReloadPhoto.make({ id: $.props.id, visit: $.props.visit }))
@@ -280,8 +294,5 @@ export const PhotoPageNoDeps = Html.component({
 });
 
 export const PhotoPage = PhotoPageNoDeps.pipe(
-    Component.provide([
-        GetPhoto.layer.pipe(Layer.provide(CatsApi.layer)),
-        PostComment.layer.pipe(Layer.provide(CatsApi.layer)),
-    ]),
+    Component.provide([GetPhoto.layer.pipe(Layer.provide(CatsApi.layer)), PostComment.layer]),
 );

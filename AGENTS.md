@@ -2,7 +2,7 @@
 
 Personal portfolio at [www.artisann.dev](https://www.artisann.dev) and Cats at
 [jakes.cat](https://jakes.cat). The owner-only Discord bot is the CMS and
-presence source. Foldkit renders both sites. Portfolio is build-rendered. Cats
+presence source. Effect UI renders both sites. Portfolio is build-rendered. Cats
 renders each request with the existing visitor cookie.
 
 `README.md` is the operational source of truth for Discord, secrets, migration,
@@ -16,12 +16,12 @@ Bun workspace (`apps/*`, `packages/*`) with catalog-pinned dependencies.
 | --------------------------- | -------------------------------------------------------------------------------------------------- |
 | `apps/web`                  | Effect UI portfolio, prerendered initial HTML, hydrated browser application, native backend proxy. |
 | `apps/discord`              | Private dfx bot, presence source, and authorized CMS client. Separately deployed by Coolify.       |
-| `apps/jakes-cats`           | Foldkit SSR website and separate `CatsBackend` Worker.                                             |
+| `apps/jakes-cats`           | Effect UI SSR website and separate `CatsBackend` Worker.                                           |
 | `packages/portfolio-domain` | Pure Portfolio content, note-decision, and shared photo-operation model.                           |
 | `packages/cats-domain`      | Pure Cats hearts and comments model.                                                               |
 | `packages/presence`         | Native Presence class host, separate `PortfolioBackend`, HTTP contracts, and adapters.             |
 | `packages/assets`           | R2 bucket, content-addressed image manifest, upload tooling.                                       |
-| `packages/ui`               | Retained React/shadcn primitives. Neither Foldkit frontend uses React.                             |
+| `packages/ui`               | Retained React/shadcn primitives. Neither frontend uses React.                                     |
 
 `bun run dev:web` defaults to the deployed API at
 `https://presence.artisann.dev`. It starts no local Portfolio storage emulator.
@@ -38,7 +38,7 @@ bindings, and projections that perform I/O in server adapters.
 
 Canonical content lives in `@artisann-port/portfolio-domain/content`.
 Browser-safe HTTP contracts live in `packages/presence` and Cats
-`src/contracts.ts`. Encoded documents remain plain JSON. Do not import
+`src/domain/Contracts.ts`. Encoded documents remain plain JSON. Do not import
 credentials, environment readers, or Worker-only modules into these contracts.
 
 ```mermaid
@@ -54,7 +54,7 @@ graph LR
   Site -->|WebSocket| Presence
   Backend -->|private payload and review buttons| Review[Discord review channel]
   Review --> Bot
-  CatsSite[Foldkit Cats SSR] -->|CATS binding| CatsBackend[CatsBackend]
+  CatsSite[Effect UI Cats SSR] -->|CATS binding| CatsBackend[CatsBackend]
   CatsBackend --> Cats[Cats model]
   Cats --> D1[(existing Likes D1 projections)]
   CatsBackend -->|photo owner HTTP| Backend
@@ -80,8 +80,8 @@ Portfolio routes are defined in `packages/presence/src/http-server.ts` and
 | `/presence`                                 | Native read-only WebSocket.                                                     |
 | `/projects/<id>/og-image`                   | Public image proxy with host checks and image caching.                          |
 
-Cats HTTP contracts are in `apps/jakes-cats/src/contracts.ts`, with routes in
-`src/server/http.ts`.
+Cats HTTP contracts are in `apps/jakes-cats/src/domain/Contracts.ts`, with
+routes in `src/server/http.ts`.
 
 - `GET /api/deck`, `GET /api/top`, and `GET /api/photo/:id` expose safe views.
 - `POST /api/hearts` and `POST /api/comments` apply rate limits, photo checks,
@@ -178,7 +178,7 @@ stack-specific scripts for approved previews.
 | `apps/web/src`                    | `PortfolioPage.ts`, `widgets/`, `components/`, browser `main.ts`, `entry.server.ts`, and `worker.ts` proxy. |
 | `apps/web/src/lib`                | Typed HTTP client, native presence stream, build-time content, shuffle helpers.                             |
 | `apps/discord/src`                | Bot configuration, commands, CMS, notes, photos, presence, and HTTP clients.                                |
-| `apps/jakes-cats/src`             | Foldkit `App.ts`, views, entries, request renderer, API client, and browser-safe contracts.                 |
+| `apps/jakes-cats/src`             | Effect UI `App.ts`, `pages/`, `components/`, `queries/`, entries, and `domain/` contracts.                  |
 | `apps/jakes-cats/src/server`      | Effect services, HTTP routes, migration, storage projections, and backend Worker.                           |
 | `packages/portfolio-domain/src`   | Pure Portfolio model, content schema, public API, content, notes, and photo operations.                     |
 | `packages/cats-domain/src`        | Pure Cats model, public counts API, and privileged internal commands.                                       |
@@ -211,8 +211,8 @@ Production commands require explicit separate approval.
 
 ```sh
 bun run deploy:presence --yes        # native host and PortfolioBackend, prod
-bun run deploy:website --yes         # portfolio website, prod
-bun run deploy:cats --yes            # CatsBackend and Foldkit website, prod
+bun run deploy:website --yes         # Effect UI portfolio, prod
+bun run deploy:cats --yes            # CatsBackend and Effect UI website, prod
 bun run deploy --yes                # the three stacks, not migration or bot
 bun run plan                        # root portfolio stack plan
 bun run login                       # GitHub admin profile configuration
@@ -323,7 +323,7 @@ composition root provides everything.
   the fenced migration source. `PresenceDO` keeps native presence. Cats owns
   hearts and comments after its independent handoff. KV and D1 are projections.
 - **Bot:** in-process `Ref` behind a semaphore; 2s flush, 60s confirmation.
-- **Browser:** Foldkit application resources own typed clients. Domain view
+- **Browser:** Effect UI component Queries own typed clients. Domain view
   subscriptions and native presence streams follow application scope. Server
   rendering must not acquire browser sockets or run browser commands.
 
@@ -371,7 +371,7 @@ use `window.traks(name, props?, value?)`.
 Preserve the incumbent design, initial HTML, metadata, routes, accessibility,
 loading states, and failure states. Portfolio stays prerendered. Cats stays
 request-rendered with `private, no-store` HTML and `jc_visitor` propagation.
-Foldkit's experimental server rendering and hydration are accepted risks, not
+Effect UI's experimental server rendering and hydration are accepted risks, not
 proof of Cloudflare runtime behavior.
 
 ## Important files
@@ -385,7 +385,7 @@ Read the contracts before changing their callers.
 - `packages/presence/src/content-writer.ts`: private authoring protocol.
 - `packages/presence/src/api.ts`, `photos.ts`, `notes.ts`, `github-schema.ts`:
   browser-safe HTTP response and input schemas.
-- `apps/jakes-cats/src/contracts.ts`: Cats public JSON contracts.
+- `apps/jakes-cats/src/domain/Contracts.ts`: Cats public JSON contracts.
 - `packages/presence/src/config.ts`: paths, cron, staleness, allowed hosts.
 
 Authority and migration adapters include these files.
@@ -404,7 +404,8 @@ Application composition starts in these files.
 - `apps/discord/src/main.ts` and its typed HTTP client layers.
 - `apps/web/src/PortfolioPage.ts`, `main.ts`, `entry.server.ts`, `worker.ts`,
   `lib/api-client.ts`, `lib/presence-client.ts`, `lib/site-content.ts`.
-- `apps/jakes-cats/src/App.ts`, `entry.ts`, `entry.server.ts`, `worker.ts`.
+- `apps/jakes-cats/src/App.ts`, `main.ts`, `entry.server.ts`, `worker.ts`,
+  `index.html`.
 
 ### Infrastructure
 
@@ -457,8 +458,8 @@ for non-interactive deploys. CI deploys after a successful `main` push
 
 ### Effect UI
 
-Both frontends are moving from Foldkit to Effect UI (`@effect/ui`,
-`@effect/ui-kit`). Until each app is ported, Foldkit stays installed and in use.
+Both frontends use Effect UI (`@effect/ui`, `@effect/ui-kit`). Foldkit stays in
+the root catalog until a later change removes it.
 
 - Read the framework guide at `node_modules/@effect/ui/AGENTS.md`. Its examples
   are under `node_modules/@effect/ui/ai-docs/src/10_ui/`. Prefer them to web
@@ -506,7 +507,7 @@ Tests live only in `__tests__/`.
   the Worker request path.
 - `apps/jakes-cats/__tests__/`: HTTP boundaries, upload authorization,
   moderation, hearts, comments, and online migration against the real Domain
-  model.
+  model; Effect UI Stories, Scenes and Plays; the Worker loaded through Vite.
 
 Place new tests under `__tests__/`. A `src/*.test.ts` file misses the lint
 override for `effecttsgo/async-function`, `global-date`, and `new-promise`.
@@ -520,9 +521,10 @@ under real clients, or hand-written doubles such as `MemoryStorage` and
 Domain stories use the real model and public or privileged API appropriate to
 the boundary. Use deterministic storage and external-service fakes. Test
 acknowledged writes, replay, convergence, authorization, and failure recovery.
-Do not replace these tests with command echoes or module mocks. Web rendering
-tests use Effect UI's `HtmlServer`, `HtmlPlay`, and `TestHost`, not React or
-Atom SSR. No jsdom or Testing Library.
+Do not replace these tests with command echoes or module mocks. Web and Cats
+rendering tests use `@effect/ui/html` `HtmlServer` and the Effect UI testing
+modules (`HtmlPlay`, `TestHost`), not React or Atom SSR. No jsdom or Testing
+Library.
 
 No coverage thresholds. Pre-commit formats and lints staged files without Jev
 credentials. Pre-push runs `bun run integrity`. CI: `check` → `integrity` (pull

@@ -16,8 +16,8 @@ and `@foldkit/vite-plugin` `0.29.0`. Cloudflare and GitHub providers come from
 The applications and shared packages have separate responsibilities.
 
 - `apps/web` is the Effect UI portfolio. The build renders its initial HTML.
-- `apps/jakes-cats` is the Foldkit Cats site. Its Worker renders each request
-  with the existing visitor cookie.
+- `apps/jakes-cats` is the Effect UI Cats site. Its Worker renders each request
+  with the existing visitor cookie, and the browser hydrates it.
 - `apps/discord` is the owner-only bot, presence source, and website CMS.
 - `packages/portfolio-domain` contains the pure Portfolio model for content,
   note decisions, and shared photo operations.
@@ -25,8 +25,7 @@ The applications and shared packages have separate responsibilities.
 - `packages/presence` contains the native Presence class host, PortfolioBackend,
   HTTP contracts, and storage adapters.
 - `packages/assets` owns the R2 asset tooling and generated manifest.
-- `packages/ui` retains shared React primitives. Neither Foldkit site uses
-  React.
+- `packages/ui` retains shared React primitives. Neither site uses React.
 
 Use `bun run dev:web` for the portfolio alone. Its Vite proxy defaults to
 `https://presence.artisann.dev`. `PUBLIC_PORTFOLIO_API_URL` selects another
@@ -114,13 +113,14 @@ its host is `localhost`, `127.0.0.1`, or `[::1]`. Local D1 does not make those
 photo writes local. Use isolated storage and an isolated Portfolio owner before
 testing uploads or deletions.
 
-The `JakesCats` stack contains separate `CatsBackend` and Foldkit `Website`
-Workers. It keeps the `Likes` D1 resource and production database name
-`jakes-cats-likes`, with migrations in `apps/jakes-cats/migrations`. D1 retains
-the photo registry, source tables, migration journal, and Domain projections.
-Cloudflare Images converts uploads, and an edge rate limiter protects hearts and
-comments. The stack binds the existing assets bucket by name. It does not create
-or delete that bucket.
+The `JakesCats` stack contains separate `CatsBackend` and Vite `Website`
+Workers. The website builds its Worker in the `worker` Vite environment. It
+keeps the `Likes` D1 resource and production database name `jakes-cats-likes`,
+with migrations in `apps/jakes-cats/migrations`. D1 retains the photo registry,
+source tables, migration journal, and Domain projections. Cloudflare Images
+converts uploads, and an edge rate limiter protects hearts and comments. The
+stack binds the existing assets bucket by name. It does not create or delete
+that bucket.
 
 Supply `CONTENT_WRITER_TOKEN`, `ASSETS_HOST`, `ASSETS_BUCKET_NAME`, and, when
 needed, `PORTFOLIO_ORIGIN` to the deployment process. The writer token must
@@ -180,11 +180,12 @@ Cats uses `GET /api/deck`, `GET /api/top`, `GET /api/photo/:id`,
 `jc_visitor`. Invalid or missing managed photo IDs return `404`. Public
 responses never include visitor IDs.
 
-Both sites use Foldkit resources and Domain watches at `/api/domain`. Portfolio
-selects `PublishedContent`, keyed `site-content`, with `{ content, revision }`.
-Cats selects `PhotoCounts`, keyed by managed photo key, with `{ likes }`.
-Neither endpoint exposes raw aggregate state or privileged commands. Contracts
-are defined in `packages/portfolio-domain/src/portfolio.api.ts`,
+The portfolio uses Effect UI Queries and Cats uses Effect UI Subscriptions, both
+for Domain watches at `/api/domain`. Portfolio selects `PublishedContent`, keyed
+`site-content`, with `{ content, revision }`. Cats selects `PhotoCounts`, keyed
+by managed photo key, with `{ likes }`. Neither endpoint exposes raw aggregate
+state or privileged commands. Contracts are defined in
+`packages/portfolio-domain/src/portfolio.api.ts`,
 `packages/cats-domain/src/cats.api.ts`, `packages/presence/src/http-server.ts`,
 and `apps/jakes-cats/src/server/http.ts`.
 
@@ -388,7 +389,7 @@ Complete these release gates before production handoff.
    adapters and Cats D1 migrations. Confirm capture is installed before taking
    baselines. Source authority remains active during import.
 6. Deploy the portfolio with `bun run deploy:website --yes`. Cats' stack deploys
-   its Foldkit website and backend together. Deploy the HTTP-client bot
+   its Effect UI website and backend together. Deploy the HTTP-client bot
    separately through Coolify. Replace the old process with exactly one new
    process. Do not leave an old RPC bot running. Do not stop all writes for the
    import. Existing clients can receive brief retryable errors during release.
@@ -619,6 +620,6 @@ unique session and isolated mutation resources.
 
 Local checks do not establish live Discord access, Turnstile configuration,
 Cloudflare hibernation, deployed service bindings, or production convergence.
-Foldkit's experimental server rendering and hydration remain accepted risks. No
-local result authorizes deployment, production migration, or use of an exposed
-bot token.
+Effect UI's experimental server rendering and hydration remain accepted risks.
+No local result authorizes deployment, production migration, or use of an
+exposed bot token.

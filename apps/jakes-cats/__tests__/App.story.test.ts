@@ -189,7 +189,7 @@ describe("hearts", () => {
                         HeartPhoto,
                         AppMessage.SucceededHeartPhoto({ key: photoA.key, likes: 2 }),
                     )
-                    .send(AppMessage.LoadedPage())
+                    .send(AppMessage.LoadedPage({ status: "Shown" }))
                     .resolve(RestoreScroll, Component.noop);
                 // The new page's deck still holds the photo as it was before the heart.
                 expect(shown(s)).toEqual({ ...photoA, hearted: true, likes: 2 });
@@ -204,7 +204,7 @@ describe("navigation", () => {
                 const s = yield* start();
                 s.send(AppMessage.ChangedRoute({ route: topRoute, restoring: true })).expectNone();
                 expect(s.model).toMatchObject({ visit: 1, loading: true });
-                s.send(AppMessage.LoadedPage())
+                s.send(AppMessage.LoadedPage({ status: "Shown" }))
                     .expectExact(RestoreScroll.make({ target: "Saved" }))
                     .resolve(RestoreScroll, Component.noop);
                 expect(s.model.loading).toBe(false);
@@ -216,9 +216,9 @@ describe("navigation", () => {
             Effect.gen(function* () {
                 const s = yield* start(topRoute);
                 // The page the browser adopted from the server reports its data too.
-                s.send(AppMessage.LoadedPage()).expectNone();
+                s.send(AppMessage.LoadedPage({ status: "Shown" })).expectNone();
                 s.send(AppMessage.RetriedPage())
-                    .send(AppMessage.LoadedPage())
+                    .send(AppMessage.LoadedPage({ status: "Shown" }))
                     .expectExact(RestoreScroll.make({ target: "Top" }))
                     .resolve(RestoreScroll, Component.noop);
             }),
@@ -248,7 +248,62 @@ describe("navigation", () => {
                 expect(s.model.toast).toBe("Comment is too long");
                 s.send(AppMessage.ChangedRoute({ route: topRoute, restoring: false }));
                 expect(s.model.toast).toBeNull();
-                s.send(AppMessage.LoadedPage()).resolve(RestoreScroll, Component.noop);
+                s.send(AppMessage.LoadedPage({ status: "Shown" })).resolve(
+                    RestoreScroll,
+                    Component.noop,
+                );
+            }),
+        ));
+});
+
+describe("refused hearts after a navigation", () => {
+    it("keeps the count seen before the heart when a newer page shows an older count", () =>
+        run(
+            Effect.gen(function* () {
+                const seen = { ...photoA, likes: 10 };
+                const s = yield* start();
+                s.send(AppMessage.RequestedHeart({ photo: seen }))
+                    .keepPending(HeartPhoto)
+                    .send(AppMessage.ChangedRoute({ route: homeRoute, restoring: false }))
+                    .send(AppMessage.LoadedPage({ status: "Shown" }))
+                    .resolve(RestoreScroll, Component.noop)
+                    .resolve(
+                        HeartPhoto,
+                        AppMessage.FailedHeartPhoto({
+                            key: photoA.key,
+                            message: "Slow down, tiger.",
+                            uncertain: false,
+                        }),
+                    );
+                // The new page's deck holds an older copy of the photo.
+                expect(shown(s, { ...photoA, likes: 8 })).toEqual({ ...photoA, likes: 10 });
+            }),
+        ));
+});
+
+describe("page status", () => {
+    it("records what the page shows, for the server's response status", () =>
+        run(
+            Effect.gen(function* () {
+                const s = yield* start(topRoute);
+                expect(s.model.status).toBe("Loading");
+                // The server render and the adopted page report their data without scrolling.
+                s.send(AppMessage.LoadedPage({ status: "Failed" })).expectNone();
+                expect(s.model.status).toBe("Failed");
+                s.send(AppMessage.RetriedPage());
+                expect(s.model.status).toBe("Loading");
+                s.send(AppMessage.LoadedPage({ status: "Shown" })).resolve(
+                    RestoreScroll,
+                    Component.noop,
+                );
+                expect(s.model.status).toBe("Shown");
+                s.send(
+                    AppMessage.ChangedRoute({
+                        route: AppRoute.NotFound({ params: { "*": "nope" } }),
+                        restoring: false,
+                    }),
+                ).resolve(RestoreScroll, Component.noop);
+                expect(s.model.status).toBe("Missing");
             }),
         ));
 });

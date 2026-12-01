@@ -172,4 +172,72 @@ describe("scroll memory", () => {
             }),
         );
     });
+
+    it("returns to a document's position after a newer document in the tab used its index", async () => {
+        const storage = new Map<string, string>();
+        const first: Array<Entry> = [];
+        const second: Array<Entry> = [];
+        const before = browser(storage, "navigate");
+
+        await run(
+            "/top",
+            Effect.gen(function* () {
+                yield* withEntries(first, "first");
+                yield* tracked(before.listening);
+                before.scrollBy(700);
+            }),
+        );
+        // A full navigation opens a new document, which starts at the same Router index.
+        const newer = browser(storage, "navigate");
+
+        await run(
+            "/photos/123456789012345678",
+            Effect.gen(function* () {
+                yield* withEntries(second, "second");
+                const memory = yield* tracked(newer.listening);
+                yield* memory.restore("Initial");
+                expect(newer.top()).toBe(0);
+                newer.scrollBy(300);
+            }),
+        );
+        // Back, with the first document out of the cache: it loads again on its own entry.
+        const back = browser(storage, "back_forward");
+
+        await run(
+            "/top",
+            Effect.gen(function* () {
+                yield* withEntries(first, "first");
+                const memory = yield* tracked(back.listening);
+                yield* memory.restore("Initial");
+                expect(back.top()).toBe(700);
+            }),
+        );
+    });
 });
+
+interface Entry {
+    readonly url: string;
+    readonly key: string;
+}
+
+/**
+ * The Navigation API over the Router's entries in one document: an entry keeps its key across
+ * Back and Forward, and a push over it gets a new one.
+ */
+const withEntries = (entries: Array<Entry>, document: string) =>
+    Effect.map(Router.Router, (router) => {
+        vi.stubGlobal("navigation", {
+            get currentEntry() {
+                const { index, url } = router.location();
+                const existing = entries[index];
+
+                if (existing !== undefined && existing.url === url) return existing;
+
+                const entry = { url, key: `${document}-${index}-${url}` };
+
+                entries[index] = entry;
+
+                return entry;
+            },
+        });
+    });

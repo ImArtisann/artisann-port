@@ -18,7 +18,7 @@ import { photoA, photoB, run } from "./fixtures.ts";
 
 const start = (photos: ReadonlyArray<DeckPhoto> = [photoA, photoB]) =>
     Effect.map(HtmlScene.make(HomePageNoDeps, { visit: 0, hearts: {}, announcement: "" }), (s) =>
-        s.loaded("deck", { photos }).emitted(HomePageEvents.Loaded()),
+        s.loaded("deck", { photos }).emitted(HomePageEvents.Loaded({ status: "Shown" })),
     );
 
 const skip = HtmlLocator.role("button", { name: "Skip this cat" });
@@ -78,7 +78,7 @@ describe("the deck", () => {
                 });
 
                 s.loaded("deck", { photos: [photoA] })
-                    .emitted(HomePageEvents.Loaded())
+                    .emitted(HomePageEvents.Loaded({ status: "Shown" }))
                     .expectMount(TrackSwipes())
                     .expect(HtmlLocator.role("button", { name: "Hearted" }))
                     .toBeDisabled()
@@ -126,7 +126,7 @@ describe("the deck", () => {
                     "deck",
                     new CatsApiFailure({ status: 503, message: "Deck unavailable" }),
                 )
-                    .emitted(HomePageEvents.Loaded())
+                    .emitted(HomePageEvents.Loaded({ status: "Failed" }))
                     .expect(Locator.text("Cats are napping"))
                     .toExist()
                     .click(HtmlLocator.role("button", { name: "Try again" }))
