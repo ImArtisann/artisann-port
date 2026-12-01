@@ -8,45 +8,37 @@ export default Alchemy.Stack(
     { providers: Cloudflare.providers(), state: Cloudflare.state() },
     Effect.gen(function* () {
         const stage = yield* Alchemy.Stage;
-
         const zoneId =
             stage === "prod"
                 ? yield* Effect.gen(function* () {
                       const { accountId } = yield* yield* Cloudflare.CloudflareEnvironment;
-
                       const zone = yield* Cloudflare.Zone.findZoneByName({
                           accountId,
                           name: "artisann.dev",
                       }).pipe(Effect.orDie);
-
                       if (!zone) {
                           return yield* Effect.die(
                               new Error('Cloudflare zone "artisann.dev" was not found'),
                           );
                       }
-
                       return zone.id;
                   })
                 : undefined;
-
-        const website = yield* Cloudflare.Website.Astro("Website", {
+        const backend = yield* Cloudflare.Worker.ref("PortfolioBackend", {
+            stack: "ArtisannPortfolioPresence",
+            stage,
+        });
+        const website = yield* Cloudflare.Website.Foldkit("Website", {
             rootDir: "apps/web",
-            // Hash workspace dependencies relative to this checkout, not paths
-            // auto-detected and persisted by a deploy on another machine.
             memo: {
                 workspaces: [
                     { cwd: "../../packages/assets" },
                     { cwd: "../../packages/presence" },
-                    { cwd: "../../packages/ui" },
+                    { cwd: "../../packages/portfolio-domain" },
                 ],
             },
-            astro: { output: "static" },
-            // Vite 8 emits a Rolldown runtime chunk that calls
-            // `createRequire(import.meta.url)` at module scope. The local
-            // workerd loader leaves `import.meta.url` undefined, so the
-            // workerd prerenderer crashes before rendering anything. Astro's
-            // Node prerenderer produces the same static pages.
-            prerenderEnvironment: "node",
+            env: { PORTFOLIO: backend },
+            assets: { runWorkerFirst: ["/api/*", "/presence", "/projects/*"] },
             domain: stage === "prod" ? "www.artisann.dev" : undefined,
         });
 
@@ -64,7 +56,6 @@ export default Alchemy.Stack(
             const zone: Pick<Cloudflare.Zone.Zone, "zoneId"> = {
                 zoneId: Output.literal(zoneId),
             };
-
             yield* Cloudflare.Ruleset.Ruleset("ApexToWww", {
                 // SAFETY: Ruleset reads only zoneId; do not own the existing zone.
                 zone: zone as Cloudflare.Zone.Zone,

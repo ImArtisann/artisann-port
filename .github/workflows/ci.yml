@@ -36,4 +36,6 @@ jobs:
               env:
                   ANTI_SLOP_BASE: origin/${{ github.base_ref }}
             - run: bun run test
-            - run: bun run build
+            # The portfolio build reads published content. CI serves the compiled seed
+            # document on loopback so the check never depends on the deployed backend.
+            - run: bun apps/web/scripts/with-seed-content.ts bun run build
