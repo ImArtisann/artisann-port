@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as HttpClient from "effect/http/HttpClient";
 import { DEFAULT_SITE_CONTENT, type DeployedApp } from "@artisann-port/portfolio-domain/content";
 import {
@@ -23,6 +24,7 @@ describe("project OG authority", () => {
             parseOgImageHosts(" Images.Example.COM \nimages.example.com\ncdn.example.com"),
         ).toEqual(["images.example.com", "cdn.example.com"]);
         expect(parseOgImageHosts(" \n")).toEqual([]);
+
         for (const input of [
             "https://example.com",
             "example.com/path",
@@ -51,24 +53,31 @@ describe("project OG authority", () => {
     it("uses stored content for cache identity and refuses removed ids before fetching", async () => {
         const keys: string[] = [];
         let upstream = 0;
+
         const cache: ProjectImageCache = {
             match: async (request) => {
                 keys.push(request.url);
-                return new Response(new Uint8Array([1, 2]), {
-                    headers: { "content-type": "image/png" },
-                });
+
+                return Option.some(
+                    new Response(new Uint8Array([1, 2]), {
+                        headers: { "content-type": "image/png" },
+                    }),
+                );
             },
             put: async () => {
                 throw new Error("Unexpected cache write");
             },
         };
+
         const client = HttpClient.make(() =>
             Effect.sync(() => {
                 upstream++;
                 throw new Error("Unexpected provider fetch");
             }),
         );
+
         const content = { ...DEFAULT_SITE_CONTENT, apps: [app] };
+
         const response = await Effect.runPromise(
             projectPreviewResponse(
                 new Request(
@@ -78,15 +87,18 @@ describe("project OG authority", () => {
                 content,
             ).pipe(Effect.provideService(HttpClient.HttpClient, client)),
         );
+
         expect(response.status).toBe(200);
         expect(keys).toEqual([projectPreviewUrl(app)]);
         expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+
         const removed = await Effect.runPromise(
             projectPreviewResponse(new Request(projectPreviewUrl(app)), cache, {
                 ...content,
                 apps: [],
             }).pipe(Effect.provideService(HttpClient.HttpClient, client)),
         );
+
         expect(removed.status).toBe(404);
         expect(keys).toHaveLength(1);
         expect(upstream).toBe(0);

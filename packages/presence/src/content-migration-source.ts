@@ -1,4 +1,5 @@
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import {
     ContentDecision,
@@ -7,7 +8,7 @@ import {
 } from "@artisann-port/portfolio-domain/content/content-state";
 import { decodeContentDocument } from "@artisann-port/portfolio-domain/content";
 import type {
-    ContentWriterStub,
+    ContentWriterRpc,
     ContentWriterBinding,
     DurableObjectIdLike,
     DurableObjectStorageLike,
@@ -15,9 +16,13 @@ import type {
 } from "./content-writer.ts";
 
 const CONTROL_KEY = "migration:control";
+
 const BASELINE_KEY = "migration:baseline";
+
 const ENTRY_PREFIX = "migration:entry:";
+
 const MAX_PAGE_SIZE = 100;
+
 /** Final decision markers, in storage key order: every `deleted:` key sorts first. */
 const DECISION_PREFIXES = ["deleted:", "rejected:"] as const;
 
@@ -26,7 +31,9 @@ export const ContentMigrationControl = Schema.Struct({
     mode: Schema.Literals(["legacy", "fenced", "domain"]),
     sequence: Revision,
 });
+
 export type ContentMigrationControl = typeof ContentMigrationControl.Type;
+
 /** A content snapshot plus the one decision its source mutation recorded, if any. */
 export const ContentMigrationRecord = Schema.Struct({
     epoch: Schema.NonEmptyString,
@@ -34,23 +41,30 @@ export const ContentMigrationRecord = Schema.Struct({
     snapshot: ContentSnapshot,
     decision: Schema.NullOr(ContentDecision),
 });
+
 export type ContentMigrationRecord = typeof ContentMigrationRecord.Type;
+
 export const ContentMigrationStatus = Schema.Struct({
     control: Schema.NullOr(ContentMigrationControl),
     snapshot: ContentSnapshot,
 });
+
 export type ContentMigrationStatus = typeof ContentMigrationStatus.Type;
+
 export const ContentMigrationPage = Schema.Struct({
     entries: Schema.Array(ContentMigrationRecord),
     sequence: Revision,
 });
+
 export type ContentMigrationPage = typeof ContentMigrationPage.Type;
+
 /** One bounded page of final decisions. `cursor` is the last marker key read. */
 export const ContentDecisionPage = Schema.Struct({
     decisions: Schema.Array(ContentDecision),
     cursor: Schema.NullOr(Schema.NonEmptyString),
     complete: Schema.Boolean,
 });
+
 export type ContentDecisionPage = typeof ContentDecisionPage.Type;
 
 export const ContentMigrationReason = Schema.Literals([
@@ -60,6 +74,7 @@ export const ContentMigrationReason = Schema.Literals([
     "fenced",
     "invalid",
 ]);
+
 export class ContentMigrationFailure extends Schema.TaggedError<ContentMigrationFailure>()(
     "ContentMigrationFailure",
     { reason: ContentMigrationReason },
@@ -72,13 +87,14 @@ export class ContentMigrationFailure extends Schema.TaggedError<ContentMigration
 export type ContentMigrationResult<A> =
     | { readonly ok: true; readonly value: A }
     | { readonly ok: false; readonly reason: typeof ContentMigrationReason.Type };
+
 export const contentMigrationResult = <A, I>(value: Schema.Codec<A, I>) =>
     Schema.Union([
         Schema.Struct({ ok: Schema.Literal(true), value }),
         Schema.Struct({ ok: Schema.Literal(false), reason: ContentMigrationReason }),
     ]);
 
-export interface ContentMigrationSource extends ContentWriterStub {
+export interface ContentMigrationSource extends ContentWriterRpc {
     migrationPrepare(epoch: string): Promise<ContentMigrationResult<ContentMigrationRecord>>;
     migrationStatus(): Promise<ContentMigrationResult<ContentMigrationStatus>>;
     migrationBaseline(): Promise<ContentMigrationResult<ContentMigrationRecord>>;
@@ -87,7 +103,7 @@ export interface ContentMigrationSource extends ContentWriterStub {
         take: number,
     ): Promise<ContentMigrationResult<ContentMigrationPage>>;
     migrationDecisions(
-        after: string | null,
+        after: ContentDecisionPage["cursor"],
         take: number,
     ): Promise<ContentMigrationResult<ContentDecisionPage>>;
     migrationFence(
@@ -122,6 +138,7 @@ function call<A>(evaluate: () => Promise<A>) {
 
 function decode<A, I>(schema: Schema.Codec<A, I>, value: I) {
     return Schema.decodeEffect(schema)(value).pipe(
+        Effect.tapError((error) => Effect.logWarning("ContentMigration.decode failed", error._tag)),
         Effect.mapError(() => new ContentMigrationFailure({ reason: "unavailable" })),
     );
 }
@@ -129,7 +146,9 @@ function decode<A, I>(schema: Schema.Codec<A, I>, value: I) {
 const readControl = (storage: DurableObjectTransactionLike) =>
     call(() => storage.get<ContentMigrationControl>(CONTROL_KEY)).pipe(
         Effect.flatMap((value) =>
-            value === undefined ? Effect.succeed(null) : decode(ContentMigrationControl, value),
+            Effect.transposeOption(
+                Option.map(value, (control) => decode(ContentMigrationControl, control)),
+            ),
         ),
     );
 
@@ -141,6 +160,7 @@ const snapshot = Effect.fn("ContentMigration.snapshot")(function* (
     storage: DurableObjectTransactionLike,
 ) {
     const stored = yield* call(() => storage.get<Schema.Json>("state"));
+
     const state = yield* Schema.decodeUnknownEffect(
         Schema.Struct({
             revision: Revision,
@@ -148,10 +168,20 @@ const snapshot = Effect.fn("ContentMigration.snapshot")(function* (
             document: Schema.String,
             dirty: Schema.Boolean,
         }),
-    )(stored).pipe(Effect.mapError(() => new ContentMigrationFailure({ reason: "unavailable" })));
-    const content = yield* decodeContentDocument(state.document).pipe(
+    )(Option.getOrUndefined(stored)).pipe(
+        Effect.tapError((error) =>
+            Effect.logWarning("ContentMigration.snapshot failed", error._tag),
+        ),
         Effect.mapError(() => new ContentMigrationFailure({ reason: "unavailable" })),
     );
+
+    const content = yield* decodeContentDocument(state.document).pipe(
+        Effect.tapError((error) =>
+            Effect.logWarning("ContentMigration.snapshot failed", error._tag),
+        ),
+        Effect.mapError(() => new ContentMigrationFailure({ reason: "unavailable" })),
+    );
+
     return yield* decode(ContentSnapshot, {
         content,
         revision: state.revision,
@@ -167,14 +197,26 @@ export class ContentSourceJournal {
             storage: DurableObjectTransactionLike,
         ) => Effect.Effect<A, ContentMigrationFailure>,
     ) {
-        return call(() =>
-            this.storage.transaction((storage) => Effect.runPromise(effect(storage))),
+        // The body runs inside the native transaction callback, with this fiber's services.
+        return Effect.context<never>().pipe(
+            Effect.flatMap((context) =>
+                call(() =>
+                    this.storage.transaction((storage) =>
+                        Effect.runPromiseWith(context)(effect(storage)),
+                    ),
+                ),
+            ),
         );
     }
 
     get isLegacy() {
         return readControl(this.storage).pipe(
-            Effect.map((control) => control === null || control.mode === "legacy"),
+            Effect.map(
+                Option.match({
+                    onNone: () => true,
+                    onSome: (control) => control.mode === "legacy",
+                }),
+            ),
         );
     }
 
@@ -183,27 +225,30 @@ export class ContentSourceJournal {
         mutation: (
             storage: DurableObjectTransactionLike,
         ) => Effect.Effect<A, ContentMigrationFailure>,
-        decision: ContentDecision | null = null,
+        decision = Option.none<ContentDecision>(),
     ) {
         return this.transaction((storage) =>
             Effect.gen(function* () {
                 const control = yield* readControl(storage);
-                if (control !== null && control.mode !== "legacy")
+
+                if (Option.isSome(control) && control.value.mode !== "legacy")
                     return yield* new ContentMigrationFailure({ reason: "fenced" });
                 const result = yield* mutation(storage);
-                if (control !== null) {
-                    const sequence = control.sequence + 1;
+
+                if (Option.isSome(control)) {
+                    const sequence = control.value.sequence + 1;
                     const next = yield* snapshot(storage);
                     yield* call(() =>
                         storage.put(entryKey(sequence), {
-                            epoch: control.epoch,
+                            epoch: control.value.epoch,
                             sequence,
                             snapshot: next,
-                            decision,
+                            decision: Option.getOrNull(decision),
                         } satisfies ContentMigrationRecord),
                     );
-                    yield* call(() => storage.put(CONTROL_KEY, { ...control, sequence }));
+                    yield* call(() => storage.put(CONTROL_KEY, { ...control.value, sequence }));
                 }
+
                 return result;
             }),
         );
@@ -215,22 +260,28 @@ export class ContentSourceJournal {
                 if (epoch.length === 0 || epoch.length > 128)
                     return yield* new ContentMigrationFailure({ reason: "invalid" });
                 const existing = yield* readControl(storage);
-                if (existing !== null) {
-                    if (existing.epoch !== epoch)
+
+                if (Option.isSome(existing)) {
+                    if (existing.value.epoch !== epoch)
                         return yield* new ContentMigrationFailure({ reason: "conflict" });
+
                     const baseline = yield* call(() =>
                         storage.get<ContentMigrationRecord>(BASELINE_KEY),
                     );
-                    if (baseline === undefined)
+
+                    if (Option.isNone(baseline))
                         return yield* new ContentMigrationFailure({ reason: "unavailable" });
-                    return yield* decode(ContentMigrationRecord, baseline);
+
+                    return yield* decode(ContentMigrationRecord, baseline.value);
                 }
+
                 const baseline = {
                     epoch,
                     sequence: 0,
                     snapshot: yield* snapshot(storage),
                     decision: null,
                 } satisfies ContentMigrationRecord;
+
                 yield* call(() => storage.put(BASELINE_KEY, baseline));
                 yield* call(() =>
                     storage.put(CONTROL_KEY, {
@@ -239,6 +290,7 @@ export class ContentSourceJournal {
                         mode: "legacy",
                     } satisfies ContentMigrationControl),
                 );
+
                 return baseline;
             }),
         );
@@ -247,17 +299,18 @@ export class ContentSourceJournal {
     readonly status = this.transaction((storage) =>
         Effect.gen(function* () {
             return {
-                control: yield* readControl(storage),
+                control: Option.getOrNull(yield* readControl(storage)),
                 snapshot: yield* snapshot(storage),
             } satisfies ContentMigrationStatus;
         }),
     );
 
     readonly baseline = call(() => this.storage.get<ContentMigrationRecord>(BASELINE_KEY)).pipe(
-        Effect.flatMap((record) =>
-            record === undefined
-                ? Effect.fail(new ContentMigrationFailure({ reason: "not-prepared" }))
-                : decode(ContentMigrationRecord, record),
+        Effect.flatMap(
+            Option.match({
+                onNone: () => Effect.fail(new ContentMigrationFailure({ reason: "not-prepared" })),
+                onSome: (record) => decode(ContentMigrationRecord, record),
+            }),
         ),
     );
 
@@ -272,9 +325,12 @@ export class ContentSourceJournal {
                     take > MAX_PAGE_SIZE
                 )
                     return yield* new ContentMigrationFailure({ reason: "invalid" });
-                const control = yield* readControl(storage);
-                if (control === null)
+                const stored = yield* readControl(storage);
+
+                if (Option.isNone(stored))
                     return yield* new ContentMigrationFailure({ reason: "not-prepared" });
+                const control = stored.value;
+
                 const rows = yield* call(() =>
                     storage.list<ContentMigrationRecord>({
                         prefix: ENTRY_PREFIX,
@@ -282,9 +338,12 @@ export class ContentSourceJournal {
                         limit: take,
                     }),
                 );
+
                 const entries: ContentMigrationRecord[] = [];
+
                 for (const [key, value] of rows) {
                     const record = yield* decode(ContentMigrationRecord, value);
+
                     if (
                         record.epoch !== control.epoch ||
                         key !== entryKey(record.sequence) ||
@@ -293,6 +352,7 @@ export class ContentSourceJournal {
                         return yield* new ContentMigrationFailure({ reason: "unavailable" });
                     entries.push(record);
                 }
+
                 return { entries, sequence: control.sequence } satisfies ContentMigrationPage;
             }),
         );
@@ -303,7 +363,7 @@ export class ContentSourceJournal {
      * capture journals each new one, so a scan started after `prepare` plus the
      * journal entries covers every decision the frozen source can hold.
      */
-    decisions(after: string | null, take: number) {
+    decisions(after: ContentDecisionPage["cursor"], take: number) {
         return this.transaction((storage) =>
             Effect.gen(function* () {
                 if (
@@ -314,12 +374,15 @@ export class ContentSourceJournal {
                     take > MAX_PAGE_SIZE
                 )
                     return yield* new ContentMigrationFailure({ reason: "invalid" });
-                if ((yield* readControl(storage)) === null)
+
+                if (Option.isNone(yield* readControl(storage)))
                     return yield* new ContentMigrationFailure({ reason: "not-prepared" });
                 const decisions: ContentDecision[] = [];
                 let cursor = after;
+
                 for (const prefix of DECISION_PREFIXES) {
                     if (cursor !== null && cursor > prefix && !cursor.startsWith(prefix)) continue;
+
                     const rows = yield* call(() =>
                         storage.list<Schema.Json>({
                             prefix,
@@ -327,20 +390,27 @@ export class ContentSourceJournal {
                             limit: take - decisions.length,
                         }),
                     );
+
                     for (const [key, value] of rows) {
                         const marker = yield* decodeMarker(value).pipe(
+                            Effect.tapError((error) =>
+                                Effect.logWarning("ContentMigration.decisions failed", error._tag),
+                            ),
                             Effect.mapError(
                                 () => new ContentMigrationFailure({ reason: "unavailable" }),
                             ),
                         );
+
                         if (key !== `${prefix}${marker.id}` || `${marker.decision}:` !== prefix)
                             return yield* new ContentMigrationFailure({ reason: "unavailable" });
                         decisions.push(marker);
                         cursor = key;
                     }
+
                     if (decisions.length === take)
                         return { decisions, cursor, complete: false } satisfies ContentDecisionPage;
                 }
+
                 return { decisions, cursor, complete: true } satisfies ContentDecisionPage;
             }),
         );
@@ -349,16 +419,22 @@ export class ContentSourceJournal {
     fence(epoch: string, sequence: number) {
         return this.transaction((storage) =>
             Effect.gen(function* () {
-                const control = yield* readControl(storage);
-                if (control === null)
+                const stored = yield* readControl(storage);
+
+                if (Option.isNone(stored))
                     return yield* new ContentMigrationFailure({ reason: "not-prepared" });
+                const control = stored.value;
+
                 if (control.epoch !== epoch || control.sequence !== sequence)
                     return yield* new ContentMigrationFailure({ reason: "conflict" });
                 const state = yield* snapshot(storage);
+
                 if (state.publishedRevision !== state.revision)
                     return yield* new ContentMigrationFailure({ reason: "unavailable" });
+
                 if (control.mode === "legacy")
                     yield* call(() => storage.put(CONTROL_KEY, { ...control, mode: "fenced" }));
+
                 return {
                     epoch,
                     sequence,
@@ -372,9 +448,12 @@ export class ContentSourceJournal {
     complete(epoch: string, sequence: number) {
         return this.transaction((storage) =>
             Effect.gen(function* () {
-                const control = yield* readControl(storage);
-                if (control === null)
+                const stored = yield* readControl(storage);
+
+                if (Option.isNone(stored))
                     return yield* new ContentMigrationFailure({ reason: "not-prepared" });
+                const control = stored.value;
+
                 if (
                     control.epoch !== epoch ||
                     control.sequence !== sequence ||
@@ -383,6 +462,7 @@ export class ContentSourceJournal {
                     return yield* new ContentMigrationFailure({ reason: "conflict" });
                 const completed: ContentMigrationControl = { ...control, mode: "domain" };
                 yield* call(() => storage.put(CONTROL_KEY, completed));
+
                 return completed;
             }),
         );
