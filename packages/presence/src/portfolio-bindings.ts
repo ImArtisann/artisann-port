@@ -1,4 +1,5 @@
 import * as Cloudflare from "@alchemy.run/cloudflare";
+import type { KVNamespace, R2Bucket } from "@cloudflare/workers-types";
 import * as Context from "effect/Context";
 import * as Layer from "effect/Layer";
 import * as Effect from "effect/Effect";
@@ -11,25 +12,27 @@ import type {
 } from "./content-migration-source.ts";
 import { GithubBinding } from "./github.ts";
 import { NotesConfig, NotesRateLimit, type NotesWorkerEnv } from "./notes-service.ts";
-import { PhotosBinding, PhotosConfig, type PhotosR2MutationBinding } from "./photos-service.ts";
+import { PhotosBinding, PhotosConfig, photosR2MutationBinding } from "./photos-service.ts";
 import {
     PresenceBinding,
     PRESENCE_OBJECT_NAME,
     type PresenceNamespace,
 } from "./presence-service.ts";
-import type { PresenceKvBinding } from "./store.ts";
+import { presenceKv } from "./store.ts";
 
 export interface PortfolioWorkerEnvironment extends NotesWorkerEnv {
-    readonly PRESENCE_KV: PresenceKvBinding;
-    readonly PHOTOS: PhotosR2MutationBinding;
+    readonly PRESENCE_KV: Pick<KVNamespace, "get" | "put">;
+    readonly PHOTOS: Pick<R2Bucket, "head" | "put" | "delete" | "list">;
     readonly ASSETS_HOST: string;
     readonly CONTENT_WRITER: ContentMigrationBinding;
     readonly PRESENCE: PresenceNamespace;
     readonly CONTENT_WRITER_TOKEN: string;
 }
+
+/** What the HTTP routes read directly; KV, R2 and the writer stay behind their services. */
 export class PortfolioEnvironment extends Context.Service<
     PortfolioEnvironment,
-    PortfolioWorkerEnvironment
+    Pick<PortfolioWorkerEnvironment, "CONTENT_WRITER_TOKEN" | "WEBSITE_ORIGIN" | "PRESENCE">
 >()("Portfolio/Environment") {}
 
 export const NativePortfolioBindingsLive = Layer.effectContext(
@@ -37,8 +40,11 @@ export const NativePortfolioBindingsLive = Layer.effectContext(
         const native = yield* Cloudflare.WorkerEnvironment;
         // SAFETY: the stack declares these native bindings and runtime-only strings for this Worker.
         const env = native as PortfolioWorkerEnvironment;
+        const snapshots = presenceKv(env.PRESENCE_KV);
+
         const source = (): ContentMigrationSource =>
             env.CONTENT_WRITER.get(env.CONTENT_WRITER.idFromName(CONTENT_WRITER_OBJECT_NAME));
+
         const writer: ContentMigrationSource = {
             getState: () => source().getState(),
             apply: (action) => source().apply(action),
@@ -50,11 +56,12 @@ export const NativePortfolioBindingsLive = Layer.effectContext(
             migrationFence: (epoch, sequence) => source().migrationFence(epoch, sequence),
             migrationComplete: (epoch, sequence) => source().migrationComplete(epoch, sequence),
         };
+
         return Context.make(PortfolioEnvironment, env).pipe(
-            Context.add(CmsBindings, { snapshots: env.PRESENCE_KV, writer }),
-            Context.add(PhotosBinding, env.PHOTOS),
+            Context.add(CmsBindings, { snapshots, writer }),
+            Context.add(PhotosBinding, photosR2MutationBinding(env.PHOTOS)),
             Context.add(PhotosConfig, { assetsHost: env.ASSETS_HOST }),
-            Context.add(GithubBinding, env.PRESENCE_KV),
+            Context.add(GithubBinding, snapshots),
             Context.add(PresenceBinding, {
                 getSnapshot: () =>
                     env.PRESENCE.get(env.PRESENCE.idFromName(PRESENCE_OBJECT_NAME)).getSnapshot(),

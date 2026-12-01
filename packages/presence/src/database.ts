@@ -7,6 +7,7 @@ export const Snapshots = Cloudflare.KV.Namespace(
     "Snapshots",
     Effect.gen(function* () {
         const stage = yield* Alchemy.Stage;
+
         return { title: stage === "prod" ? PRESENCE_KV_TITLE : `${PRESENCE_KV_TITLE}-${stage}` };
     }),
 );

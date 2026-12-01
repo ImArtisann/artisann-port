@@ -1,5 +1,6 @@
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import { PRESENCE_SNAPSHOT_KEY, PRESENCE_STALE_AFTER_MS } from "./config.ts";
@@ -7,6 +8,8 @@ import { ApiUnavailable } from "./api-errors.ts";
 import { IsoTimestamp } from "@artisann-port/portfolio-domain/content";
 import { withFreshness } from "./presence.ts";
 import { PresenceSnapshot, UNINITIALIZED_SNAPSHOT } from "./schema.ts";
+import type { DurableObjectStorageLike } from "./content-writer.ts";
+import type { EffectRunner } from "./effect-runner.ts";
 import type { PresenceKvBinding } from "./store.ts";
 
 /**
@@ -16,11 +19,7 @@ import type { PresenceKvBinding } from "./store.ts";
  * this makes the value an explicit, schema-validated document and keeps it
  * compatible with the legacy KV representation during the one-time migration.
  */
-export interface PresenceStorage {
-    get<T>(key: string): Promise<T | undefined>;
-    put<T>(key: string, value: T): Promise<void>;
-    setAlarm(alarm: number | Date): Promise<void>;
-}
+export type PresenceStorage = Pick<DurableObjectStorageLike, "get" | "put" | "setAlarm">;
 
 /** A hibernatable WebSocket attachment as seen by the controller. */
 export interface PresenceSocket {
@@ -29,12 +28,17 @@ export interface PresenceSocket {
 }
 
 const unavailable = (operation: string): ApiUnavailable => new ApiUnavailable({ operation });
+
 const isUnavailable = Schema.is(ApiUnavailable);
 
 const SnapshotDocument = Schema.fromJsonString(PresenceSnapshot);
+
 const decodeStoredSnapshot = Schema.decodeUnknownEffect(SnapshotDocument);
+
 const encodeStoredSnapshot = Schema.encodeEffect(SnapshotDocument);
+
 const decodeSnapshot = Schema.decodeUnknownEffect(PresenceSnapshot);
+
 const decodeObservationTime = Schema.decodeUnknownEffect(IsoTimestamp);
 
 function epochNow(): number {
@@ -60,11 +64,12 @@ export class PresenceController {
         private readonly storage: PresenceStorage,
         private readonly legacy: PresenceKvBinding,
         private readonly peers: () => ReadonlyArray<PresenceSocket>,
+        private readonly runPromise: EffectRunner,
         private readonly now: () => number = epochNow,
     ) {}
 
     private run<A>(effect: Effect.Effect<A, ApiUnavailable>): Promise<A> {
-        return Effect.runPromise(this.lock.withPermits(1)(effect));
+        return this.runPromise(this.lock.withPermits(1)(effect));
     }
 
     /**
@@ -78,8 +83,9 @@ export class PresenceController {
                 try: () => this.storage.get<unknown>(PRESENCE_SNAPSHOT_KEY),
                 catch: () => unavailable(operation),
             });
-            if (stored !== undefined) {
-                return yield* decodeStoredSnapshot(stored).pipe(
+
+            if (Option.isSome(stored)) {
+                return yield* decodeStoredSnapshot(stored.value).pipe(
                     Effect.mapError(() => unavailable(operation)),
                 );
             }
@@ -90,8 +96,9 @@ export class PresenceController {
             });
 
             let initial = UNINITIALIZED_SNAPSHOT;
-            if (legacyValue != null) {
-                initial = yield* decodeStoredSnapshot(legacyValue).pipe(
+
+            if (Option.isSome(legacyValue)) {
+                initial = yield* decodeStoredSnapshot(legacyValue.value).pipe(
                     Effect.orElseSucceed(() => UNINITIALIZED_SNAPSHOT),
                 );
             }
@@ -99,10 +106,12 @@ export class PresenceController {
             const encoded = yield* encodeStoredSnapshot(initial).pipe(
                 Effect.mapError(() => unavailable(operation)),
             );
+
             yield* Effect.tryPromise({
                 try: () => this.storage.put(PRESENCE_SNAPSHOT_KEY, encoded),
                 catch: () => unavailable(operation),
             });
+
             return initial;
         });
     }
@@ -119,6 +128,7 @@ export class PresenceController {
                         // This is intentionally discovered on every fanout. Native
                         // hibernation can reconstruct a DO after the controller is gone.
                         const sockets = this.peers();
+
                         for (const socket of sockets) {
                             try {
                                 socket.send(message);
@@ -139,6 +149,7 @@ export class PresenceController {
         return this.run(
             Effect.gen({ self: this }, function* () {
                 const snapshot = yield* this.ensureInitialized("presence.get");
+
                 return freshProjection(snapshot, this.now());
             }).pipe(Effect.withSpan("Presence.getSnapshot")),
         );
@@ -150,6 +161,7 @@ export class PresenceController {
                 const validated = yield* decodeSnapshot(snapshot).pipe(
                     Effect.mapError(() => unavailable("presence.publish")),
                 );
+
                 // PresenceSnapshot intentionally accepts a non-empty string for
                 // stored data; publication is stricter and requires canonical ISO.
                 const observationTime = yield* decodeObservationTime(validated.updatedAt).pipe(
@@ -159,6 +171,7 @@ export class PresenceController {
                 const current = yield* this.ensureInitialized("presence.publish");
                 const observedAt = Date.parse(observationTime);
                 const now = this.now();
+
                 if (!Number.isFinite(now) || !Number.isFinite(observedAt)) {
                     return yield* unavailable("presence.publish");
                 }
@@ -172,6 +185,7 @@ export class PresenceController {
                             ? DateTime.formatIso(DateTime.makeUnsafe(now))
                             : observationTime,
                 } satisfies PresenceSnapshot;
+
                 const currentAt = current.updatedAt === null ? null : Date.parse(current.updatedAt);
                 const canonicalAt = Date.parse(canonical.updatedAt);
 
@@ -184,6 +198,7 @@ export class PresenceController {
                 const encoded = yield* encodeStoredSnapshot(canonical).pipe(
                     Effect.mapError(() => unavailable("presence.publish")),
                 );
+
                 yield* Effect.tryPromise({
                     try: () => this.storage.put(PRESENCE_SNAPSHOT_KEY, encoded),
                     catch: () => unavailable("presence.publish"),
@@ -193,6 +208,7 @@ export class PresenceController {
                     catch: () => unavailable("presence.alarm"),
                 });
                 yield* this.broadcast(freshProjection(canonical, now), "presence.publish");
+
                 return canonical;
             }).pipe(Effect.withSpan("Presence.publishSnapshot")),
         );
@@ -203,6 +219,7 @@ export class PresenceController {
             Effect.gen({ self: this }, function* () {
                 const snapshot = yield* this.ensureInitialized("presence.connect");
                 const projection = freshProjection(snapshot, this.now());
+
                 if (!projection.stale && projection.updatedAt !== null) {
                     const updatedAt = projection.updatedAt;
                     // A migrated legacy observation may not have a native alarm yet.
@@ -214,9 +231,11 @@ export class PresenceController {
                         catch: () => unavailable("presence.connect"),
                     });
                 }
+
                 const message = yield* encodeStoredSnapshot(projection).pipe(
                     Effect.mapError(() => unavailable("presence.connect")),
                 );
+
                 // Native accept registers the attachment with hibernation. It must
                 // happen inside the same permit as the first read/send, after the
                 // authority has been read so a failed initialization leaves no
@@ -238,16 +257,20 @@ export class PresenceController {
             Effect.gen({ self: this }, function* () {
                 const current = yield* this.ensureInitialized("presence.alarm");
                 const now = this.now();
+
                 if (!Number.isFinite(now)) return yield* unavailable("presence.alarm");
 
                 const projection = freshProjection(current, now);
+
                 if (!projection.stale && projection.updatedAt !== null) {
                     const deadline = Date.parse(projection.updatedAt) + PRESENCE_STALE_AFTER_MS + 1;
+
                     if (!Number.isFinite(deadline)) return yield* unavailable("presence.alarm");
                     yield* Effect.tryPromise({
                         try: () => this.storage.setAlarm(deadline),
                         catch: () => unavailable("presence.alarm"),
                     });
+
                     return;
                 }
 

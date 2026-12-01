@@ -6,13 +6,16 @@
  * closed. The scripted client records real request bodies; no network calls
  * leave the process.
  */
+import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { describe, expect, it } from "vite-plus/test";
-import { ModerationLive, ModerationService } from "../src/server/moderation-service.ts";
+import { ModerationError, ModerationService } from "../src/server/moderation-service.ts";
 
 /** Provider limit under test: at most 35 words per request. */
 const PROVIDER_WORD_LIMIT = 35;
@@ -28,24 +31,29 @@ const decodeMessage = Schema.decodeUnknownSync(
  */
 function scriptedModeration(answer: (index: number, message: string) => Response) {
     const requests: Array<{ readonly url: string; readonly message: string }> = [];
+
     const client = HttpClient.make((request, url) =>
         Effect.sync(() => {
-            const raw =
-                request.body._tag === "Uint8Array"
-                    ? new TextDecoder().decode(request.body.body)
-                    : "";
+            const raw = Predicate.isTagged(request.body, "Uint8Array")
+                ? new TextDecoder().decode(request.body.body)
+                : "";
+
             const message = decodeMessage(raw).message;
             requests.push({ url: url.toString(), message });
+
             return HttpClientResponse.fromWeb(request, answer(requests.length - 1, message));
         }),
     );
+
     return { client, requests };
 }
 
 const clean = () => Response.json({ isProfanity: false, score: 0.01 });
 
 function layerFor(peer: { client: HttpClient.HttpClient }) {
-    return ModerationLive.pipe(Layer.provide(Layer.succeed(HttpClient.HttpClient, peer.client)));
+    return ModerationService.layer.pipe(
+        Layer.provide(Layer.succeed(HttpClient.HttpClient, peer.client)),
+    );
 }
 
 const isProfane = (body: string) => Effect.flatMap(ModerationService, (s) => s.isProfane(body));
@@ -53,15 +61,18 @@ const isProfane = (body: string) => Effect.flatMap(ModerationService, (s) => s.i
 function runIsProfane(body: string, answer: (index: number, message: string) => Response) {
     const peer = scriptedModeration(answer);
     const result = Effect.runPromise(isProfane(body).pipe(Effect.provide(layerFor(peer))));
+
     return { result, peer };
 }
 
 /** Same, but resolves with the failure so error cases assert a typed value. */
 function runIsProfaneError(body: string, answer: (index: number, message: string) => Response) {
     const peer = scriptedModeration(answer);
+
     const error = Effect.runPromise(
         Effect.flip(isProfane(body)).pipe(Effect.provide(layerFor(peer))),
     );
+
     return { error, peer };
 }
 
@@ -91,24 +102,30 @@ describe("ModerationService", () => {
         const { result, peer } = runIsProfane(body, clean);
         expect(await result).toBe(false);
         expect(peer.requests.length).toBeGreaterThan(1);
+
         for (const request of peer.requests) {
             expect(words(request.message).length).toBeLessThanOrEqual(PROVIDER_WORD_LIMIT);
         }
+
         // Boundary context: the second window repeats the last five words of
         // the first so a phrase spanning the split is judged whole.
-        const first = words(peer.requests[0]!.message);
-        const second = words(peer.requests[1]!.message);
+        const windows = peer.requests.map((request) => words(request.message));
+        const first = Option.getOrThrow(Arr.get(windows, 0));
+        const second = Option.getOrThrow(Arr.get(windows, 1));
         expect(second.slice(0, 5)).toEqual(first.slice(-5));
         // Coverage: every word of the comment appears in some window.
         const covered = new Set(peer.requests.flatMap((r) => words(r.message)));
+
         for (const word of words(body)) expect(covered.has(word)).toBe(true);
     });
 
     it("rejects when only a later window is flagged", async () => {
         const body = longComment();
+
         const { result } = runIsProfane(body, (index) =>
             index === 0 ? clean() : Response.json({ isProfanity: true, score: 0.97 }),
         );
+
         expect(await result).toBe(true);
     });
 
@@ -118,23 +135,31 @@ describe("ModerationService", () => {
         const body = Array.from({ length: 140 }, (_, index) =>
             String.fromCharCode(97 + (index % 26)),
         ).join(" ");
+
         expect(body.length).toBe(279);
         const { result, peer } = runIsProfane(body, clean);
         expect(await result).toBe(false);
         expect(peer.requests.length).toBeLessThanOrEqual(5);
+
         for (const request of peer.requests) {
             expect(words(request.message).length).toBeLessThanOrEqual(PROVIDER_WORD_LIMIT);
         }
+
         const covered = new Set(peer.requests.flatMap((r) => words(r.message)));
+
         for (const word of words(body)) expect(covered.has(word)).toBe(true);
     });
 
     it("fails closed when a later window's request fails", async () => {
         const body = longComment();
+
         const { error, peer } = runIsProfaneError(body, (index) =>
             index === 0 ? clean() : new Response("upstream down", { status: 500 }),
         );
-        expect(await error).toMatchObject({ _tag: "Moderation.Error", reason: "Unavailable" });
+
+        const failure = await error;
+        expect(failure).toBeInstanceOf(ModerationError);
+        expect(failure.reason).toBe("Unavailable");
         expect(peer.requests.length).toBeGreaterThan(1);
     });
 
@@ -143,6 +168,9 @@ describe("ModerationService", () => {
             "hello cat",
             () => new Response("not json", { status: 200 }),
         );
-        expect(await error).toMatchObject({ _tag: "Moderation.Error", reason: "Unavailable" });
+
+        const failure = await error;
+        expect(failure).toBeInstanceOf(ModerationError);
+        expect(failure.reason).toBe("Unavailable");
     });
 });

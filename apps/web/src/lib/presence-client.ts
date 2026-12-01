@@ -1,8 +1,9 @@
 import { decodePresenceDocument, PresenceSnapshot } from "@artisann-port/presence/schema";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
-import * as Schedule from "effect/Schedule";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as Socket from "effect/socket/Socket";
@@ -12,21 +13,51 @@ export const PresenceState = Schema.Struct({
     settled: Schema.Boolean,
     failed: Schema.Boolean,
 });
+
 export type PresenceState = typeof PresenceState.Type;
+
 export const INITIAL_PRESENCE: PresenceState = { snapshot: null, settled: false, failed: false };
 
-const reconnectSchedule = Schedule.exponential("1 second").pipe(
-    Schedule.modifyDelay(({ duration }) =>
-        Effect.succeed(Duration.min(duration, Duration.seconds(30))),
-    ),
-);
+const MAX_RECONNECT_DELAY = Duration.seconds(30);
+
+// The exponent stops at 5 because 2^5 seconds already exceeds the cap.
+const reconnectDelay = (attempt: number) =>
+    Duration.min(
+        Duration.times(Duration.seconds(1), 2 ** Math.min(attempt, 5)),
+        MAX_RECONNECT_DELAY,
+    );
+
+/**
+ * Presence must reconnect for the page's lifetime; per AGENTS.md "retry on a bounded cadence",
+ * the 30-second cap is the cadence.
+ */
+const reconnectForever = <E>(
+    connect: (attempts: Ref.Ref<number>) => Effect.Effect<void, E>,
+): Effect.Effect<never> =>
+    Effect.gen(function* () {
+        const attempts = yield* Ref.make(0);
+
+        while (true) {
+            yield* connect(attempts).pipe(
+                Effect.catch(() => Effect.logWarning("presence: connection failed; reconnecting")),
+            );
+
+            const attempt = yield* Ref.getAndUpdate(attempts, (current) => current + 1);
+
+            yield* Effect.sleep(reconnectDelay(attempt));
+        }
+    });
 
 /** Failure changes availability without discarding the last valid song or snapshot. */
 export const presenceStream = (endpoint: string): Stream.Stream<PresenceState> =>
     Stream.callback<PresenceState>(
         (states) => {
-            let snapshot: PresenceSnapshot | null = null;
-            return Stream.callback<PresenceSnapshot, Socket.SocketError | Schema.SchemaError>(
+            let snapshot = Option.none<PresenceSnapshot>();
+
+            const connection = Stream.callback<
+                PresenceSnapshot,
+                Socket.SocketError | Schema.SchemaError
+            >(
                 (snapshots) =>
                     Effect.gen(function* () {
                         const socket = yield* Socket.fromWebSocket(
@@ -50,15 +81,19 @@ export const presenceStream = (endpoint: string): Stream.Stream<PresenceState> =
                             ),
                             { openTimeout: Duration.infinity },
                         );
+
                         const { pull } = yield* socket.reader;
+
                         while (true) {
                             const frames = yield* pull;
                             let latest = yield* decodePresenceDocument(frames[0]);
+
                             for (let index = 1; index < frames.length; index++) {
                                 latest = yield* decodePresenceDocument(frames[index]).pipe(
                                     Effect.tapError(() => Queue.offer(snapshots, latest)),
                                 );
                             }
+
                             yield* Queue.offer(snapshots, latest);
                         }
                     }).pipe(Queue.into(snapshots)),
@@ -66,21 +101,32 @@ export const presenceStream = (endpoint: string): Stream.Stream<PresenceState> =
             ).pipe(
                 Stream.tap((value) =>
                     Effect.sync(() => {
-                        snapshot = value;
+                        snapshot = Option.some(value);
                     }),
                 ),
                 Stream.tapError(() =>
-                    Queue.offer(states, { snapshot, settled: true, failed: true }),
-                ),
-                Stream.retry(reconnectSchedule),
-                Stream.runForEach((value) =>
                     Queue.offer(states, {
-                        snapshot: value,
+                        snapshot: Option.getOrNull(snapshot),
                         settled: true,
-                        failed: false,
+                        failed: true,
                     }),
                 ),
-                Effect.orDie,
+            );
+
+            return reconnectForever((attempts) =>
+                connection.pipe(
+                    Stream.runForEach((value) =>
+                        Ref.set(attempts, 0).pipe(
+                            Effect.andThen(
+                                Queue.offer(states, {
+                                    snapshot: value,
+                                    settled: true,
+                                    failed: false,
+                                }),
+                            ),
+                        ),
+                    ),
+                ),
             );
         },
         { bufferSize: 1, strategy: "sliding" },

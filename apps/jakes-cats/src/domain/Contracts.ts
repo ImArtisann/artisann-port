@@ -29,20 +29,20 @@ export const PhotoId = Schema.String.check(Schema.isPattern(/^[0-9]{17,20}$/u));
 
 export type PhotoId = typeof PhotoId.Type;
 
-/** The snowflake inside a managed `cats/<id>.webp` key. */
-export const photoIdFromKey = (key: string): Option.Option<string> => {
+/** The snowflake inside a managed `cats/<id>.webp` key; none for any other key. */
+export function photoIdFromKey(key: string): Option.Option<string> {
     const prefix = `${SITE_PHOTO_TAG}/`;
 
     if (!key.startsWith(prefix) || !key.endsWith(".webp")) return Option.none();
-
     const id = key.slice(prefix.length, key.length - ".webp".length);
 
-    return photoKey(SITE_PHOTO_TAG, id) === key ? Option.some(id) : Option.none();
-};
+    return Option.contains(photoKey(SITE_PHOTO_TAG, id), key) ? Option.some(id) : Option.none();
+}
 
 /** Site path of one photo's page; none for an unmanaged key. */
-export const photoPagePath = (key: string): Option.Option<string> =>
-    Option.map(photoIdFromKey(key), (id) => `/photos/${id}`);
+export function photoPagePath(key: string): Option.Option<string> {
+    return Option.map(photoIdFromKey(key), (id) => `/photos/${id}`);
+}
 
 /** One card: a managed R2 photo, its heart count, and whether this visitor hearted it. */
 export const DeckPhoto = Schema.Struct({

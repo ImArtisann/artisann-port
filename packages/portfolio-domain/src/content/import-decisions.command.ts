@@ -9,6 +9,7 @@ export class LegacyDecisionsImported extends Domain.Event("LegacyDecisionsImport
     cursor: Schema.NullOr(Schema.NonEmptyString),
     complete: Schema.Boolean,
 }) {}
+
 /** Records progress after one page of source decisions reached their `NoteReview` aggregates. */
 export class RecordDecisionImport extends Domain.Command("RecordDecisionImport", {
     target: SiteContentId,

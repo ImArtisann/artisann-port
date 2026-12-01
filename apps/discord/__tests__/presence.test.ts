@@ -5,7 +5,7 @@
  * coalescing and dirty/published version tracking are observable without
  * sleeping.
  */
-import { describe, expect, it } from "vite-plus/test";
+import { assert, describe, expect, it } from "vite-plus/test";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -13,7 +13,7 @@ import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import type * as Scope from "effect/Scope";
 import { withFreshness } from "@artisann-port/presence/presence";
-import type { PresenceSnapshot } from "@artisann-port/presence/schema";
+import { type PresenceSnapshot, UNINITIALIZED_SNAPSHOT } from "@artisann-port/presence/schema";
 import * as Fiber from "effect/Fiber";
 import type { DiscordPresence } from "@artisann-port/presence/activity";
 import {
@@ -26,8 +26,11 @@ import { BotStorageError } from "../src/portfolio-client.ts";
 import type { BotPresenceClientService } from "../src/presence-client.ts";
 
 const SERVER_ID = "100000000000000001";
+
 const USER_ID = "200000000000000002";
+
 const OTHER_USER_ID = "888000000000000008";
+
 const OTHER_GUILD_ID = "999000000000000009";
 
 const observedAt = new Date("2026-09-08T03:00:00.000Z");
@@ -73,14 +76,14 @@ const chunkEvent = (overrides: Partial<MemberChunkEvent>): PresenceEvent => ({
     kind: "chunk",
     chunk: {
         guildId: SERVER_ID,
-        nonce: null,
+        nonce: Option.none(),
         chunkIndex: 0,
         chunkCount: 1,
         memberIds: [],
         notFound: false,
-        presenceUserId: USER_ID,
+        presenceUserId: Option.some(USER_ID),
         presenceUnknown: false,
-        presence: null,
+        presence: Option.none(),
         ...overrides,
     },
 });
@@ -93,34 +96,37 @@ interface FakePresenceClient {
 }
 
 const makeFakePresenceClient = Effect.fn("Test.makeFakePresenceClient")(function* (
-    initial: PresenceSnapshot | null,
-    readFailure: BotStorageError | null,
+    loadPresence: Effect.Effect<PresenceSnapshot, BotStorageError>,
 ) {
     const writes = yield* Ref.make<ReadonlyArray<PresenceSnapshot>>([]);
     const gate = yield* Ref.make(Option.none<Deferred.Deferred<void>>());
     const saveStarted = yield* Deferred.make<void>();
-    const loadPresence = readFailure === null ? Effect.succeed(initial) : Effect.fail(readFailure);
+
     const client: BotPresenceClientService = {
         loadPresence,
         savePresence: (snapshot) =>
             Effect.gen(function* () {
                 yield* Deferred.succeed(saveStarted, undefined);
                 const waiting = yield* Ref.get(gate);
+
                 if (Option.isSome(waiting)) yield* Deferred.await(waiting.value);
                 yield* Ref.update(writes, (list) => [...list, snapshot]);
             }),
     };
+
     return { client, writes, gate, saveStarted } satisfies FakePresenceClient;
 });
 
 const openGate = Effect.fn("Test.openGate")(function* (fake: FakePresenceClient) {
     const gate = yield* Deferred.make<void>();
     yield* Ref.set(fake.gate, Option.some(gate));
+
     return gate;
 });
 
 const releaseGate = Effect.fn("Test.releaseGate")(function* (fake: FakePresenceClient) {
     const waiting = yield* Ref.get(fake.gate);
+
     if (Option.isSome(waiting)) {
         yield* Deferred.succeed(waiting.value, undefined);
         yield* Ref.set(fake.gate, Option.none());
@@ -131,22 +137,31 @@ const releaseGate = Effect.fn("Test.releaseGate")(function* (fake: FakePresenceC
 const armRequest = Effect.fn("Test.armRequest")(function* (worker: PresenceWorker) {
     const armed = yield* worker.requestSnapshot;
     expect(Option.isSome(armed)).toBe(true);
+
     return Option.getOrElse(armed, () => "");
 });
 
 const run = <A, E>(effect: Effect.Effect<A, E, Scope.Scope>) =>
     Effect.runPromiseExit(Effect.scoped(effect));
 
+/** What storage serves before the first refresh has ever landed. */
+const emptyStore = Effect.succeed(UNINITIALIZED_SNAPSHOT);
+
+/** The worker state after bootstrap from {@link emptyStore}, untouched since. */
+const untouched = Option.some(UNINITIALIZED_SNAPSHOT);
+
 describe("presence worker", () => {
     it("keeps the bootstrapped song as last-played when activities go empty", async () => {
         const exit = await run(
             Effect.gen(function* () {
-                const fake = yield* makeFakePresenceClient(persistedSong, null);
+                const fake = yield* makeFakePresenceClient(Effect.succeed(persistedSong));
+
                 const worker = yield* makePresenceWorker({
                     client: fake.client,
                     serverId: SERVER_ID,
                     userId: USER_ID,
                 });
+
                 yield* worker.bootstrap;
                 yield* worker.handle(presenceEvent({ status: "offline", activities: [] }));
                 yield* worker.flush;
@@ -157,26 +172,31 @@ describe("presence worker", () => {
                 expect(writes[0]?.status).toBe("offline");
             }),
         );
+
         expect(Exit.isSuccess(exit)).toBe(true);
     });
 
     it("fails startup and writes nothing when the bootstrap read fails", async () => {
         const writesSeen = { count: -1 };
+
         const exit = await run(
             Effect.gen(function* () {
                 const fake = yield* makeFakePresenceClient(
-                    null,
-                    new BotStorageError({
-                        operation: "loadPresence",
-                        status: null,
-                        reason: "Store",
-                    }),
+                    Effect.fail(
+                        new BotStorageError({
+                            operation: "loadPresence",
+                            status: null,
+                            reason: "Store",
+                        }),
+                    ),
                 );
+
                 const worker = yield* makePresenceWorker({
                     client: fake.client,
                     serverId: SERVER_ID,
                     userId: USER_ID,
                 });
+
                 yield* Effect.exit(worker.bootstrap).pipe(
                     Effect.flatMap((result) =>
                         Effect.sync(() => {
@@ -189,6 +209,7 @@ describe("presence worker", () => {
                 writesSeen.count = writes.length;
             }),
         );
+
         expect(Exit.isSuccess(exit)).toBe(true);
         expect(writesSeen.count).toBe(0);
     });
@@ -196,12 +217,14 @@ describe("presence worker", () => {
     it("retains a song observed before an empty event in one coalesced write", async () => {
         const exit = await run(
             Effect.gen(function* () {
-                const fake = yield* makeFakePresenceClient(null, null);
+                const fake = yield* makeFakePresenceClient(emptyStore);
+
                 const worker = yield* makePresenceWorker({
                     client: fake.client,
                     serverId: SERVER_ID,
                     userId: USER_ID,
                 });
+
                 yield* worker.bootstrap;
                 yield* worker.handle(presenceEvent(songPayload));
                 yield* worker.handle(presenceEvent({ status: "online", activities: [] }));
@@ -212,6 +235,7 @@ describe("presence worker", () => {
                 expect(writes[0]?.playback).toBe("last-played");
             }),
         );
+
         expect(Exit.isSuccess(exit)).toBe(true);
     });
 
@@ -219,12 +243,14 @@ describe("presence worker", () => {
         await Effect.runPromise(
             Effect.scoped(
                 Effect.gen(function* () {
-                    const fake = yield* makeFakePresenceClient(null, null);
+                    const fake = yield* makeFakePresenceClient(emptyStore);
+
                     const worker = yield* makePresenceWorker({
                         client: fake.client,
                         serverId: SERVER_ID,
                         userId: USER_ID,
                     });
+
                     yield* worker.bootstrap;
                     yield* worker.handle(presenceEvent(songPayload));
                     yield* openGate(fake);
@@ -233,9 +259,11 @@ describe("presence worker", () => {
                     // Wait until the write has entered persistence. handle must
                     // proceed on the reducer mutex without waiting for the RPC.
                     yield* Deferred.await(fake.saveStarted);
+
                     const handling = yield* Effect.forkChild(
                         worker.handle(presenceEvent({ status: "dnd", activities: [] })),
                     );
+
                     yield* releaseGate(fake);
                     yield* Fiber.join(flushing);
                     yield* Fiber.join(handling);
@@ -254,21 +282,23 @@ describe("presence worker", () => {
     it("ignores wrong guild, wrong user, and unmatched or stale nonces", async () => {
         const exit = await run(
             Effect.gen(function* () {
-                const fake = yield* makeFakePresenceClient(null, null);
+                const fake = yield* makeFakePresenceClient(emptyStore);
+
                 const worker = yield* makePresenceWorker({
                     client: fake.client,
                     serverId: SERVER_ID,
                     userId: USER_ID,
                 });
+
                 yield* worker.bootstrap;
                 yield* worker.handle(presenceEvent(songPayload, OTHER_USER_ID));
                 yield* worker.handle(presenceEvent(songPayload, USER_ID, OTHER_GUILD_ID));
                 // No request outstanding: an unsolicited chunk cannot be trusted.
                 yield* worker.handle(
                     chunkEvent({
-                        nonce: "unsolicited",
+                        nonce: Option.some("unsolicited"),
                         memberIds: [USER_ID],
-                        presence: songPayload,
+                        presence: Option.some(songPayload),
                     }),
                 );
                 // A superseded nonce: arm twice, answer the first.
@@ -276,139 +306,163 @@ describe("presence worker", () => {
                 const second = yield* armRequest(worker);
                 expect(first).not.toBe(second);
                 yield* worker.handle(
-                    chunkEvent({ nonce: first, memberIds: [USER_ID], presence: songPayload }),
+                    chunkEvent({
+                        nonce: Option.some(first),
+                        memberIds: [USER_ID],
+                        presence: Option.some(songPayload),
+                    }),
                 );
                 yield* worker.flush;
-                expect(yield* worker.snapshot).toBe(null);
+                expect(yield* worker.snapshot).toEqual(untouched);
                 expect(yield* Ref.get(fake.writes)).toHaveLength(0);
             }),
         );
+
         expect(Exit.isSuccess(exit)).toBe(true);
     });
 
     it("treats a real push as superseding an outstanding request", async () => {
         const exit = await run(
             Effect.gen(function* () {
-                const fake = yield* makeFakePresenceClient(null, null);
+                const fake = yield* makeFakePresenceClient(emptyStore);
+
                 const worker = yield* makePresenceWorker({
                     client: fake.client,
                     serverId: SERVER_ID,
                     userId: USER_ID,
                 });
+
                 yield* worker.bootstrap;
                 const nonce = yield* armRequest(worker);
                 yield* worker.handle(presenceEvent(songPayload));
                 // The pending query was retired by the push; its late reply is void.
                 yield* worker.handle(
                     chunkEvent({
-                        nonce,
+                        nonce: Option.some(nonce),
                         memberIds: [USER_ID],
-                        presence: { status: "offline", activities: [] },
+                        presence: Option.some({ status: "offline", activities: [] }),
                     }),
                 );
                 const snapshot = yield* worker.snapshot;
-                expect(snapshot?.status).toBe("online");
-                expect(snapshot?.playback).toBe("playing");
+                assert(Option.isSome(snapshot));
+                expect(snapshot.value.status).toBe("online");
+                expect(snapshot.value.playback).toBe("playing");
             }),
         );
+
         expect(Exit.isSuccess(exit)).toBe(true);
     });
 
     it("separates a confirmed offline member from not_found and absent members", async () => {
         const exit = await run(
             Effect.gen(function* () {
-                const fake = yield* makeFakePresenceClient(null, null);
+                const fake = yield* makeFakePresenceClient(emptyStore);
+
                 const worker = yield* makePresenceWorker({
                     client: fake.client,
                     serverId: SERVER_ID,
                     userId: USER_ID,
                 });
+
                 yield* worker.bootstrap;
 
                 // not_found is unknown membership: nothing is written.
                 const notFoundNonce = yield* armRequest(worker);
-                yield* worker.handle(chunkEvent({ nonce: notFoundNonce, notFound: true }));
-                expect(yield* worker.snapshot).toBe(null);
+                yield* worker.handle(
+                    chunkEvent({ nonce: Option.some(notFoundNonce), notFound: true }),
+                );
+                expect(yield* worker.snapshot).toEqual(untouched);
 
                 // A chunk listing only other members is unknown too.
                 const absentNonce = yield* armRequest(worker);
                 yield* worker.handle(
-                    chunkEvent({ nonce: absentNonce, memberIds: [OTHER_USER_ID] }),
+                    chunkEvent({ nonce: Option.some(absentNonce), memberIds: [OTHER_USER_ID] }),
                 );
-                expect(yield* worker.snapshot).toBe(null);
+                expect(yield* worker.snapshot).toEqual(untouched);
 
                 // A presence owned by another member is not the target's status.
                 const foreignNonce = yield* armRequest(worker);
                 yield* worker.handle(
                     chunkEvent({
-                        nonce: foreignNonce,
+                        nonce: Option.some(foreignNonce),
                         memberIds: [USER_ID],
-                        presenceUserId: OTHER_USER_ID,
-                        presence: { status: "dnd", activities: [] },
+                        presenceUserId: Option.some(OTHER_USER_ID),
+                        presence: Option.some({ status: "dnd", activities: [] }),
                     }),
                 );
-                expect(yield* worker.snapshot).toBe(null);
+                expect(yield* worker.snapshot).toEqual(untouched);
 
                 // Presence data we cannot decode is unknown too, not offline.
                 const malformedNonce = yield* armRequest(worker);
                 yield* worker.handle(
                     chunkEvent({
-                        nonce: malformedNonce,
+                        nonce: Option.some(malformedNonce),
                         memberIds: [USER_ID],
                         presenceUnknown: true,
                     }),
                 );
-                expect(yield* worker.snapshot).toBe(null);
+                expect(yield* worker.snapshot).toEqual(untouched);
 
                 // A returned target member with no presence confirms offline.
                 const offlineNonce = yield* armRequest(worker);
                 yield* worker.handle(
-                    chunkEvent({ nonce: offlineNonce, memberIds: [USER_ID], presence: null }),
+                    chunkEvent({
+                        nonce: Option.some(offlineNonce),
+                        memberIds: [USER_ID],
+                        presence: Option.none(),
+                    }),
                 );
                 const confirmed = yield* worker.snapshot;
-                expect(confirmed?.status).toBe("offline");
-                expect(confirmed?.playback).toBe("none");
+                assert(Option.isSome(confirmed));
+                expect(confirmed.value.status).toBe("offline");
+                expect(confirmed.value.playback).toBe("none");
             }),
         );
+
         expect(Exit.isSuccess(exit)).toBe(true);
     });
 
     it("rejects an incomplete multi-chunk reply instead of inventing membership", async () => {
         const exit = await run(
             Effect.gen(function* () {
-                const fake = yield* makeFakePresenceClient(null, null);
+                const fake = yield* makeFakePresenceClient(emptyStore);
+
                 const worker = yield* makePresenceWorker({
                     client: fake.client,
                     serverId: SERVER_ID,
                     userId: USER_ID,
                 });
+
                 yield* worker.bootstrap;
                 const nonce = yield* armRequest(worker);
                 yield* worker.handle(
                     chunkEvent({
-                        nonce,
+                        nonce: Option.some(nonce),
                         chunkIndex: 0,
                         chunkCount: 2,
                         memberIds: [USER_ID],
-                        presence: songPayload,
+                        presence: Option.some(songPayload),
                     }),
                 );
-                expect(yield* worker.snapshot).toBe(null);
+                expect(yield* worker.snapshot).toEqual(untouched);
                 expect(yield* Ref.get(fake.writes)).toHaveLength(0);
             }),
         );
+
         expect(Exit.isSuccess(exit)).toBe(true);
     });
 
     it("pauses confirmation while the target guild is unavailable", async () => {
         const exit = await run(
             Effect.gen(function* () {
-                const fake = yield* makeFakePresenceClient(null, null);
+                const fake = yield* makeFakePresenceClient(emptyStore);
+
                 const worker = yield* makePresenceWorker({
                     client: fake.client,
                     serverId: SERVER_ID,
                     userId: USER_ID,
                 });
+
                 yield* worker.bootstrap;
                 yield* worker.handle({ kind: "guild-unavailable", guildId: SERVER_ID });
                 expect(Option.isNone(yield* worker.requestSnapshot)).toBe(true);
@@ -424,6 +478,7 @@ describe("presence worker", () => {
                 expect(Option.isSome(yield* worker.requestSnapshot)).toBe(true);
             }),
         );
+
         expect(Exit.isSuccess(exit)).toBe(true);
     });
 

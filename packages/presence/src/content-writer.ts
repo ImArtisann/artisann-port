@@ -14,6 +14,7 @@
  *   site content, never public.
  * - Failure results carry a sanitized machine code, never a diagnostic cause.
  */
+import type * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import {
     NoteBody,
@@ -129,14 +130,14 @@ export const encodeContentDocument = Schema.encodeEffect(Schema.fromJsonString(S
 
 /**
  * The subset of a Durable Object namespace binding the Worker uses to reach
- * the writer. Declared structurally — no `@cloudflare/workers-types`
- * dependency.
+ * the writer.
  */
 export interface DurableObjectIdLike {
     toString(): string;
 }
 
-export interface ContentWriterStub {
+/** The RPC surface of the writer's Durable Object. */
+export interface ContentWriterRpc {
     getState(): Promise<ContentWriterState>;
     apply(
         action: ContentWriterAction,
@@ -145,16 +146,17 @@ export interface ContentWriterStub {
 
 export interface ContentWriterBinding {
     idFromName(name: string): DurableObjectIdLike;
-    get(id: DurableObjectIdLike): ContentWriterStub;
+    get(id: DurableObjectIdLike): ContentWriterRpc;
 }
 
 /**
  * The subset of Durable Object storage the writer persists to. Values are
  * transparently (de)serialized by the runtime; alarms drive projection
- * reconciliation.
+ * reconciliation. A missing key or alarm is `Option.none()`;
+ * `durableObjectStorage` adapts the native storage.
  */
 export interface DurableObjectTransactionLike {
-    get<T>(key: string): Promise<T | undefined>;
+    get<T>(key: string): Promise<Option.Option<T>>;
     put<T>(key: string, value: T): Promise<void>;
     delete(key: string): Promise<boolean>;
     list<T>(options: {
@@ -163,7 +165,7 @@ export interface DurableObjectTransactionLike {
         readonly limit: number;
     }): Promise<Map<string, T>>;
     setAlarm(scheduledTime: number | Date): Promise<void>;
-    getAlarm(): Promise<number | null | undefined>;
+    getAlarm(): Promise<Option.Option<number>>;
 }
 
 export interface DurableObjectStorageLike extends DurableObjectTransactionLike {
@@ -195,8 +197,8 @@ export const CONTENT_WRITER_BODY_BYTES_MAX = 1_048_576;
  * and body match what is already published is a retry, not a conflict.
  */
 export function sameNoteContent(
-    existing: { readonly name: string | null; readonly body: string },
-    action: { readonly name: string | null; readonly body: string },
+    existing: Pick<ApproveAction, "name" | "body">,
+    action: Pick<ApproveAction, "name" | "body">,
 ): boolean {
     return existing.name === action.name && existing.body === action.body;
 }

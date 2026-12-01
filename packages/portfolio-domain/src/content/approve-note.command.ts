@@ -10,14 +10,17 @@ import { SiteContentId } from "./site-content.id.ts";
 export class NoteReviewPayloadChanged extends Domain.Rejection("NoteReviewPayloadChanged", {
     id: ReviewId,
 }) {}
+
 export class NotesCapacityReached extends Domain.Rejection("NotesCapacityReached", {
     maximum: Schema.Int,
 }) {}
+
 export class VisitorNoteApproved extends Domain.Event("VisitorNoteApproved", {
     note: VisitorNote,
     revision: Revision,
     updatedAt: IsoTimestamp,
 }) {}
+
 export class ApproveNote extends Domain.Command("ApproveNote", {
     target: SiteContentId,
     middleware: [PortfolioAuthority],

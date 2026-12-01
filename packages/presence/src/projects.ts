@@ -10,5 +10,6 @@ import { PORTFOLIO_API_ORIGIN } from "./config.ts";
  */
 export function projectPreviewUrl(app: DeployedApp, apiOrigin = PORTFOLIO_API_ORIGIN): string {
     const version = encodeURIComponent(JSON.stringify([app.url, app.ogImageHosts]));
+
     return new URL(`/projects/${encodeURIComponent(app.id)}/og-image?v=${version}`, apiOrigin).href;
 }

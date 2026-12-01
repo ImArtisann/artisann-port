@@ -17,11 +17,13 @@ export class ContentPublicationConfirmation extends Domain.Policy(
         on: CONTENT_PUBLICATION_EVENTS,
     },
 ) {}
+
 export const ContentPublicationConfirmationLive = ContentPublicationConfirmation.toLayer(
     Effect.gen(function* () {
         const progress = yield* ContentPublication.Progress;
         const publications = yield* PublicationReceipts;
         const content = yield* SiteContentAggregate;
+
         return Effect.fn("Portfolio.confirmPublication")(function* ({ source, event, envelope }) {
             yield* progress
                 .caughtUp(
@@ -30,6 +32,7 @@ export const ContentPublicationConfirmationLive = ContentPublicationConfirmation
                 )
                 .pipe(Effect.orDie);
             const receipt = yield* publications.peek(source).pipe(Effect.orDie);
+
             if (Option.isNone(receipt)) return;
             yield* content
                 .send(

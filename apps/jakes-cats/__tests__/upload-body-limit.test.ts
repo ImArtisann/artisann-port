@@ -10,9 +10,11 @@
  */
 import { describe, expect, it } from "vite-plus/test";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import { capRequestBody, isBodyTooLarge } from "../src/server/body-limit.ts";
 
 const UPLOAD_URL = "https://jakes.cat/api/photos";
+
 const BOUNDARY = "----jakes-cats-boundary";
 
 interface MultipartField {
@@ -25,6 +27,7 @@ interface MultipartField {
 function multipartBytes(fields: ReadonlyArray<MultipartField>): Uint8Array {
     const encoder = new TextEncoder();
     const chunks: Array<Uint8Array> = [];
+
     for (const field of fields) {
         const disposition =
             field.filename === undefined
@@ -32,22 +35,27 @@ function multipartBytes(fields: ReadonlyArray<MultipartField>): Uint8Array {
                 : `Content-Disposition: form-data; name="${field.name}"; ` +
                   `filename="${field.filename}"\r\n` +
                   "Content-Type: application/octet-stream\r\n\r\n";
+
         chunks.push(
             encoder.encode(`--${BOUNDARY}\r\n${disposition}`),
             field.bytes,
             encoder.encode("\r\n"),
         );
     }
+
     chunks.push(encoder.encode(`--${BOUNDARY}--\r\n`));
 
     let length = 0;
+
     for (const chunk of chunks) length += chunk.byteLength;
     const body = new Uint8Array(length);
     let offset = 0;
+
     for (const chunk of chunks) {
         body.set(chunk, offset);
         offset += chunk.byteLength;
     }
+
     return body;
 }
 
@@ -60,12 +68,15 @@ function chunkedBody(bytes: Uint8Array, chunkSize: number) {
     let produced = 0;
     let cancelled = false;
     const cancellation = Promise.withResolvers<void>();
+
     const stream = new ReadableStream<Uint8Array>({
         pull(controller) {
             if (produced >= bytes.byteLength) {
                 controller.close();
+
                 return;
             }
+
             const end = Math.min(produced + chunkSize, bytes.byteLength);
             controller.enqueue(bytes.subarray(produced, end));
             produced = end;
@@ -75,6 +86,7 @@ function chunkedBody(bytes: Uint8Array, chunkSize: number) {
             cancellation.resolve();
         },
     });
+
     return {
         stream,
         produced: () => produced,
@@ -106,7 +118,9 @@ function postRequest(body: Body, headers?: Record<string, string>): Request {
         body,
         duplex: "half",
     };
+
     if (headers !== undefined) init.headers = headers;
+
     return new Request(UPLOAD_URL, init);
 }
 
@@ -120,6 +134,7 @@ async function formDataFailure(request: Request): Promise<Error> {
         // `instanceof` before any member is read.
         return cause as Error;
     }
+
     throw new Error("Expected formData() to reject.");
 }
 
@@ -133,6 +148,7 @@ async function bodyFailure(request: Request): Promise<Error> {
         // `instanceof` before any member is read.
         return cause as Error;
     }
+
     throw new Error("Expected the body to reject.");
 }
 
@@ -166,6 +182,7 @@ describe("capRequestBody", () => {
             { name: "note", bytes: new Uint8Array(64 * 1024).fill(0x42) },
             { name: "photo", filename: "cat.jpg", bytes: new Uint8Array([1, 2, 3]) },
         ]);
+
         const source = chunkedBody(body, 8 * 1024);
 
         const failure = await formDataFailure(
@@ -181,7 +198,9 @@ describe("capRequestBody", () => {
         const body = multipartBytes([
             { name: "photo", filename: "cat.jpg", bytes: new Uint8Array(64 * 1024).fill(0x43) },
         ]);
+
         const source = chunkedBody(body, 8 * 1024);
+
         const lying = postRequest(source.stream, {
             ...multipartHeaders(),
             "content-length": "1",
@@ -203,23 +222,27 @@ describe("capRequestBody", () => {
             64 * 1024,
         ).formData();
 
-        const field = form.get("photo");
-        if (!(field instanceof File)) throw new Error("Expected a file field.");
+        const field = Schema.decodeUnknownSync(Schema.instanceOf(File))(form.get("photo"));
+
         expect(new Uint8Array(await field.arrayBuffer())).toEqual(file);
     });
 
     it("lets a body exactly at the ceiling through and rejects one byte more", async () => {
         const body = new Uint8Array(16).fill(0x44);
         const headers = { "content-type": "application/octet-stream" };
+
         const atCeiling = await new Response(
             capRequestBody(postRequest(chunkedBody(body, 4).stream, headers), 16).body,
         ).arrayBuffer();
+
         expect(new Uint8Array(atCeiling)).toEqual(body);
 
         const overCeiling = chunkedBody(body, 4);
+
         const failure = await bodyFailure(
             capRequestBody(postRequest(overCeiling.stream, headers), 15),
         );
+
         expect(isBodyTooLarge(failure)).toBe(true);
     });
 
