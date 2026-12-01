@@ -6,9 +6,11 @@ interface ImportMetaEnv {
     readonly PUBLIC_NOTES_COMPOSER?: string;
     readonly TRAKS_SITE_KEY?: string;
 }
+
 interface ImportMeta {
     readonly env: ImportMetaEnv;
 }
+
 declare module "virtual:foldkit/fetch" {
     const handler: { fetch(request: Request): Promise<Response> };
     export default handler;

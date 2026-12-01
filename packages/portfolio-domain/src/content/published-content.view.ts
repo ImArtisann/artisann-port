@@ -5,10 +5,12 @@ import { SiteContent } from "../content.ts";
 import { SiteContentAggregate } from "./site-content.aggregate.ts";
 
 export class ContentHistoryPrivate extends Domain.Rejection("ContentHistoryPrivate") {}
+
 export class PublicContentChanged extends Domain.Event("PublicContentChanged", {
     content: SiteContent,
     revision: Schema.Int,
 }) {}
+
 export class PublishedContent extends Domain.View("PublishedContent", {
     from: [SiteContentAggregate],
     key: SiteContentAggregate,

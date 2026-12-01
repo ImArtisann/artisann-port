@@ -1,4 +1,5 @@
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
@@ -27,7 +28,7 @@ export interface CatsHttpOptions {
     readonly onSetCookie?: (cookie: string) => void;
 }
 
-export const makeCatsHttp = (options: CatsHttpOptions) => {
+export const catsHttpFor = (options: CatsHttpOptions) => {
     const request = <A>(
         path: string,
         schema: Schema.Codec<A, unknown, never, never>,
@@ -36,6 +37,7 @@ export const makeCatsHttp = (options: CatsHttpOptions) => {
         Effect.gen(function* () {
             const origin = options.origin === "" ? globalThis.location.origin : options.origin;
             const headers = options.cookie === undefined ? {} : { cookie: options.cookie };
+
             const base =
                 body === undefined
                     ? HttpClientRequest.get(`${origin}${path}`)
@@ -43,26 +45,32 @@ export const makeCatsHttp = (options: CatsHttpOptions) => {
                           HttpClientRequest.post(`${origin}${path}`),
                           body,
                       );
+
             const response = yield* HttpClient.execute(HttpClientRequest.setHeaders(base, headers));
             const cookie = response.headers["set-cookie"];
+
             if (cookie !== undefined) options.onSetCookie?.(cookie);
+
             if (response.status < 200 || response.status >= 300) {
                 const failure = yield* HttpClientResponse.schemaBodyJson(FailureBody)(
                     response,
                 ).pipe(Effect.option);
+
                 const message =
-                    failure._tag === "Some" && isServerFailureMessage(failure.value.message)
+                    Option.isSome(failure) && isServerFailureMessage(failure.value.message)
                         ? failure.value.message
                         : response.status === 429
                           ? "Rate limited"
                           : "Request unavailable";
+
                 return yield* Effect.fail(new CatsApiFailure({ status: response.status, message }));
             }
+
             return yield* HttpClientResponse.schemaBodyJson(schema)(response);
         }).pipe(
             Effect.timeout("15 seconds"),
             Effect.mapError((error) =>
-                error instanceof CatsApiFailure
+                Schema.is(CatsApiFailure)(error)
                     ? error
                     : new CatsApiFailure({ status: 0, message: "Request unavailable" }),
             ),
@@ -83,4 +91,4 @@ export const makeCatsHttp = (options: CatsHttpOptions) => {
     };
 };
 
-export const catsHttp = makeCatsHttp({ origin: "" });
+export const catsHttp = catsHttpFor({ origin: "" });

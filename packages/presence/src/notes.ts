@@ -56,16 +56,18 @@ export type NoteSubmissionId = Schema.Schema.Type<typeof NoteSubmissionId>;
 
 const boundedName = Schema.String.check(
     Schema.isMaxLength(NOTE_NAME_MAX),
-    Schema.makeFilter<string>((value) => (normalizeNoteText(value) === null ? false : undefined), {
-        identifier: "Presence.NoteName",
-    }),
+    Schema.makeFilter<string>(
+        (value) => (Option.isNone(normalizeNoteText(value)) ? false : undefined),
+        { identifier: "Presence.NoteName" },
+    ),
 );
 
 const boundedBody = Schema.String.check(
     Schema.isMaxLength(NOTE_BODY_MAX),
-    Schema.makeFilter<string>((value) => (normalizeNoteText(value) === null ? false : undefined), {
-        identifier: "Presence.NoteBody",
-    }),
+    Schema.makeFilter<string>(
+        (value) => (Option.isNone(normalizeNoteText(value)) ? false : undefined),
+        { identifier: "Presence.NoteBody" },
+    ),
 );
 
 /**
@@ -107,8 +109,11 @@ type DecodedRawSubmission = Schema.Schema.Type<typeof RawNoteSubmission>;
 const normalizeSubmission = (raw: DecodedRawSubmission) =>
     canonicalSubmission({
         id: raw.id,
-        name: raw.name === null || raw.name === undefined ? null : normalizeNoteName(raw.name),
-        body: normalizeNoteText(raw.body),
+        name:
+            raw.name === null || raw.name === undefined
+                ? null
+                : Option.getOrNull(normalizeNoteName(raw.name)),
+        body: Option.getOrNull(normalizeNoteText(raw.body)),
         turnstileToken: raw.turnstileToken,
     });
 

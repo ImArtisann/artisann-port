@@ -1,5 +1,6 @@
 import pages from "virtual:foldkit/fetch";
 import { isPortfolioRequest, type PortfolioEnvironment } from "./ssr.ts";
+
 export { prerenderPaths, renderDocument, renderPage } from "./entry.server.ts";
 
 export default {

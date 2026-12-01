@@ -9,6 +9,7 @@ it("removes deleted leaders before selecting the twenty highest live photos", as
     const world = catsWorld();
     world.installCapture();
     world.objects.clear();
+
     try {
         await Effect.runPromise(
             Effect.gen(function* () {
@@ -17,15 +18,18 @@ it("removes deleted leaders before selecting the twenty highest live photos", as
                 yield* migration.fence;
                 yield* migration.handoff;
                 const api = yield* CatsInternalApi.clientInProcess;
+
                 for (let photo = 1; photo <= 23; photo++) {
                     const key = `cats/${123456789012345600n + BigInt(photo)}.webp`;
                     world.objects.set(key, new Date(ORIGINAL_TIME));
+
                     for (let visitor = 1; visitor <= photo; visitor++) {
                         yield* api.HeartPhoto(key, {
                             visitorId: visitor.toString(16).padStart(32, "0"),
                         });
                     }
                 }
+
                 yield* world.settle;
                 world.objects.delete("cats/123456789012345623.webp");
                 world.objects.delete("cats/123456789012345622.webp");

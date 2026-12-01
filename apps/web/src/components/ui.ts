@@ -36,9 +36,12 @@ const cn = createCn({
 
 const CARD =
     "group/card flex min-w-0 flex-col gap-(--card-spacing) rounded-xl py-(--card-spacing) text-sm [--card-spacing:--spacing(6)] bg-card text-card-foreground inset-ring inset-ring-border";
+
 export const CARD_CONTENT = "px-(--card-spacing)";
+
 export const CARD_HEADER =
     "group/card-header @container/card-header grid auto-rows-min items-start gap-1 rounded-t-xl px-(--card-spacing)";
+
 export const ICON_BUTTON =
     "group/button inline-flex size-11 shrink-0 items-center justify-center rounded-xl border border-transparent bg-clip-padding text-sm font-medium whitespace-nowrap transition-[transform,translate,opacity,color,background-color,border-color,box-shadow] outline-none select-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 active:not-aria-[haspopup]:translate-y-px disabled:pointer-events-none disabled:opacity-50 hover:bg-muted hover:text-foreground dark:hover:bg-muted/50 lg:size-9";
 
@@ -65,6 +68,7 @@ export function icon<M>(
                     String(value),
                 ),
             );
+
             switch (tag) {
                 case "path":
                     return h.path(attributes);
@@ -111,8 +115,10 @@ export function assetImage<M>(
     const host = assetHost(import.meta.env.PUBLIC_ASSETS_HOST ?? "") || DEFAULT_ASSETS_HOST;
     const original = assetUrl(asset, `https://${host}`);
     const transform = import.meta.env.PUBLIC_ASSETS_TRANSFORM === "true";
+
     const transformed = (size: number) =>
         `https://${host}/cdn-cgi/image/width=${size},format=auto,fit=scale-down,metadata=none,quality=82${assetSrc(asset)}`;
+
     const responsive = transform
         ? [
               h.Srcset(
@@ -123,6 +129,7 @@ export function assetImage<M>(
               h.Sizes(`${width}px`),
           ]
         : [];
+
     return h.img([
         h.Src(transform ? transformed(width) : original),
         h.Alt(alt),

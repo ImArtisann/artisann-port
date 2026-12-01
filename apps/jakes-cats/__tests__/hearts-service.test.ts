@@ -4,8 +4,9 @@ import * as Effect from "effect/Effect";
 import { Cats } from "@artisann-port/cats-domain/cats.model";
 import { CatsApi } from "@artisann-port/cats-domain/cats.api";
 import { CatsInternalApi } from "@artisann-port/cats-domain/cats-internal.api";
+import { PhotoCountChanged } from "@artisann-port/cats-domain/photo-counts.view";
 import { HeartService } from "../src/server/heart-service.ts";
-import { DeckService } from "../src/server/deck-service.ts";
+import { DeckError, DeckService } from "../src/server/deck-service.ts";
 import { MigrationService } from "../src/server/migration-service.ts";
 import { PHOTO_A, VISITOR_A, VISITOR_B, catsWorld } from "./cats-world.ts";
 
@@ -19,16 +20,20 @@ describe("Cats authoritative model and trusted API", () => {
                 "INSERT INTO photo_comments (photo_key, visitor_id, body, created_at) VALUES (?, ?, ?, ?)",
             )
             .run(PHOTO_A, VISITOR_A, "A fluffy cat", "yesterday");
+
         try {
             const failure = await Effect.runPromise(
                 Effect.gen(function* () {
                     const deck = yield* DeckService;
+
                     return yield* deck
                         .detail(PHOTO_A.slice("cats/".length, -".webp".length), VISITOR_A)
                         .pipe(Effect.flip);
                 }).pipe(Effect.scoped, Effect.provide(world.layer)),
             );
-            expect(failure).toMatchObject({ _tag: "Deck.Error", operation: "photo.read" });
+
+            expect(failure).toBeInstanceOf(DeckError);
+            expect(failure).toMatchObject({ operation: "photo.read" });
         } finally {
             world.db.sqlite.close();
         }
@@ -37,6 +42,7 @@ describe("Cats authoritative model and trusted API", () => {
         const world = catsWorld();
         world.installCapture();
         const boundedComment = `${"This cat is wonderfully fluffy. ".repeat(10).slice(0, 279)}!`;
+
         try {
             await Effect.runPromise(
                 Effect.gen(function* () {
@@ -60,12 +66,14 @@ describe("Cats authoritative model and trusted API", () => {
                         likes: 2,
                         hearted: true,
                     });
+
                     const accepted = yield* heart.comment(
                         PHOTO_A,
                         VISITOR_A,
                         "ip-a",
                         `  ${boundedComment}  `,
                     );
+
                     expect(accepted.comment).toMatchObject({
                         id: 1,
                         body: boundedComment,
@@ -138,6 +146,7 @@ describe("Cats authoritative model and trusted API", () => {
     it("publishes only counts in public snapshots and event history", async () => {
         const world = catsWorld();
         world.installCapture();
+
         try {
             await Effect.runPromise(
                 Effect.gen(function* () {
@@ -152,7 +161,7 @@ describe("Cats authoritative model and trusted API", () => {
                     expect(yield* publicApi.PhotoCounts.get(PHOTO_A)).toEqual({ likes: 1 });
                     const history = yield* publicApi.PhotoCounts.list(PHOTO_A);
                     expect(history.entries.map((entry) => entry.event)).toEqual([
-                        { _tag: "PhotoCountChanged", likes: 1 },
+                        new PhotoCountChanged({ likes: 1 }),
                     ]);
                     expect(JSON.stringify(history)).not.toContain(VISITOR_A);
                     expect(JSON.stringify(history)).not.toContain("private visitor-linked text");
@@ -167,6 +176,7 @@ describe("Cats authoritative model and trusted API", () => {
 it("returns only the newest hundred accepted comments with reader-specific ownership", async () => {
     const world = catsWorld();
     world.installCapture();
+
     try {
         await Effect.runPromise(
             Effect.gen(function* () {
@@ -175,12 +185,14 @@ it("returns only the newest hundred accepted comments with reader-specific owner
                 yield* migration.fence;
                 yield* migration.handoff;
                 const api = yield* CatsInternalApi.clientInProcess;
+
                 for (let index = 1; index <= 101; index++) {
                     yield* api.AcceptComment(PHOTO_A, {
                         visitorId: index % 2 === 0 ? VISITOR_A : VISITOR_B,
                         body: `Accepted comment ${index}`,
                     });
                 }
+
                 const detail = yield* (yield* DeckService).detail("123456789012345678", VISITOR_A);
                 expect(detail.comments).toHaveLength(100);
                 expect(detail.comments[0]).toMatchObject({

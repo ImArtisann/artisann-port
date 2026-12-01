@@ -48,6 +48,7 @@ const isPhotoTag = Schema.is(PhotoTag);
 
 /** A multipart field that carries bytes rather than text. */
 const UploadFile = Schema.instanceOf(File);
+
 const decodeUploadFile = Schema.decodeUnknownOption(UploadFile);
 
 function errorBody(code: string, message: string): ApiErrorBody {
@@ -90,17 +91,18 @@ function uploadFailureResponse(error: UploadError): Response {
 }
 
 /** The file field named `photo`, else the first file field, in form order. */
-function firstFile(form: FormData): File | undefined {
-    const named = form.get("photo");
-    if (named !== null) {
-        const decoded = Option.getOrUndefined(decodeUploadFile(named));
-        if (decoded !== undefined) return decoded;
-    }
+function firstFile(form: FormData): Option.Option<File> {
+    const named = Option.fromNullOr(form.get("photo")).pipe(Option.flatMap(decodeUploadFile));
+
+    if (Option.isSome(named)) return named;
+
     for (const value of form.values()) {
-        const decoded = Option.getOrUndefined(decodeUploadFile(value));
-        if (decoded !== undefined) return decoded;
+        const decoded = decodeUploadFile(value);
+
+        if (Option.isSome(decoded)) return decoded;
     }
-    return undefined;
+
+    return Option.none();
 }
 
 /**
@@ -115,20 +117,25 @@ function readUploadBody(
     request: Request,
 ): Effect.Effect<Uint8Array | ReadableStream<Uint8Array>, UploadError> {
     const contentType = request.headers.get("content-type") ?? "";
+
     if (!contentType.startsWith("multipart/form-data")) {
         return Effect.succeed(request.body ?? new Uint8Array());
     }
 
     const bounded = capRequestBody(request, MAX_UPLOAD_BYTES + MULTIPART_FRAMING_BYTES);
+
     return Effect.gen(function* () {
         const form = yield* Effect.tryPromise({
             try: () => bounded.formData(),
             catch: (cause) =>
                 new UploadError({ reason: isBodyTooLarge(cause) ? "TooLarge" : "InvalidImage" }),
         });
+
         const file = firstFile(form);
-        if (file === undefined) return yield* new UploadError({ reason: "InvalidImage" });
-        return file.stream();
+
+        if (Option.isNone(file)) return yield* new UploadError({ reason: "InvalidImage" });
+
+        return file.value.stream();
     });
 }
 
@@ -145,11 +152,13 @@ export function uploadRoute(
         }
 
         const declared = Number(request.headers.get("content-length") ?? "0");
+
         if (declared > MAX_UPLOAD_BYTES + MULTIPART_FRAMING_BYTES) {
             return uploadFailureResponse(new UploadError({ reason: "TooLarge" }));
         }
 
         const requested = new URL(request.url).searchParams.get("tag") ?? "cats";
+
         if (!isPhotoTag(requested)) {
             return jsonResponse(400, errorBody("invalid_tag", 'tag must be "cats" or "life".'));
         }
@@ -157,6 +166,7 @@ export function uploadRoute(
         const uploads = yield* UploadService;
         const body = yield* readUploadBody(request);
         const stored = yield* uploads.upload(requested, body);
+
         return jsonResponse(201, stored);
     }).pipe(
         Effect.catchTag("Upload.Error", (error) => Effect.succeed(uploadFailureResponse(error))),

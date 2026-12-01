@@ -4,6 +4,7 @@ import * as RpcMiddleware from "effect/rpc/RpcMiddleware";
 import { CurrentPortfolioActor, type PortfolioActor } from "./portfolio-actor.context.ts";
 
 export class PortfolioDenied extends Domain.Rejection("PortfolioDenied") {}
+
 export class PortfolioAuthority extends RpcMiddleware.Service<
     PortfolioAuthority,
     { provides: CurrentPortfolioActor }

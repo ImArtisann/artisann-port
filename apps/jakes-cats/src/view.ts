@@ -1,6 +1,7 @@
 import type { Html } from "foldkit";
 import * as Match from "effect/Match";
-import { currentPhoto, type Message, type Model } from "./app-state.ts";
+import * as Option from "effect/Option";
+import { currentPhoto, Message, type Model } from "./app-state.ts";
 import {
     MAX_COMMENT_LENGTH,
     SITE_MARK_URL,
@@ -12,9 +13,12 @@ import { DeckGestures } from "./components/deck-motion.ts";
 import { relativeTime } from "./components/relative-time.ts";
 
 type Builder = Html.HtmlBuilder<Message>;
+
 const MAIN = "mx-auto flex w-full max-w-lg flex-1 flex-col gap-6 px-4 py-6";
+
 const FOCUS =
     "focus-visible:ring-ink rounded-sm focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-hidden";
+
 const ACTION =
     "bg-heart focus-visible:ring-ink focus-visible:ring-offset-cream self-start rounded-full px-5 py-2.5 text-sm font-semibold text-white focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-hidden";
 
@@ -28,7 +32,7 @@ function heartButton(h: Builder, photo: DeckPhoto, swipe: boolean) {
                     h.Disabled(photo.hearted),
                     h.AriaLabel(photo.hearted ? "Hearted" : "Heart this cat"),
                     h.OnClick(
-                        swipe ? { _tag: "RequestedSwipe", direction: "right" } : { _tag: "Heart" },
+                        swipe ? Message.RequestedSwipe({ direction: "right" }) : Message.Heart(),
                     ),
                     h.Class(
                         "cat-action bg-heart focus-visible:ring-ink focus-visible:ring-offset-cream flex size-14 items-center justify-center rounded-full text-white shadow-sm focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-hidden disabled:cursor-not-allowed disabled:opacity-60",
@@ -97,7 +101,7 @@ function cardFace(h: Builder, model: Model, photo: DeckPhoto, eager: boolean) {
               h.Loading(eager ? "eager" : "lazy"),
               h.Decoding("async"),
               h.Draggable(false),
-              h.OnError({ _tag: "ImageFailed", key: photo.key }),
+              h.OnError(Message.ImageFailed({ key: photo.key })),
               h.Class("size-full object-cover select-none"),
           ]);
 }
@@ -107,7 +111,9 @@ function deck(h: Builder, model: Model, photo: DeckPhoto) {
         model.page.photos.length < 2
             ? undefined
             : model.page.photos[(model.index + 1) % model.page.photos.length];
+
     const path = photoPagePath(photo.key);
+
     return h.div(
         [
             h.Role("group"),
@@ -149,17 +155,19 @@ function deck(h: Builder, model: Model, photo: DeckPhoto) {
                         [h.Class("pointer-events-none absolute bottom-3 left-3")],
                         [heartCount(h, photo.likes)],
                     ),
-                    path === null
-                        ? null
-                        : h.a(
-                              [
-                                  h.Href(path),
-                                  h.Class(
-                                      "bg-card/90 text-ink focus-visible:ring-heart absolute right-3 bottom-3 rounded-full px-3 py-1 text-sm font-semibold focus-visible:ring-2 focus-visible:outline-hidden",
-                                  ),
-                              ],
-                              ["Comments"],
-                          ),
+                    Option.match(path, {
+                        onNone: () => null,
+                        onSome: (href) =>
+                            h.a(
+                                [
+                                    h.Href(href),
+                                    h.Class(
+                                        "bg-card/90 text-ink focus-visible:ring-heart absolute right-3 bottom-3 rounded-full px-3 py-1 text-sm font-semibold focus-visible:ring-2 focus-visible:outline-hidden",
+                                    ),
+                                ],
+                                ["Comments"],
+                            ),
+                    }),
                     h.span(
                         [
                             h.DataAttribute("stamp", "like"),
@@ -202,7 +210,7 @@ function panel(h: Builder, title: string, body: string, retry: boolean) {
                 ? h.button(
                       [
                           h.Type("button"),
-                          h.OnClick({ _tag: "Retry" }),
+                          h.OnClick(Message.Retry()),
                           h.Class(`${ACTION} self-center`),
                       ],
                       ["Try again"],
@@ -212,27 +220,34 @@ function panel(h: Builder, title: string, body: string, retry: boolean) {
     );
 }
 
+function homeStage(h: Builder, model: Model) {
+    if (model.page.phase === "Loading")
+        return h.div([
+            h.AriaHidden(true),
+            h.Class(
+                "border-line bg-card animate-pulse motion-reduce:animate-none relative aspect-4/5 max-h-full w-full max-w-md rounded-3xl border",
+            ),
+        ]);
+
+    if (model.page.phase === "Failed")
+        return panel(h, "Cats are napping", "Try again in a moment.", true);
+
+    const photo = currentPhoto(model);
+
+    return photo === undefined
+        ? panel(h, "No cats yet.", "Jake is on it. Check back soon.", false)
+        : deck(h, model, photo);
+}
+
 function home(h: Builder, model: Model) {
     const photo = currentPhoto(model);
+
     return h.main(
         [h.Class(`${MAIN} min-h-0`)],
         [
             h.section(
                 [h.AriaLabel("Cat photo deck"), h.Class("flex items-start justify-center pt-2")],
-                [
-                    model.page.phase === "Loading"
-                        ? h.div([
-                              h.AriaHidden(true),
-                              h.Class(
-                                  "border-line bg-card animate-pulse motion-reduce:animate-none relative aspect-4/5 max-h-full w-full max-w-md rounded-3xl border",
-                              ),
-                          ])
-                        : model.page.phase === "Failed"
-                          ? panel(h, "Cats are napping", "Try again in a moment.", true)
-                          : photo === undefined
-                            ? panel(h, "No cats yet.", "Jake is on it. Check back soon.", false)
-                            : deck(h, model, photo),
-                ],
+                [homeStage(h, model)],
             ),
             h.div(
                 [h.Class("flex h-16 shrink-0 items-center justify-center")],
@@ -246,7 +261,7 @@ function home(h: Builder, model: Model) {
                                       [
                                           h.Type("button"),
                                           h.AriaLabel("Skip this cat"),
-                                          h.OnClick({ _tag: "RequestedSwipe", direction: "left" }),
+                                          h.OnClick(Message.RequestedSwipe({ direction: "left" })),
                                           h.Class(
                                               "cat-action border-line bg-card text-pass hover:border-pass focus-visible:ring-ink focus-visible:ring-offset-cream flex size-14 items-center justify-center rounded-full border shadow-sm transition-colors focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-hidden",
                                           ),
@@ -283,6 +298,83 @@ function home(h: Builder, model: Model) {
     );
 }
 
+function leaderboard(h: Builder, model: Model) {
+    if (model.page.phase === "Loading")
+        return h.p([h.Class("text-pass text-sm")], ["Counting hearts…"]);
+
+    if (model.page.phase === "Failed")
+        return h.div(
+            [h.Class("flex flex-col gap-4")],
+            [
+                h.p(
+                    [h.Class("text-pass text-sm")],
+                    ["The leaderboard is napping. Try again in a moment."],
+                ),
+                h.button(
+                    [h.Type("button"), h.OnClick(Message.Retry()), h.Class(ACTION)],
+                    ["Try again"],
+                ),
+            ],
+        );
+
+    if (model.page.entries.length === 0)
+        return h.p(
+            [h.Class("text-pass text-sm")],
+            [
+                "No hearts yet — ",
+                h.a([h.Href("/"), h.Class("text-ink underline underline-offset-4")], ["go swipe"]),
+                ".",
+            ],
+        );
+
+    return h.ol(
+        [h.Class("flex flex-col gap-2")],
+        model.page.entries.map((entry) =>
+            Option.match(photoPagePath(entry.photo.key), {
+                onNone: () => null,
+                onSome: (path) =>
+                    h.keyed("li")(
+                        entry.photo.key,
+                        [],
+                        [
+                            h.a(
+                                [
+                                    h.Href(path),
+                                    h.Class(
+                                        "border-line bg-card hover:border-pass focus-visible:ring-ink flex items-center gap-3 rounded-2xl border p-3 transition-colors focus-visible:ring-2 focus-visible:outline-hidden",
+                                    ),
+                                ],
+                                [
+                                    h.span(
+                                        [
+                                            h.Class(
+                                                "text-pass w-6 shrink-0 text-right text-sm font-semibold tabular-nums",
+                                            ),
+                                        ],
+                                        [String(entry.rank)],
+                                    ),
+                                    h.img([
+                                        h.Src(entry.photo.url),
+                                        h.Alt("A cat"),
+                                        h.Width("96"),
+                                        h.Height("96"),
+                                        h.Loading("lazy"),
+                                        h.Decoding("async"),
+                                        h.Class("size-24 shrink-0 rounded-xl object-cover"),
+                                    ]),
+                                    h.span(
+                                        [h.Class("text-ink text-sm font-semibold tabular-nums")],
+                                        [`♥ ${entry.photo.likes}`],
+                                    ),
+                                ],
+                            ),
+                        ],
+                    ),
+            }),
+        ),
+    );
+}
+
 function top(h: Builder, model: Model) {
     return h.main(
         [h.Class("mx-auto flex w-full max-w-lg flex-1 flex-col gap-4 px-4 py-6")],
@@ -291,103 +383,29 @@ function top(h: Builder, model: Model) {
                 [h.Class("font-display text-ink text-2xl font-bold tracking-tight")],
                 ["Top cats"],
             ),
-            model.page.phase === "Loading"
-                ? h.p([h.Class("text-pass text-sm")], ["Counting hearts…"])
-                : model.page.phase === "Failed"
-                  ? h.div(
-                        [h.Class("flex flex-col gap-4")],
-                        [
-                            h.p(
-                                [h.Class("text-pass text-sm")],
-                                ["The leaderboard is napping. Try again in a moment."],
-                            ),
-                            h.button(
-                                [h.Type("button"), h.OnClick({ _tag: "Retry" }), h.Class(ACTION)],
-                                ["Try again"],
-                            ),
-                        ],
-                    )
-                  : model.page.entries.length === 0
-                    ? h.p(
-                          [h.Class("text-pass text-sm")],
-                          [
-                              "No hearts yet — ",
-                              h.a(
-                                  [h.Href("/"), h.Class("text-ink underline underline-offset-4")],
-                                  ["go swipe"],
-                              ),
-                              ".",
-                          ],
-                      )
-                    : h.ol(
-                          [h.Class("flex flex-col gap-2")],
-                          model.page.entries.map((entry) => {
-                              const path = photoPagePath(entry.photo.key);
-                              return path === null
-                                  ? null
-                                  : h.keyed("li")(
-                                        entry.photo.key,
-                                        [],
-                                        [
-                                            h.a(
-                                                [
-                                                    h.Href(path),
-                                                    h.Class(
-                                                        "border-line bg-card hover:border-pass focus-visible:ring-ink flex items-center gap-3 rounded-2xl border p-3 transition-colors focus-visible:ring-2 focus-visible:outline-hidden",
-                                                    ),
-                                                ],
-                                                [
-                                                    h.span(
-                                                        [
-                                                            h.Class(
-                                                                "text-pass w-6 shrink-0 text-right text-sm font-semibold tabular-nums",
-                                                            ),
-                                                        ],
-                                                        [String(entry.rank)],
-                                                    ),
-                                                    h.img([
-                                                        h.Src(entry.photo.url),
-                                                        h.Alt("A cat"),
-                                                        h.Width("96"),
-                                                        h.Height("96"),
-                                                        h.Loading("lazy"),
-                                                        h.Decoding("async"),
-                                                        h.Class(
-                                                            "size-24 shrink-0 rounded-xl object-cover",
-                                                        ),
-                                                    ]),
-                                                    h.span(
-                                                        [
-                                                            h.Class(
-                                                                "text-ink text-sm font-semibold tabular-nums",
-                                                            ),
-                                                        ],
-                                                        [`♥ ${entry.photo.likes}`],
-                                                    ),
-                                                ],
-                                            ),
-                                        ],
-                                    );
-                          }),
-                      ),
+            leaderboard(h, model),
         ],
     );
 }
 
 function photoPage(h: Builder, model: Model) {
     const detail = model.page.detail;
+
     if (model.page.phase === "Loading")
         return h.main(
             [h.Class(`${MAIN} py-16 text-center`)],
             [h.p([h.Class("text-pass text-sm")], ["Fetching a cat…"])],
         );
+
     if (model.page.phase === "Failed")
         return h.main(
             [h.Class(MAIN)],
             [panel(h, "Cats are napping", "Try again in a moment.", true)],
         );
+
     if (detail === null) return notFound(h);
     const photo = detail.photo;
+
     return h.main(
         [h.Class(MAIN)],
         [
@@ -411,7 +429,7 @@ function photoPage(h: Builder, model: Model) {
                       h.Src(photo.url),
                       h.Alt("A cat"),
                       h.Decoding("async"),
-                      h.OnError({ _tag: "ImageFailed", key: photo.key }),
+                      h.OnError(Message.ImageFailed({ key: photo.key })),
                       h.Class(
                           "bg-card border-line w-full max-w-md self-center rounded-2xl border object-cover",
                       ),
@@ -429,13 +447,13 @@ function photoPage(h: Builder, model: Model) {
                 [
                     h.h2([h.Class("font-display text-ink text-xl font-bold")], ["Comments"]),
                     h.form(
-                        [h.OnSubmit({ _tag: "PostComment" }), h.Class("flex flex-col gap-2")],
+                        [h.OnSubmit(Message.PostComment()), h.Class("flex flex-col gap-2")],
                         [
                             h.label([h.For("comment-body"), h.Class("sr-only")], ["Add a comment"]),
                             h.textarea([
                                 h.Id("comment-body"),
                                 h.Value(model.draft),
-                                h.OnInput((body) => ({ _tag: "DraftChanged", body })),
+                                h.OnInput((body) => Message.DraftChanged({ body })),
                                 h.Maxlength(MAX_COMMENT_LENGTH),
                                 h.Rows(3),
                                 h.Placeholder("Say something nice about this cat"),
@@ -532,20 +550,39 @@ function notFound(h: Builder) {
     );
 }
 
+function navLink(h: Builder, href: string, label: string, current: boolean) {
+    const attributes: Array<Html.Attribute<Message>> = [
+        h.Href(href),
+        h.Class(
+            `${FOCUS} ${current ? "text-ink underline underline-offset-4" : "text-pass hover:text-ink"}`,
+        ),
+    ];
+
+    if (current) attributes.push(h.AriaCurrent("page"));
+
+    return h.a(attributes, [label]);
+}
+
 export function view(model: Model, h: Builder): Html.Document {
     const kind = model.page.kind;
+
     const title =
         kind === "Top"
             ? "Top cats · Jake's Cats"
             : kind === "Photo" || model.page.path.startsWith("/photos/")
               ? "A cat · Jake's Cats"
               : "Jake's Cats";
+
     const photoPath =
-        model.page.detail === null ? null : photoPagePath(model.page.detail.photo.key);
+        model.page.detail === null ? Option.none() : photoPagePath(model.page.detail.photo.key);
+
     return {
         title,
         lang: "en",
-        ogUrl: photoPath === null ? SITE_URL : `${SITE_URL}${photoPath}`,
+        ogUrl: Option.match(photoPath, {
+            onNone: () => SITE_URL,
+            onSome: (path) => `${SITE_URL}${path}`,
+        }),
         body: h.div(
             [h.Id("cats-app"), h.Class("bg-cream text-ink flex min-h-dvh flex-col antialiased")],
             [
@@ -577,26 +614,8 @@ export function view(model: Model, h: Builder): Html.Document {
                                 h.Class("flex items-center gap-4 text-sm font-medium"),
                             ],
                             [
-                                h.a(
-                                    [
-                                        h.Href("/"),
-                                        h.Class(
-                                            `${FOCUS} ${kind === "Home" ? "text-ink underline underline-offset-4" : "text-pass hover:text-ink"}`,
-                                        ),
-                                        ...(kind === "Home" ? [h.AriaCurrent("page")] : []),
-                                    ],
-                                    ["Deck"],
-                                ),
-                                h.a(
-                                    [
-                                        h.Href("/top"),
-                                        h.Class(
-                                            `${FOCUS} ${kind === "Top" ? "text-ink underline underline-offset-4" : "text-pass hover:text-ink"}`,
-                                        ),
-                                        ...(kind === "Top" ? [h.AriaCurrent("page")] : []),
-                                    ],
-                                    ["Top cats"],
-                                ),
+                                navLink(h, "/", "Deck", kind === "Home"),
+                                navLink(h, "/top", "Top cats", kind === "Top"),
                             ],
                         ),
                     ],

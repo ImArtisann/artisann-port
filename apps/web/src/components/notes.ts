@@ -21,21 +21,28 @@ import {
 import { DateTime, Effect, Option, Queue, Random, Schema, Stream } from "effect";
 import { Command, Dom, Mount, Render, Submodel, Update } from "foldkit";
 import { defineMessageUnion } from "foldkit/message";
-import type { HtmlBuilder } from "foldkit/html";
+import type { Attribute, Html, HtmlBuilder } from "foldkit/html";
 import { PortfolioHttp } from "../lib/api-client.ts";
+import { isDialogElement, isHtmlElement } from "../lib/dom.ts";
 import { reconcileOrder } from "../lib/shuffle.ts";
 
 const LOCAL_NOTES_KEY = "artisann:visitor-notes";
+
 const DIALOG_ID = "portfolio-note-composer";
+
 const Placement = Schema.Literals(["desktop", "mobile"]);
+
 const LocalNote = Schema.Struct({
     id: VisitorNote.fields.id,
     name: VisitorNote.fields.name,
     body: VisitorNote.fields.body,
     submittedAt: VisitorNote.fields.submittedAt,
 });
+
 type LocalNote = typeof LocalNote.Type;
+
 const Retry = Schema.Struct({ id: NoteSubmissionId, payload: Schema.String });
+
 const decodeStoredNotes = Schema.decodeUnknownOption(
     Schema.fromJsonString(Schema.Array(LocalNote)),
 );
@@ -63,6 +70,7 @@ export const Model = Schema.Struct({
         mobile: Schema.NullOr(Schema.Number),
     }),
 });
+
 export type Model = typeof Model.Type;
 
 export const Message = defineMessageUnion({
@@ -86,6 +94,7 @@ export const Message = defineMessageUnion({
     FailedSubmission: { id: NoteSubmissionId },
     MeasuredNote: { placement: Placement, id: Schema.String, height: Schema.Number },
 });
+
 export type Message = typeof Message.Type;
 
 export interface ViewInputs {
@@ -115,9 +124,12 @@ declare global {
 
 function readLocalNotes(): readonly LocalNote[] {
     if (!("window" in globalThis)) return [];
+
     try {
         const stored = window.localStorage.getItem(LOCAL_NOTES_KEY);
+
         if (stored === null) return [];
+
         return Option.getOrElse(decodeStoredNotes(stored), () => []);
     } catch {
         // Blocked browser storage must not disable notes for the current visit.
@@ -142,6 +154,7 @@ const PersistNotes = Command.define("Notes.PersistNotes", {
                     }
                 }
             }
+
             return Message.CompletedPersistence();
         }),
 });
@@ -153,11 +166,14 @@ const LoadNotes = Command.define("Notes.LoadNotes", {
         Effect.gen(function* () {
             const notes = yield* Effect.sync(readLocalNotes);
             const approvedIds = new Set(approved.map((note) => note.id));
+
             const ids = [
                 ...notes.filter((note) => !approvedIds.has(note.id)).map((note) => note.id),
                 ...approved.map((note) => note.id),
             ];
+
             const order = yield* Random.shuffle(ids);
+
             return Message.ReceivedLocalNotes({ notes, order });
         }),
 });
@@ -186,6 +202,7 @@ const SubmitNote = Command.define("Notes.SubmitNote", {
     execute: ({ submission }) =>
         Effect.gen(function* () {
             const http = yield* PortfolioHttp;
+
             return yield* http.submitNote(submission).pipe(
                 Effect.match({
                     onFailure: () => Message.FailedSubmission({ id: submission.id }),
@@ -207,16 +224,21 @@ const OpenDialog = Command.define("Notes.OpenDialog", {
     execute: ({ placement }) =>
         Effect.gen(function* () {
             yield* Render.afterCommit;
+
             return yield* Effect.sync(() => {
                 if (!("document" in globalThis)) {
                     return Message.CompletedOpenDialog({ placement, opened: false });
                 }
+
                 const dialog = document.getElementById(DIALOG_ID);
-                if (!(dialog instanceof HTMLDialogElement)) {
+
+                if (dialog === null || !isDialogElement(dialog)) {
                     return Message.CompletedOpenDialog({ placement, opened: false });
                 }
+
                 try {
                     if (!dialog.open) dialog.showModal();
+
                     return Message.CompletedOpenDialog({ placement, opened: true });
                 } catch {
                     return Message.CompletedOpenDialog({ placement, opened: false });
@@ -257,11 +279,13 @@ function reconcile(model: Model): Model {
     const approvedIds = new Set(model.approved.map((note) => note.id));
     const local = model.local.filter((note) => !approvedIds.has(note.id));
     const next = { ...model, local };
+
     const order = reconcileOrder(
         model.order,
         [...local.map((note) => note.id), ...model.approved.map((note) => note.id)],
         (id) => id,
     );
+
     return {
         ...next,
         order,
@@ -274,10 +298,12 @@ function reconcile(model: Model): Model {
 
 function editDraft(model: Model, name: string, body: string): Model {
     if (model.submitState === "submitting") return model;
+
     const payload = JSON.stringify({
-        name: normalizeNoteName(name),
-        body: normalizeNoteText(body),
+        name: Option.getOrNull(normalizeNoteName(name)),
+        body: Option.getOrNull(normalizeNoteText(body)),
     });
+
     return {
         ...model,
         name,
@@ -290,10 +316,12 @@ function editDraft(model: Model, name: string, body: string): Model {
 
 function step(model: Model, delta: -1 | 1): Model {
     if (model.order.length < 2) return model;
+
     const index = Math.max(
         0,
         model.order.findIndex((id) => id === model.selectedId),
     );
+
     return {
         ...model,
         selectedId: model.order[(index + delta + model.order.length) % model.order.length] ?? null,
@@ -308,6 +336,7 @@ export const update = (
     Message.match<Update.Return<Model, Message, PortfolioHttp>>(message, {
         ReceivedContent: ({ content }) => {
             const next = reconcile({ ...model, approved: content.notes });
+
             return {
                 model: next,
                 commands:
@@ -318,11 +347,14 @@ export const update = (
         },
         ReceivedLocalNotes: ({ notes, order }) => {
             if (model.localLoaded) return { model };
+
             const local = [
                 ...model.local,
                 ...notes.filter((note) => !model.local.some((current) => current.id === note.id)),
             ];
+
             const next = reconcile({ ...model, local, order, localLoaded: true });
+
             return { model: next, commands: [PersistNotes({ notes: next.local })] };
         },
         CompletedPersistence: () => ({ model }),
@@ -381,13 +413,15 @@ export const update = (
                 return { model };
             const name = normalizeNoteName(model.name);
             const body = normalizeNoteText(model.body);
+
             if (
-                body === null ||
-                body.length > NOTE_BODY_MAX ||
-                (name?.length ?? 0) > NOTE_NAME_MAX
+                Option.isNone(body) ||
+                body.value.length > NOTE_BODY_MAX ||
+                Option.exists(name, (value) => value.length > NOTE_NAME_MAX)
             ) {
                 return { model };
             }
+
             if (model.token === null)
                 return {
                     model: {
@@ -396,14 +430,15 @@ export const update = (
                         feedback: "Finish the verification first, then send your note.",
                     },
                 };
-            const payload = JSON.stringify({ name, body });
+            const payload = JSON.stringify({ name: Option.getOrNull(name), body: body.value });
+
             return {
                 model: { ...model, submitState: "submitting", feedback: "", token: null },
                 commands: [
                     PrepareSubmission({
                         id: model.retry?.payload === payload ? model.retry.id : null,
-                        name,
-                        body,
+                        name: Option.getOrNull(name),
+                        body: body.value,
                         token: model.token,
                         payload,
                     }),
@@ -419,12 +454,14 @@ export const update = (
                   },
         SucceededSubmission: ({ submission, submittedAt }) => {
             if (model.submission?.id !== submission.id) return { model };
+
             const localNote = {
                 id: submission.id,
                 name: submission.name,
                 body: submission.body,
                 submittedAt,
             };
+
             const next = reconcile({
                 ...model,
                 local: [localNote, ...model.local.filter((note) => note.id !== submission.id)],
@@ -435,6 +472,7 @@ export const update = (
                 token: null,
                 challengeGeneration: model.challengeGeneration + 1,
             });
+
             return { model: next, commands: [PersistNotes({ notes: next.local })] };
         },
         FailedSubmission: ({ id }) => ({
@@ -467,35 +505,46 @@ const Challenge = Mount.defineStream("Notes.Challenge", {
                 yield* Effect.acquireRelease(
                     Effect.sync(() => {
                         let active = true;
-                        let widgetId: string | null = null;
-                        let timer: number | undefined;
-                        const emit = (token: string | null) => {
+                        let widgetId: Option.Option<string> = Option.none();
+                        let timer: Option.Option<number> = Option.none();
+
+                        const emit = (token: Option.Option<string>) => {
                             if (active)
                                 Queue.offerUnsafe(
                                     queue,
-                                    Message.ReceivedToken({ generation, token }),
+                                    Message.ReceivedToken({
+                                        generation,
+                                        token: Option.getOrNull(token),
+                                    }),
                                 );
                         };
+
                         const render = () => {
-                            if (!active || widgetId !== null || !(element instanceof HTMLElement))
+                            if (!active || Option.isSome(widgetId) || !isHtmlElement(element))
                                 return;
                             const api = window.turnstile;
+
                             if (api === undefined) return;
+
                             try {
-                                widgetId = api.render(element, {
-                                    sitekey: siteKey,
-                                    action: TURNSTILE_ACTION,
-                                    callback: emit,
-                                    "expired-callback": () => emit(null),
-                                    "error-callback": () => emit(null),
-                                });
+                                widgetId = Option.some(
+                                    api.render(element, {
+                                        sitekey: siteKey,
+                                        action: TURNSTILE_ACTION,
+                                        callback: (token) => emit(Option.some(token)),
+                                        "expired-callback": () => emit(Option.none()),
+                                        "error-callback": () => emit(Option.none()),
+                                    }),
+                                );
                             } catch {
-                                emit(null);
+                                emit(Option.none());
                             }
                         };
+
                         const tick = () => {
-                            if (!active || widgetId !== null) return;
+                            if (!active || Option.isSome(widgetId)) return;
                             const api = window.turnstile;
+
                             if (api !== undefined) {
                                 try {
                                     api.ready(render);
@@ -503,15 +552,21 @@ const Challenge = Mount.defineStream("Notes.Challenge", {
                                     render();
                                 }
                             }
-                            if (active && widgetId === null) timer = window.setTimeout(tick, 100);
+
+                            if (active && Option.isNone(widgetId))
+                                timer = Option.some(window.setTimeout(tick, 100));
                         };
+
                         tick();
+
                         return () => {
                             active = false;
-                            window.clearTimeout(timer);
-                            if (widgetId !== null) {
+
+                            if (Option.isSome(timer)) window.clearTimeout(timer.value);
+
+                            if (Option.isSome(widgetId)) {
                                 try {
-                                    window.turnstile?.remove(widgetId);
+                                    window.turnstile?.remove(widgetId.value);
                                 } catch {
                                     // A third-party teardown failure must not keep the modal open.
                                 }
@@ -520,6 +575,7 @@ const Challenge = Mount.defineStream("Notes.Challenge", {
                     }),
                     (cleanup) => Effect.sync(cleanup),
                 );
+
                 return yield* Effect.never;
             }),
         ),
@@ -527,14 +583,17 @@ const Challenge = Mount.defineStream("Notes.Challenge", {
 
 function restoreTrigger(placement: ViewInputs["placement"]): void {
     const preferred = document.getElementById(`portfolio-note-trigger-${placement}`);
+
     const other = document.getElementById(
         `portfolio-note-trigger-${placement === "desktop" ? "mobile" : "desktop"}`,
     );
+
     const target =
-        preferred instanceof HTMLElement && preferred.getClientRects().length > 0
+        preferred !== null && isHtmlElement(preferred) && preferred.getClientRects().length > 0
             ? preferred
             : other;
-    if (target instanceof HTMLElement) target.focus({ preventScroll: true });
+
+    if (target !== null && isHtmlElement(target)) target.focus({ preventScroll: true });
 }
 
 const DialogLifecycle = Mount.defineStream("Notes.DialogLifecycle", {
@@ -546,17 +605,22 @@ const DialogLifecycle = Mount.defineStream("Notes.DialogLifecycle", {
                 yield* Effect.acquireRelease(
                     Effect.gen(function* () {
                         const cleanup = yield* Effect.sync(() => {
-                            if (!(element instanceof HTMLDialogElement)) return () => {};
+                            if (!isDialogElement(element)) return () => {};
+
                             document.body.appendChild(element);
+
                             const close = () =>
                                 Queue.offerUnsafe(queue, Message.ClosedComposer({ placement }));
+
                             const cancel = (event: Event) => {
                                 event.preventDefault();
                                 close();
                             };
+
                             const backdrop = (event: MouseEvent) => {
                                 if (event.target !== element) return;
                                 const rect = element.getBoundingClientRect();
+
                                 if (
                                     event.clientX < rect.left ||
                                     event.clientX > rect.right ||
@@ -565,67 +629,87 @@ const DialogLifecycle = Mount.defineStream("Notes.DialogLifecycle", {
                                 )
                                     close();
                             };
-                            let drag: { id: number; y: number; startedAt: number } | null = null;
+
+                            let drag: Option.Option<{ id: number; y: number; startedAt: number }> =
+                                Option.none();
+
                             const handle = element.querySelector("[data-notes-drag-handle]");
+
                             const down = (event: PointerEvent) => {
                                 if (
                                     !window.matchMedia("(max-width: 63.999rem)").matches ||
                                     event.button !== 0
                                 )
                                     return;
-                                drag = {
+                                drag = Option.some({
                                     id: event.pointerId,
                                     y: event.clientY,
                                     startedAt: event.timeStamp,
-                                };
-                                if (handle instanceof HTMLElement)
+                                });
+
+                                if (handle !== null && isHtmlElement(handle))
                                     handle.setPointerCapture(event.pointerId);
                             };
+
                             const move = (event: PointerEvent) => {
-                                if (drag?.id !== event.pointerId) return;
+                                if (Option.isNone(drag) || drag.value.id !== event.pointerId)
+                                    return;
                                 element.style.setProperty(
                                     "--notes-drawer-offset",
-                                    `${Math.max(0, event.clientY - drag.y)}px`,
+                                    `${Math.max(0, event.clientY - drag.value.y)}px`,
                                 );
                             };
+
                             const up = (event: PointerEvent) => {
-                                if (drag?.id !== event.pointerId) return;
-                                const distance = event.clientY - drag.y;
-                                const elapsed = Math.max(1, event.timeStamp - drag.startedAt);
-                                drag = null;
+                                if (Option.isNone(drag) || drag.value.id !== event.pointerId)
+                                    return;
+                                const distance = event.clientY - drag.value.y;
+
+                                const elapsed = Math.max(1, event.timeStamp - drag.value.startedAt);
+
+                                drag = Option.none();
                                 element.style.removeProperty("--notes-drawer-offset");
+
                                 if (distance > 80 || (distance > 24 && distance / elapsed > 0.5))
                                     close();
                             };
+
                             const cancelled = () => {
-                                drag = null;
+                                drag = Option.none();
                                 element.style.removeProperty("--notes-drawer-offset");
                             };
+
                             element.addEventListener("cancel", cancel);
                             element.addEventListener("close", close);
                             element.addEventListener("click", backdrop);
-                            if (handle instanceof HTMLElement) {
+
+                            if (handle !== null && isHtmlElement(handle)) {
                                 handle.addEventListener("pointerdown", down);
                                 handle.addEventListener("pointermove", move);
                                 handle.addEventListener("pointerup", up);
                                 handle.addEventListener("pointercancel", cancelled);
                             }
+
                             return () => {
                                 element.removeEventListener("cancel", cancel);
                                 element.removeEventListener("close", close);
                                 element.removeEventListener("click", backdrop);
-                                if (handle instanceof HTMLElement) {
+
+                                if (handle !== null && isHtmlElement(handle)) {
                                     handle.removeEventListener("pointerdown", down);
                                     handle.removeEventListener("pointermove", move);
                                     handle.removeEventListener("pointerup", up);
                                     handle.removeEventListener("pointercancel", cancelled);
                                 }
+
                                 if (element.open) element.close();
                                 element.remove();
                                 restoreTrigger(placement);
                             };
                         });
+
                         yield* Dom.lockScroll;
+
                         return cleanup;
                     }),
                     (cleanup) =>
@@ -634,6 +718,7 @@ const DialogLifecycle = Mount.defineStream("Notes.DialogLifecycle", {
                             yield* Dom.unlockScroll;
                         }),
                 );
+
                 return yield* Effect.never;
             }),
         ),
@@ -656,13 +741,16 @@ const ObserveNote = Mount.defineStream("Notes.ObserveNote", {
                                     height: element.getBoundingClientRect().height,
                                 }),
                             );
+
                         measure();
                         const observer = new ResizeObserver(measure);
                         observer.observe(element);
+
                         return observer;
                     }),
                     (observer) => Effect.sync(() => observer.disconnect()),
                 );
+
                 return yield* Effect.never;
             }),
         ),
@@ -670,28 +758,37 @@ const ObserveNote = Mount.defineStream("Notes.ObserveNote", {
 
 const BUTTON =
     "group/button inline-flex shrink-0 items-center justify-center rounded-lg border border-transparent bg-clip-padding text-sm font-medium whitespace-nowrap transition-[transform,translate,opacity,color,background-color,border-color,box-shadow] outline-none select-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 active:not-aria-[haspopup]:translate-y-px disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4";
+
 const GHOST =
     "hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground dark:hover:bg-muted/50";
+
 const CAROUSEL = "size-11 rounded-xl lg:size-11 [&_svg:not([class*='size-'])]:size-4.5";
+
 const FIELD =
     "group/field flex w-full gap-2 data-[invalid=true]:text-destructive flex-col *:w-full [&>.sr-only]:w-auto";
+
 const LABEL =
     "flex items-center text-sm font-medium select-none group-data-[disabled=true]:pointer-events-none peer-disabled:cursor-not-allowed peer-disabled:opacity-50 group/field-label peer/field-label w-fit gap-2 leading-snug group-data-[disabled=true]/field:opacity-50";
+
 const INPUT =
     "h-11 w-full min-w-0 rounded-lg border border-transparent bg-muted px-3 py-1 text-base transition-colors outline-none file:inline-flex file:h-6 file:border-0 file:bg-transparent file:text-sm file:font-medium file:text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20";
+
 const TEXTAREA =
     "flex min-h-16 w-full rounded-lg border border-transparent bg-muted p-3 text-base transition-colors outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 h-33 resize-none";
 
 function icon(h: HtmlBuilder<Message>, paths: typeof PlusSignIcon, inline = false) {
+    const svgAttributes: Attribute<Message>[] = [
+        h.Attribute("viewBox", "0 0 24 24"),
+        h.Attribute("width", "24"),
+        h.Attribute("height", "24"),
+        h.Attribute("fill", "none"),
+        h.AriaHidden(true),
+    ];
+
+    if (inline) svgAttributes.push(h.DataAttribute("icon", "inline-start"));
+
     return h.svg(
-        [
-            h.Attribute("viewBox", "0 0 24 24"),
-            h.Attribute("width", "24"),
-            h.Attribute("height", "24"),
-            h.Attribute("fill", "none"),
-            h.AriaHidden(true),
-            ...(inline ? [h.DataAttribute("icon", "inline-start")] : []),
-        ],
+        svgAttributes,
         paths.map(([, attributes]) =>
             h.path(
                 Object.entries(attributes).map(([name, value]) =>
@@ -714,11 +811,13 @@ function composer(model: Model, placement: ViewInputs["placement"], h: HtmlBuild
     const descriptionId = `${DIALOG_ID}-description`;
     const busy = model.submitState === "submitting";
     const body = normalizeNoteText(model.body);
+
     const invalid =
-        body === null ||
-        body.length > NOTE_BODY_MAX ||
-        (normalizeNoteName(model.name)?.length ?? 0) > NOTE_NAME_MAX ||
+        Option.isNone(body) ||
+        body.value.length > NOTE_BODY_MAX ||
+        Option.exists(normalizeNoteName(model.name), (name) => name.length > NOTE_NAME_MAX) ||
         model.token === null;
+
     return h.dialog(
         [
             h.Id(DIALOG_ID),
@@ -919,10 +1018,31 @@ function composer(model: Model, placement: ViewInputs["placement"], h: HtmlBuild
 export const view = Submodel.defineView<Model, Message, ViewInputs>((model, { placement }, h) => {
     const headingId = `portfolio-notes-${placement}-heading`;
     const activeId = model.selectedId ?? model.order[0];
+
     const active =
         model.approved.find((note) => note.id === activeId) ??
         model.local.find((note) => note.id === activeId);
+
     const height = model.heights[placement];
+    const emptyDescription: (Html | string)[] = ["A thought, a hello, or something kind."];
+
+    if (model.localLoaded) emptyDescription.push(h.br([]), "Be the first to leave one.");
+
+    const carouselAttributes = (label: string, onClick: Message): Attribute<Message>[] => {
+        const attributes: Attribute<Message>[] = [
+            h.Type("button"),
+            h.Class(`${BUTTON} ${GHOST} ${CAROUSEL}`),
+            h.Disabled(model.order.length < 2),
+            h.AriaLabel(label),
+        ];
+
+        if (model.order.length === 0) attributes.push(h.Title("No notes yet"));
+
+        attributes.push(h.OnClick(onClick));
+
+        return attributes;
+    };
+
     return h.div(
         [h.Class("h-full")],
         [
@@ -970,12 +1090,7 @@ export const view = Submodel.defineView<Model, Message, ViewInputs>((model, { pl
                                               "text-caption text-muted-foreground group-data-[variant=note]/card:text-sm/5 group-data-[variant=note]/card:text-note-muted-foreground",
                                           ),
                                       ],
-                                      [
-                                          "A thought, a hello, or something kind.",
-                                          ...(model.localLoaded
-                                              ? [h.br([]), "Be the first to leave one."]
-                                              : []),
-                                      ],
+                                      emptyDescription,
                                   )
                                 : h.div(
                                       [
@@ -1056,29 +1171,14 @@ export const view = Submodel.defineView<Model, Message, ViewInputs>((model, { pl
                                 ],
                                 [
                                     h.button(
-                                        [
-                                            h.Type("button"),
-                                            h.Class(`${BUTTON} ${GHOST} ${CAROUSEL}`),
-                                            h.Disabled(model.order.length < 2),
-                                            h.AriaLabel("Previous note"),
-                                            ...(model.order.length === 0
-                                                ? [h.Title("No notes yet")]
-                                                : []),
-                                            h.OnClick(Message.ClickedPrevious()),
-                                        ],
+                                        carouselAttributes(
+                                            "Previous note",
+                                            Message.ClickedPrevious(),
+                                        ),
                                         [icon(h, ChevronLeftIcon)],
                                     ),
                                     h.button(
-                                        [
-                                            h.Type("button"),
-                                            h.Class(`${BUTTON} ${GHOST} ${CAROUSEL}`),
-                                            h.Disabled(model.order.length < 2),
-                                            h.AriaLabel("Next note"),
-                                            ...(model.order.length === 0
-                                                ? [h.Title("No notes yet")]
-                                                : []),
-                                            h.OnClick(Message.ClickedNext()),
-                                        ],
+                                        carouselAttributes("Next note", Message.ClickedNext()),
                                         [icon(h, ChevronRightIcon)],
                                     ),
                                 ],

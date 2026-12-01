@@ -11,6 +11,7 @@ import type { Message } from "./app-state.ts";
 import "./styles.css";
 
 const BrowserHttp = FetchHttpClient.layer;
+
 const CountsConnection = CatsApi.layerClient.pipe(
     Layer.provide(Domain.protocolWebSocket(`${location.origin}/api/domain`)),
     Layer.provide([BrowserHttp, Socket.layerWebSocketConstructorGlobal]),

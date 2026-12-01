@@ -1,5 +1,5 @@
 import * as Effect from "effect/Effect";
-import { makeCatsHttp, type CatsHttpOptions } from "./api.ts";
+import { catsHttpFor, type CatsHttpOptions } from "./api.ts";
 import { emptyPage, type Page } from "./app-state.ts";
 
 export const loadPage = Effect.fn("CatsPage.load")((
@@ -8,11 +8,14 @@ export const loadPage = Effect.fn("CatsPage.load")((
     options: CatsHttpOptions,
 ) => {
     const page = emptyPage(path, now);
-    const api = makeCatsHttp(options);
+    const api = catsHttpFor(options);
+
     if (page.kind === "Home")
         return api.deck().pipe(Effect.map((data): Page => ({ ...page, photos: data.photos })));
+
     if (page.kind === "Top")
         return api.top().pipe(Effect.map((data): Page => ({ ...page, entries: data.entries })));
+
     if (page.kind === "Photo")
         return api.photo(page.path.slice("/photos/".length)).pipe(
             Effect.map((detail): Page => ({ ...page, detail })),
@@ -22,6 +25,7 @@ export const loadPage = Effect.fn("CatsPage.load")((
                     : Effect.fail(error),
             ),
         );
+
     return Effect.succeed(page);
 });
 

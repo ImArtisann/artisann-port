@@ -11,6 +11,7 @@ export class VisitorNoteDeleted extends Domain.Event("VisitorNoteDeleted", {
     revision: Revision,
     updatedAt: IsoTimestamp,
 }) {}
+
 export class DeleteNote extends Domain.Command("DeleteNote", {
     target: SiteContentId,
     middleware: [PortfolioAuthority],

@@ -7,6 +7,7 @@ export const Likes = Cloudflare.D1.Database(
     "Likes",
     Effect.gen(function* () {
         const stage = yield* Alchemy.Stage;
+
         return {
             name: stage === "prod" ? "jakes-cats-likes" : `jakes-cats-likes-${stage}`,
             migrations: fileURLToPath(new URL("../../migrations", import.meta.url)),

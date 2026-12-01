@@ -14,6 +14,7 @@ import { defineMessageUnion } from "foldkit/message";
 import * as Gallery from "./components/gallery.ts";
 import * as Notes from "./components/notes.ts";
 import { PortfolioHttp } from "./lib/api-client.ts";
+import { isImageElement } from "./lib/dom.ts";
 import { projectImageSource } from "./lib/project-image.ts";
 import { INITIAL_PRESENCE, PresenceState, presenceStream } from "./lib/presence-client.ts";
 
@@ -23,7 +24,9 @@ export const Flags = Schema.Struct({
     composerEnabled: Schema.Boolean,
     year: Schema.Number,
 });
+
 export type Flags = typeof Flags.Type;
+
 export const Model = Schema.Struct({
     content: SiteContent,
     revision: Schema.Number,
@@ -45,7 +48,9 @@ export const Model = Schema.Struct({
     notes: Notes.Model,
     gallery: Gallery.Model,
 });
+
 export type Model = typeof Model.Type;
+
 export const Message = defineMessageUnion({
     ReceivedContent: { content: SiteContent },
     ReceivedPublished: { content: SiteContent, revision: Schema.Number },
@@ -66,6 +71,7 @@ export const Message = defineMessageUnion({
     NotesMessage: { message: Notes.Message },
     GalleryMessage: { message: Gallery.Message },
 });
+
 export type Message = typeof Message.Type;
 
 const AdoptTheme = Command.define("AdoptTheme", {
@@ -76,6 +82,7 @@ const AdoptTheme = Command.define("AdoptTheme", {
         }),
     ),
 });
+
 const ApplyTheme = Command.define("ApplyTheme", {
     args: { theme: Schema.Literals(["dark", "light"]) },
     messages: [Message.AppliedTheme],
@@ -85,14 +92,17 @@ const ApplyTheme = Command.define("ApplyTheme", {
             document
                 .querySelector('meta[name="theme-color"]')
                 ?.setAttribute("content", theme === "dark" ? "#111214" : "#F5F6F7");
+
             try {
                 localStorage.setItem("theme", theme);
             } catch {
                 /* The applied theme still works without persistence. */
             }
+
             return Message.AppliedTheme({ theme });
         }),
 });
+
 const ReconnectWatch = Command.define("ReconnectContentWatch", {
     messages: [Message.ResumeWatch],
     execute: Effect.sleep("5 seconds").pipe(Effect.as(Message.ResumeWatch())),
@@ -103,10 +113,12 @@ export const AdoptImage = Mount.define("AdoptLoadedImage", {
     messages: [Message.SettledImage],
     execute: ({ element, src }) =>
         Effect.callback((resume) => {
-            if (!(element instanceof HTMLImageElement)) {
+            if (!isImageElement(element)) {
                 resume(Effect.succeed(Message.SettledImage({ src, failed: true })));
+
                 return;
             }
+
             const complete = () =>
                 resume(
                     Effect.succeed(
@@ -116,12 +128,16 @@ export const AdoptImage = Mount.define("AdoptLoadedImage", {
                         }),
                     ),
                 );
+
             if (element.complete) {
                 complete();
+
                 return;
             }
+
             element.addEventListener("load", complete, { once: true });
             element.addEventListener("error", complete, { once: true });
+
             return Effect.sync(() => {
                 element.removeEventListener("load", complete);
                 element.removeEventListener("error", complete);
@@ -135,7 +151,9 @@ export const init = (flags: Flags): Update.Return<Model, Message, PortfolioHttp>
         siteKey: flags.siteKey,
         enabled: flags.composerEnabled,
     });
+
     const gallery = Gallery.init();
+
     return {
         model: {
             content: flags.content,
@@ -178,6 +196,7 @@ const applyContent = (
     content: SiteContent,
 ): Update.Return<Model, Message, PortfolioHttp> => {
     const notes = Notes.update(model.notes, Notes.Message.ReceivedContent({ content }));
+
     return {
         model: { ...model, content, notes: notes.model },
         commands: Command.mapMessages(notes.commands, (message) =>
@@ -209,6 +228,7 @@ export const update = (
                 model.gallery,
                 Gallery.Message.ReceivedPhotos({ tag, photos }),
             );
+
             return {
                 model: { ...model, gallery: gallery.model },
                 commands: Command.mapMessages(gallery.commands, (message) =>
@@ -218,6 +238,7 @@ export const update = (
         },
         FailedPhotos: ({ tag }) => {
             const gallery = Gallery.update(model.gallery, Gallery.Message.FailedPhotos({ tag }));
+
             return {
                 model: { ...model, gallery: gallery.model },
                 commands: Command.mapMessages(gallery.commands, (message) =>
@@ -242,18 +263,25 @@ export const update = (
         StepProject: ({ kind, delta }) => {
             const entries = model.content[kind];
             const selectedId = kind === "apps" ? model.appId : model.openSourceId;
+
             const index = Math.max(
                 0,
                 entries.findIndex((entry) => entry.id === selectedId),
             );
+
             const next = entries[(index + delta + entries.length) % entries.length];
+
             if (next === undefined) return { model };
             // Like the retired keyed preview, revisiting a project retries its failed image.
             const src = projectImageSource(next);
+
             const retried = {
                 ...model,
-                failedImages: model.failedImages.filter((failed) => failed !== src),
+                failedImages: model.failedImages.filter(
+                    (failed) => !Option.exists(src, (value) => value === failed),
+                ),
             };
+
             return {
                 model:
                     kind === "apps"
@@ -276,6 +304,7 @@ export const update = (
         }),
         NotesMessage: ({ message }) => {
             const notes = Notes.update(model.notes, message);
+
             return {
                 model: { ...model, notes: notes.model },
                 commands: Command.mapMessages(notes.commands, (message) =>
@@ -285,6 +314,7 @@ export const update = (
         },
         GalleryMessage: ({ message }) => {
             const gallery = Gallery.update(model.gallery, message);
+
             return {
                 model: { ...model, gallery: gallery.model },
                 commands: Command.mapMessages(gallery.commands, (message) =>
@@ -295,7 +325,9 @@ export const update = (
     });
 
 const domain = DomainFoldkit.make(PortfolioApi);
+
 type Resources = PortfolioHttp | typeof PortfolioApi.Client.Identifier;
+
 const sources = Subscription.make<Model, Message, Resources>()(() => ({
     published: domain.PublishedContent.watch<Model, Message>({
         key: () => "site-content",
@@ -362,12 +394,14 @@ const sources = Subscription.make<Model, Message, Resources>()(() => ({
         Stream.suspend(() => {
             const endpoint = new URL("/presence", location.origin);
             endpoint.protocol = endpoint.protocol === "https:" ? "wss:" : "ws:";
+
             return presenceStream(endpoint.href).pipe(
                 Stream.map((presence) => Message.ReceivedPresence({ presence })),
             );
         }),
     ),
 }));
+
 export const subscriptions = Subscription.aggregate(
     sources,
     Subscription.lift(Gallery.subscriptions)<Model, Message>({

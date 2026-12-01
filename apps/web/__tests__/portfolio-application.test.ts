@@ -59,6 +59,7 @@ const content: SiteContent = {
     ],
     updatedAt: "2026-09-10T00:00:00.000Z",
 };
+
 const flags: Flags = { content, siteKey: "", composerEnabled: false, year: 2026 };
 
 afterEach(() => vi.unstubAllGlobals());
@@ -79,12 +80,14 @@ describe("build-rendered Foldkit portfolio", () => {
                 }
             },
         );
+
         const rendered = await Effect.runPromise(
             Server.renderToString(
                 { Flags, init, view },
                 { flags, buildId: "portfolio-render-fixture" },
             ),
         );
+
         for (const value of [
             "331",
             "487",
@@ -100,6 +103,7 @@ describe("build-rendered Foldkit portfolio", () => {
             "Published language",
         ])
             expect(rendered.html).toContain(value);
+
         for (const section of [
             "site-navigation",
             "page-grid",
@@ -121,6 +125,7 @@ describe("build-rendered Foldkit portfolio", () => {
             "footer",
         ])
             expect(rendered.html).toContain(`data-portfolio-section="${section}"`);
+
         for (const node of [
             "SGDDb",
             "OYWzR",
@@ -159,11 +164,13 @@ describe("build-rendered Foldkit portfolio", () => {
                 { flags, buildId: "portfolio-document-fixture" },
             ),
         );
+
         const document = renderDocument(rendered, {
             entryScript: "/assets/entry-fixture.js",
             stylesheets: ["/assets/style-fixture.css"],
             modulePreloads: [],
         });
+
         expect(document).toMatch(
             /<link rel="canonical" href="https:\/\/www\.artisann\.dev\/"\s*\/?>/u,
         );

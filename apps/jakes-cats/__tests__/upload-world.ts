@@ -5,12 +5,13 @@ import {
     PhotoMutationError,
     type PhotoOwnerUploadReceipt,
 } from "@artisann-port/presence/photo-owner-client";
-import { UploadImages, UploadLive } from "../src/server/upload-service.ts";
+import { UploadImages, UploadService } from "../src/server/upload-service.ts";
 import { catsWorld } from "./cats-world.ts";
 
 export const WEBP_BYTES = new Uint8Array([
     0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50,
 ]);
+
 export function uploadWorld() {
     const base = catsWorld();
     base.installCapture();
@@ -21,6 +22,7 @@ export function uploadWorld() {
     const uploads: Array<string> = [];
     const deletes: Array<string> = [];
     const received: Array<Array<number>> = [];
+
     const script = {
         collideOnce: false,
         uncertainOnce: false,
@@ -32,11 +34,13 @@ export function uploadWorld() {
         deletes,
         received,
     };
+
     const owner = Layer.succeed(PhotoOwnerClient, {
         upload: (input) =>
             Effect.suspend(() => {
                 script.uploads.push(input.key);
                 const previous = operations.get(input.operationId);
+
                 if (previous !== undefined)
                     return previous.bytes.join() === input.bytes.join()
                         ? Effect.succeed(previous.receipt)
@@ -46,6 +50,7 @@ export function uploadWorld() {
                                   outcome: "not-applied",
                               }),
                           );
+
                 if (script.collideOnce) {
                     script.collideOnce = false;
                     objects.set(input.key, {
@@ -55,6 +60,7 @@ export function uploadWorld() {
                     });
                     base.objects.set(input.key, new Date());
                 }
+
                 if (objects.has(input.key))
                     return Effect.fail(
                         new PhotoMutationError({ reason: "Collision", outcome: "not-applied" }),
@@ -66,12 +72,15 @@ export function uploadWorld() {
                     operationId: input.operationId,
                 });
                 base.objects.set(input.key, new Date());
+
                 if (script.uncertainOnce) {
                     script.uncertainOnce = false;
+
                     return Effect.fail(
                         new PhotoMutationError({ reason: "Uncertain", outcome: "unknown" }),
                     );
                 }
+
                 const receipt = {
                     key: input.key,
                     tag: input.tag,
@@ -79,17 +88,21 @@ export function uploadWorld() {
                     url: `https://assets.example.com/${input.key}`,
                     etag,
                 };
+
                 operations.set(input.operationId, { bytes: Uint8Array.from(input.bytes), receipt });
+
                 return Effect.succeed(receipt);
             }),
         delete: (input) =>
             Effect.suspend(() => {
                 script.deletes.push(input.key);
+
                 if (script.failDelete)
                     return Effect.fail(
                         new PhotoMutationError({ reason: "Unavailable", outcome: "not-applied" }),
                     );
                 const current = objects.get(input.key);
+
                 if (
                     current?.etag !== input.expectedEtag ||
                     current?.operationId !== input.expectedUploadOperationId
@@ -102,27 +115,35 @@ export function uploadWorld() {
                     );
                 objects.delete(input.key);
                 base.objects.delete(input.key);
+
                 return Effect.succeed({ key: input.key, operationId: input.operationId });
             }),
     });
+
     const images = Layer.succeed(UploadImages, {
         input: (stream) => ({
             transform: () => {
                 script.transforms++;
+
                 return {
                     output: async () => {
                         const reader = stream.getReader();
                         const input: Array<number> = [];
+
                         try {
                             while (true) {
                                 const chunk = await reader.read();
+
                                 if (chunk.done) break;
+
                                 for (const byte of chunk.value) input.push(byte);
                             }
                         } finally {
                             reader.releaseLock();
                         }
+
                         received.push(input);
+
                         return {
                             response: () => ({
                                 arrayBuffer: () =>
@@ -140,6 +161,10 @@ export function uploadWorld() {
             },
         }),
     });
-    const layer = UploadLive.pipe(Layer.provideMerge(Layer.mergeAll(base.layer, owner, images)));
+
+    const layer = UploadService.layer.pipe(
+        Layer.provideMerge(Layer.mergeAll(base.layer, owner, images)),
+    );
+
     return { ...base, layer, objects, script };
 }

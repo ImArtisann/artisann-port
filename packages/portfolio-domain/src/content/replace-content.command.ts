@@ -9,11 +9,14 @@ export class ContentRevisionConflict extends Domain.Rejection("ContentRevisionCo
     expected: Revision,
     actual: Revision,
 }) {}
+
 export class ModeratedNotesImmutable extends Domain.Rejection("ModeratedNotesImmutable") {}
+
 export class SiteContentReplaced extends Domain.Event("SiteContentReplaced", {
     content: SiteContent,
     revision: Revision,
 }) {}
+
 export class ReplaceContent extends Domain.Command("ReplaceContent", {
     target: SiteContentId,
     middleware: [PortfolioAuthority],

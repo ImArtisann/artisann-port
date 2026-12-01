@@ -7,7 +7,7 @@ import { describe, expect, it } from "vite-plus/test";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { photoKey } from "@artisann-port/presence/photos";
-import { makePhotoId, parseManagedKey, syntheticPhotoId } from "../src/server/photo-id.ts";
+import { nextPhotoId, parseManagedKey, syntheticPhotoId } from "../src/server/photo-id.ts";
 
 /** Today's clock and 2100-01-01, the realistic span this site mints ids in. */
 const TIMESTAMPS_MS = [1_787_000_000_000, 4_102_444_800_000];
@@ -40,32 +40,30 @@ describe("syntheticPhotoId", () => {
     });
 });
 
-describe("makePhotoId", () => {
+describe("nextPhotoId", () => {
     it("mints a managed id from the live clock", async () => {
-        const id = await Effect.runPromise(makePhotoId);
+        const id = await Effect.runPromise(nextPhotoId);
         expect(photoKey("cats", id)).toEqual(Option.some(`cats/${id}.webp`));
     });
 });
 
 describe("parseManagedKey", () => {
     it("splits a managed key of either collection", () => {
-        expect(parseManagedKey(MANAGED_KEY)).toEqual({
-            tag: "cats",
-            id: "123456789012345678",
-        });
-        expect(parseManagedKey("life/123456789012345678.webp")).toEqual({
-            tag: "life",
-            id: "123456789012345678",
-        });
+        expect(parseManagedKey(MANAGED_KEY)).toEqual(
+            Option.some({ tag: "cats", id: "123456789012345678" }),
+        );
+        expect(parseManagedKey("life/123456789012345678.webp")).toEqual(
+            Option.some({ tag: "life", id: "123456789012345678" }),
+        );
     });
 
     it("refuses keys the gallery would not list", () => {
-        expect(parseManagedKey("life/x.webp")).toBeNull();
-        expect(parseManagedKey("cats/123.webp")).toBeNull();
-        expect(parseManagedKey("cats/123456789012345678.png")).toBeNull();
-        expect(parseManagedKey("../cats/123456789012345678.webp")).toBeNull();
+        expect(parseManagedKey("life/x.webp")).toEqual(Option.none());
+        expect(parseManagedKey("cats/123.webp")).toEqual(Option.none());
+        expect(parseManagedKey("cats/123456789012345678.png")).toEqual(Option.none());
+        expect(parseManagedKey("../cats/123456789012345678.webp")).toEqual(Option.none());
         expect(
             parseManagedKey("cats/123456789012345678.webp/../../life/123456789012345678.webp"),
-        ).toBeNull();
+        ).toEqual(Option.none());
     });
 });
