@@ -49,7 +49,6 @@
         "@artisann-port/presence": "workspace:*",
         "@effect/platform-browser": "catalog:",
         "@effect/ui": "catalog:",
-        "@effect/ui-kit": "catalog:",
         "alchemy": "catalog:",
         "effect": "catalog:",
         "motion": "catalog:",
