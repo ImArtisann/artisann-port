@@ -14,6 +14,7 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
@@ -43,8 +44,11 @@ import {
 export const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 
 const DISCORD_ATTACHMENT_HOSTS: readonly string[] = ["cdn.discordapp.com", "media.discordapp.net"];
+
 const DOWNLOAD_TIMEOUT = "30 seconds";
+
 const MAX_PIXELS = 40_000_000;
+
 const MAX_DIMENSION = 1920;
 
 /**
@@ -63,29 +67,37 @@ export class AttachmentError extends Schema.TaggedError<AttachmentError>()(
  * Validate an attachment URL before any network access: HTTPS only, Discord's
  * attachment CDNs, a regular or ephemeral attachment path, no credentials,
  * no custom port. Preserve signed query parameters for the download.
- * `null` means the caller answers with a validation response.
+ * `None` means the caller answers with a validation response.
  */
-export const parseAttachmentUrl = (raw: string): URL | null => {
+export const parseAttachmentUrl = (raw: string): Option.Option<URL> => {
     let url: URL;
+
     try {
         url = new URL(raw);
     } catch {
-        return null;
+        return Option.none();
     }
-    if (url.protocol !== "https:") return null;
-    if (!DISCORD_ATTACHMENT_HOSTS.includes(url.hostname)) return null;
+
+    if (url.protocol !== "https:") return Option.none();
+
+    if (!DISCORD_ATTACHMENT_HOSTS.includes(url.hostname)) return Option.none();
+
     if (
         !url.pathname.startsWith("/attachments/") &&
         !url.pathname.startsWith("/ephemeral-attachments/")
     ) {
-        return null;
+        return Option.none();
     }
+
     // URL normalizes an explicit `:443` to an empty `port`, but the request
     // boundary must reject custom ports (including that explicit default).
     const authority = raw.slice("https://".length).split("/", 1)[0] ?? "";
-    if (authority.includes(":") || url.port !== "") return null;
-    if (url.username !== "" || url.password !== "") return null;
-    return url;
+
+    if (authority.includes(":") || url.port !== "") return Option.none();
+
+    if (url.username !== "" || url.password !== "") return Option.none();
+
+    return Option.some(url);
 };
 
 /**
@@ -120,12 +132,14 @@ export const downloadAttachment = (
                 Effect.timeout(DOWNLOAD_TIMEOUT),
                 Effect.mapError(downloadFailure),
             );
+
         if (response.status !== 200) {
             return yield* new AttachmentError({
                 message: "Attachment is no longer available.",
                 cause: undefined,
             });
         }
+
         // The parts are appended, never re-copied per chunk; the fold runs
         // once inside this effect, so the mutable accumulator cannot be shared.
         const parts: Uint8Array[] = [];
@@ -133,6 +147,7 @@ export const downloadAttachment = (
         yield* response.stream.pipe(
             Stream.runForEach((chunk) => {
                 size += chunk.byteLength;
+
                 if (size > MAX_ATTACHMENT_BYTES) {
                     return Effect.fail(
                         new AttachmentError({
@@ -141,12 +156,15 @@ export const downloadAttachment = (
                         }),
                     );
                 }
+
                 parts.push(chunk);
+
                 return Effect.void;
             }),
             Effect.timeout(DOWNLOAD_TIMEOUT),
             Effect.mapError(downloadFailure),
         );
+
         return Buffer.concat(parts);
     });
 
@@ -171,12 +189,15 @@ const decodeStillImage = (input: Buffer): Promise<NormalizedImage> =>
                 (metadata.format === "heif" &&
                     metadata.compression === "av1" &&
                     metadata.mediaType === "image/avif");
+
             if (!formatAllowed) {
                 throw new Error("only JPEG, PNG, WebP and AVIF images are accepted");
             }
+
             if (metadata.pages !== undefined && metadata.pages > 1) {
                 throw new Error("animated or multi-page images are not supported");
             }
+
             return sharp(input, { failOn: "warning", limitInputPixels: MAX_PIXELS })
                 .autoOrient()
                 .resize({
@@ -191,6 +212,7 @@ const decodeStillImage = (input: Buffer): Promise<NormalizedImage> =>
                     if (output.info.format !== "webp") {
                         throw new Error("encoder produced an unexpected format");
                     }
+
                     return {
                         bytes: output.data,
                         width: output.info.width,
@@ -206,6 +228,7 @@ export const normalizeImage = (
     Effect.tryPromise({
         try: () => {
             const input = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
+
             return decodeStillImage(input);
         },
         catch: (cause) =>
@@ -225,14 +248,13 @@ export interface ImageNormalizerService {
 
 export class ImageNormalizer extends Context.Service<ImageNormalizer, ImageNormalizerService>()(
     "@artisann-port/discord/ImageNormalizer",
-) {}
-
-export const ImageNormalizerLive: Layer.Layer<ImageNormalizer> = Layer.effect(
-    ImageNormalizer,
-    Effect.map(Semaphore.make(1), (semaphore) => ({
+) {
+    static readonly make = Effect.map(Semaphore.make(1), (semaphore): ImageNormalizerService => ({
         normalize: (bytes: Uint8Array) => semaphore.withPermits(1)(normalizeImage(bytes)),
-    })),
-);
+    }));
+
+    static readonly layer = Layer.effect(this, this.make);
+}
 
 // === Gallery custom ids: `photos:<tag>:<action>:<photoId>[:<etag>]` ==========
 // Only `confirm` carries the ETag the owner saw, and it always does.
@@ -257,46 +279,57 @@ export const photosCustomId = (
     photoId: string,
 ): string => `photos:${tag}:${action}:${photoId}`;
 
-/** The confirm button, or `null` when the listed ETag cannot travel in a custom id. */
+/** The confirm button, or `None` when the listed ETag cannot travel in a custom id. */
 export const photosConfirmCustomId = (
     tag: PhotoTag,
     photoId: string,
     etag: string,
-): string | null =>
-    CONFIRMABLE_ETAG_PATTERN.test(etag) ? `photos:${tag}:confirm:${photoId}:${etag}` : null;
+): Option.Option<string> =>
+    CONFIRMABLE_ETAG_PATTERN.test(etag)
+        ? Option.some(`photos:${tag}:confirm:${photoId}:${etag}`)
+        : Option.none();
 
 export interface ParsedPhotosCustomId {
     readonly tag: PhotoTag;
     readonly action: PhotoGalleryAction;
     readonly photoId: string;
     /** Present exactly when `action` is `confirm`. */
-    readonly etag: string | null;
+    readonly etag: Option.Option<string>;
 }
 
-/** Full grammar + Discord's 100-character custom-id limit; `null` when invalid. */
-export const parsePhotosCustomId = (customId: string): ParsedPhotosCustomId | null => {
-    if (customId.length > 100) return null;
+/** Full grammar + Discord's 100-character custom-id limit; `None` when invalid. */
+export const parsePhotosCustomId = (customId: string): Option.Option<ParsedPhotosCustomId> => {
+    if (customId.length > 100) return Option.none();
     const parts = customId.split(":");
-    if (parts[0] !== "photos") return null;
+
+    if (parts[0] !== "photos") return Option.none();
     const tag = PHOTO_TAGS.find((candidate) => candidate === parts[1]);
     const action = PHOTO_GALLERY_ACTIONS.find((candidate) => candidate === parts[2]);
     const photoId = parts[3];
+
     if (tag === undefined || action === undefined || photoId === undefined || photoId === "")
-        return null;
+        return Option.none();
+
     if (action !== "confirm")
-        return parts.length === 4 ? { tag, action, photoId, etag: null } : null;
+        return parts.length === 4
+            ? Option.some({ tag, action, photoId, etag: Option.none() })
+            : Option.none();
     const etag = parts[4];
+
     if (parts.length !== 5 || etag === undefined || !CONFIRMABLE_ETAG_PATTERN.test(etag))
-        return null;
-    return { tag, action, photoId, etag };
+        return Option.none();
+
+    return Option.some({ tag, action, photoId, etag: Option.some(etag) });
 };
 
-/** The interaction id embedded in a managed photo key, or `null`. */
-export const photoIdFromKey = (tag: PhotoTag, key: string): string | null => {
+/** The interaction id embedded in a managed photo key, or `None`. */
+export const photoIdFromKey = (tag: PhotoTag, key: string): Option.Option<string> => {
     const prefix = `${tag}/`;
-    if (!key.startsWith(prefix) || !key.endsWith(".webp")) return null;
+
+    if (!key.startsWith(prefix) || !key.endsWith(".webp")) return Option.none();
     const id = key.slice(prefix.length, key.length - ".webp".length);
-    return photoKey(tag, id) === key ? id : null;
+
+    return photoKey(tag, id) === key ? Option.some(id) : Option.none();
 };
 
 // === Gallery rendering =======================================================
@@ -307,13 +340,13 @@ export const photoIdFromKey = (tag: PhotoTag, key: string): string | null => {
  * to show (never a zero-option select).
  */
 export interface GalleryPayload {
-    readonly content: string | null;
+    readonly content: Option.Option<string>;
     readonly embeds: ReadonlyArray<Discord.RichEmbed>;
     readonly components: ReadonlyArray<Discord.ActionRowComponentForMessageRequest>;
 }
 
 const emptyGalleryPayload = (tag: PhotoTag): GalleryPayload => ({
-    content: `No ${tag} photos yet — use \`/photos upload\` to add some.`,
+    content: Option.some(`No ${tag} photos yet — use \`/photos upload\` to add some.`),
     embeds: [],
     components: [],
 });
@@ -326,21 +359,27 @@ const emptyGalleryPayload = (tag: PhotoTag): GalleryPayload => ({
 export const renderGallery = (
     tag: PhotoTag,
     photos: readonly Photo[],
-    activeId: string | null,
-    notice: string | null,
+    activeId: Option.Option<string>,
+    notice: Option.Option<string>,
 ): GalleryPayload => {
     if (photos.length === 0) return emptyGalleryPayload(tag);
-    const index =
-        activeId === null
-            ? 0
-            : Math.max(
-                  0,
-                  photos.findIndex((photo) => photoIdFromKey(tag, photo.key) === activeId),
-              );
+
+    const index = Option.match(activeId, {
+        onNone: () => 0,
+        onSome: (id) =>
+            Math.max(
+                0,
+                photos.findIndex((photo) => Option.contains(photoIdFromKey(tag, photo.key), id)),
+            ),
+    });
+
     const active = photos[index];
+
     if (active === undefined) return emptyGalleryPayload(tag);
-    const activeIdResolved = photoIdFromKey(tag, active.key);
-    if (activeIdResolved === null) return emptyGalleryPayload(tag);
+    const activeIdOption = photoIdFromKey(tag, active.key);
+
+    if (Option.isNone(activeIdOption)) return emptyGalleryPayload(tag);
+    const activeIdResolved = activeIdOption.value;
 
     const embed: Discord.RichEmbed = {
         image: { url: active.url },
@@ -351,17 +390,24 @@ export const renderGallery = (
 
     const blockStart = Math.floor(index / 25) * 25;
     const selectOptions: Discord.StringSelectOptionForRequest[] = [];
+
     for (let offset = 0; offset < 25 && blockStart + offset < photos.length; offset++) {
         const photo = photos[blockStart + offset];
-        const id = photo === undefined ? null : photoIdFromKey(tag, photo.key);
-        if (photo === undefined || id === null) continue;
+
+        if (photo === undefined) continue;
+        const id = photoIdFromKey(tag, photo.key);
+
+        if (Option.isNone(id)) continue;
+
         const option: Discord.StringSelectOptionForRequest = {
             label: `#${blockStart + offset + 1} — ${photo.uploadedAt}`,
-            value: id,
-            default: id === activeIdResolved,
+            value: id.value,
+            default: id.value === activeIdResolved,
         };
+
         selectOptions.push(option);
     }
+
     const selectRow: Discord.ActionRowComponentForMessageRequest = {
         type: 1,
         components: [
@@ -371,6 +417,7 @@ export const renderGallery = (
             }),
         ],
     };
+
     const navRow = UI.row([
         UI.button({
             custom_id: photosCustomId(tag, "prev", activeIdResolved),
@@ -405,7 +452,7 @@ export const renderDeleteConfirmation = (
     photoId: string,
     confirmId: string,
 ): GalleryPayload => ({
-    content: null,
+    content: Option.none(),
     embeds: [
         {
             image: { url: photo.url },
@@ -431,7 +478,7 @@ export const renderDeleteConfirmation = (
 });
 
 const toPatchPayload = (payload: GalleryPayload): Discord.IncomingWebhookUpdateRequestPartial => ({
-    content: payload.content ?? "",
+    content: Option.getOrElse(payload.content, () => ""),
     embeds: payload.embeds,
     components: payload.components,
     allowed_mentions: { parse: [] },
@@ -443,7 +490,7 @@ export const galleryMessageResponse = (
 ): Discord.CreateInteractionResponseRequest => ({
     type: Discord.InteractionCallbackTypes.CHANNEL_MESSAGE_WITH_SOURCE,
     data: {
-        content: payload.content ?? "",
+        content: Option.getOrElse(payload.content, () => ""),
         embeds: payload.embeds,
         components: payload.components,
         flags: Discord.MessageFlags.Ephemeral,
@@ -484,11 +531,13 @@ export const uploadPhotoFlow = Effect.fn("Photos.uploadFlow")(function* (
     const reporter: Reporter = { rest, clientId: config.clientId };
 
     const url = parseAttachmentUrl(attachment.url);
-    if (url === null) {
+
+    if (Option.isNone(url)) {
         return ephemeralResponse(
             "Attach an image hosted by Discord (cdn.discordapp.com or media.discordapp.net).",
         );
     }
+
     if (attachment.size > MAX_ATTACHMENT_BYTES) {
         return ephemeralResponse("Attachments must be 20 MiB or smaller.");
     }
@@ -499,24 +548,27 @@ export const uploadPhotoFlow = Effect.fn("Photos.uploadFlow")(function* (
             reporter,
             interaction,
             Effect.gen(function* () {
-                const bytes = yield* downloadAttachment(client, url);
+                const bytes = yield* downloadAttachment(client, url.value);
                 const normalized = yield* normalizer.normalize(bytes);
                 const key = yield* photoClient.putPhoto(tag, interactionId, normalized.bytes);
                 const publicUrl = photoUrl(key, config.assetsHost);
+
                 if (publicUrl === null) {
                     return yield* new AttachmentError({
                         message: "The configured assets host is invalid.",
                         cause: undefined,
                     });
                 }
+
                 yield* patchGallery(reporter, interaction, {
-                    content: `Uploaded a ${tag} photo: ${publicUrl}`,
+                    content: Option.some(`Uploaded a ${tag} photo: ${publicUrl}`),
                     embeds: [{ image: { url: publicUrl } }],
                     components: [],
                 });
             }),
         ),
     );
+
     return deferredEphemeralAck;
 });
 
@@ -539,10 +591,15 @@ export const browsePhotosFlow = Effect.fn("Photos.browseFlow")(function* (
             interaction,
             Effect.gen(function* () {
                 const photos = yield* photoClient.listPhotos(tag);
-                yield* patchGallery(reporter, interaction, renderGallery(tag, photos, null, null));
+                yield* patchGallery(
+                    reporter,
+                    interaction,
+                    renderGallery(tag, photos, Option.none(), Option.none()),
+                );
             }),
         ),
     );
+
     return deferredEphemeralAck;
 });
 
@@ -559,28 +616,34 @@ export const handlePhotosComponent = Effect.gen(function* () {
     const rest = yield* DiscordREST;
     const reporter: Reporter = { rest, clientId: config.clientId };
 
-    const parsed = parsePhotosCustomId(data.custom_id);
-    if (parsed === null) return ephemeralResponse("Unknown photo action.");
+    const parsedOption = parsePhotosCustomId(data.custom_id);
 
-    const chosenFromSelect = "values" in data ? (data.values[0] ?? null) : null;
+    if (Option.isNone(parsedOption)) return ephemeralResponse("Unknown photo action.");
+    const parsed = parsedOption.value;
+
+    const chosenFromSelect =
+        "values" in data ? Option.fromNullishOr(data.values[0]) : Option.none<string>();
+
     const tag = parsed.tag;
 
     const job = Effect.gen(function* () {
         const photos = yield* photoClient.listPhotos(tag);
-        const indexOf = (photoId: string | null) =>
-            photoId === null
-                ? -1
-                : photos.findIndex((photo) => photoIdFromKey(tag, photo.key) === photoId);
+
+        const indexOf = (photoId: string) =>
+            photos.findIndex((photo) => Option.contains(photoIdFromKey(tag, photo.key), photoId));
 
         switch (parsed.action) {
             case "prev":
             case "next": {
                 const delta = parsed.action === "prev" ? -1 : 1;
                 const current = indexOf(parsed.photoId);
+
                 if (photos.length === 0) {
                     yield* patchGallery(reporter, interaction, emptyGalleryPayload(tag));
+
                     return;
                 }
+
                 if (current === -1) {
                     yield* patchGallery(
                         reporter,
@@ -588,26 +651,32 @@ export const handlePhotosComponent = Effect.gen(function* () {
                         renderGallery(
                             tag,
                             photos,
-                            null,
-                            "The gallery changed — showing the newest photo.",
+                            Option.none(),
+                            Option.some("The gallery changed — showing the newest photo."),
                         ),
                     );
+
                     return;
                 }
+
                 const target = (current + photos.length + delta) % photos.length;
-                const targetId = photoIdFromKey(tag, photos[target]!.key);
+
+                const targetId = Option.fromNullishOr(photos[target]).pipe(
+                    Option.flatMap((photo) => photoIdFromKey(tag, photo.key)),
+                );
+
                 yield* patchGallery(
                     reporter,
                     interaction,
-                    renderGallery(tag, photos, targetId, null),
+                    renderGallery(tag, photos, targetId, Option.none()),
                 );
+
                 return;
             }
+
             case "select": {
-                const chosen =
-                    chosenFromSelect !== null && indexOf(chosenFromSelect) !== -1
-                        ? chosenFromSelect
-                        : null;
+                const chosen = Option.filter(chosenFromSelect, (id) => indexOf(id) !== -1);
+
                 yield* patchGallery(
                     reporter,
                     interaction,
@@ -615,15 +684,20 @@ export const handlePhotosComponent = Effect.gen(function* () {
                         tag,
                         photos,
                         chosen,
-                        chosen === null
-                            ? "That photo is no longer in the gallery — showing the newest."
-                            : null,
+                        Option.isNone(chosen)
+                            ? Option.some(
+                                  "That photo is no longer in the gallery — showing the newest.",
+                              )
+                            : Option.none(),
                     ),
                 );
+
                 return;
             }
+
             case "delete": {
                 const photo = photos[indexOf(parsed.photoId)];
+
                 if (photo === undefined) {
                     yield* patchGallery(
                         reporter,
@@ -631,28 +705,36 @@ export const handlePhotosComponent = Effect.gen(function* () {
                         renderGallery(
                             tag,
                             photos,
-                            null,
-                            "That photo was already deleted — showing the newest.",
+                            Option.none(),
+                            Option.some("That photo was already deleted — showing the newest."),
                         ),
                     );
+
                     return;
                 }
+
                 const photoId = photoIdFromKey(tag, photo.key);
-                const confirmId =
-                    photoId === null ? null : photosConfirmCustomId(tag, photoId, photo.etag);
-                if (photoId === null || confirmId === null) {
+
+                const confirmId = Option.flatMap(photoId, (id) =>
+                    photosConfirmCustomId(tag, id, photo.etag),
+                );
+
+                if (Option.isNone(photoId) || Option.isNone(confirmId)) {
                     return yield* new AttachmentError({
                         message: "Stored photo key or version is invalid.",
                         cause: undefined,
                     });
                 }
+
                 yield* patchGallery(
                     reporter,
                     interaction,
-                    renderDeleteConfirmation(tag, photo, photoId, confirmId),
+                    renderDeleteConfirmation(tag, photo, photoId.value, confirmId.value),
                 );
+
                 return;
             }
+
             case "confirm": {
                 if (photoKey(tag, parsed.photoId) === null) {
                     yield* patchGallery(
@@ -661,13 +743,16 @@ export const handlePhotosComponent = Effect.gen(function* () {
                         renderGallery(
                             tag,
                             photos,
-                            null,
-                            "That photo was already deleted — showing the newest.",
+                            Option.none(),
+                            Option.some("That photo was already deleted — showing the newest."),
                         ),
                     );
+
                     return;
                 }
+
                 const confirmed = photos[indexOf(parsed.photoId)];
+
                 if (confirmed === undefined) {
                     yield* patchGallery(
                         reporter,
@@ -675,34 +760,42 @@ export const handlePhotosComponent = Effect.gen(function* () {
                         renderGallery(
                             tag,
                             photos,
-                            null,
-                            "Already deleted — showing the newest photo.",
+                            Option.none(),
+                            Option.some("Already deleted — showing the newest photo."),
                         ),
                     );
+
                     return;
                 }
-                if (parsed.etag === null || confirmed.etag !== parsed.etag) {
+
+                if (Option.isNone(parsed.etag) || confirmed.etag !== parsed.etag.value) {
                     yield* patchGallery(
                         reporter,
                         interaction,
                         renderGallery(
                             tag,
                             photos,
-                            parsed.photoId,
-                            "That photo changed after you chose it — nothing was deleted.",
+                            Option.some(parsed.photoId),
+                            Option.some(
+                                "That photo changed after you chose it — nothing was deleted.",
+                            ),
                         ),
                     );
+
                     return;
                 }
-                yield* photoClient.deletePhoto(tag, parsed.photoId, parsed.etag);
+
+                yield* photoClient.deletePhoto(tag, parsed.photoId, parsed.etag.value);
                 const remaining = yield* photoClient.listPhotos(tag);
                 yield* patchGallery(
                     reporter,
                     interaction,
-                    renderGallery(tag, remaining, null, null),
+                    renderGallery(tag, remaining, Option.none(), Option.none()),
                 );
+
                 return;
             }
+
             case "cancel": {
                 yield* patchGallery(
                     reporter,
@@ -710,10 +803,13 @@ export const handlePhotosComponent = Effect.gen(function* () {
                     renderGallery(
                         tag,
                         photos,
-                        indexOf(parsed.photoId) === -1 ? null : parsed.photoId,
-                        null,
+                        indexOf(parsed.photoId) === -1
+                            ? Option.none()
+                            : Option.some(parsed.photoId),
+                        Option.none(),
                     ),
                 );
+
                 return;
             }
         }
@@ -722,5 +818,6 @@ export const handlePhotosComponent = Effect.gen(function* () {
     // Failures fall through to `asJob`, which reports them by editing the
     // deferred response — a silent gallery is never left behind.
     yield* queueJob(asJob(reporter, interaction, job));
+
     return deferredComponentAck;
 });

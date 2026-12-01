@@ -1,4 +1,5 @@
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { DiscordREST, Ix } from "dfx";
 import { MessageComponentData } from "dfx/Interactions/context";
@@ -30,6 +31,7 @@ const renderNotes = (
 ): Discord.IncomingWebhookUpdateRequestPartial => {
     const activeIndex = Math.max(0, Math.min(index, notes.length - 1));
     const note = notes[activeIndex];
+
     if (note === undefined) {
         return {
             content: [notice, "There are no approved notes."].filter(Boolean).join("\n"),
@@ -38,6 +40,7 @@ const renderNotes = (
             allowed_mentions: { parse: [] },
         };
     }
+
     return {
         content: notice,
         embeds: [
@@ -85,7 +88,7 @@ const renderNotes = (
 const notesFlow = Effect.fn("Notes.browserFlow")(function* (
     interaction: Discord.APIInteraction,
     action: NotesAction,
-    id: string | null,
+    id: Option.Option<string>,
     component: boolean,
 ) {
     const config = yield* BotConfig;
@@ -98,13 +101,19 @@ const notesFlow = Effect.fn("Notes.browserFlow")(function* (
             interaction,
             Effect.gen(function* () {
                 let notes = (yield* client.loadContent).notes;
-                let index = id === null ? 0 : notes.findIndex((note) => note.id === id);
+
+                let index = Option.match(id, {
+                    onNone: () => 0,
+                    onSome: (selected) => notes.findIndex((note) => note.id === selected),
+                });
+
                 let notice = "";
-                if (action === "delete" && id !== null) {
-                    const outcome = yield* client.deleteNote(id);
+
+                if (action === "delete" && Option.isSome(id)) {
+                    const outcome = yield* client.deleteNote(id.value);
                     notice =
                         outcome === "deleted"
-                            ? `Deleted note ${id}.`
+                            ? `Deleted note ${id.value}.`
                             : "That note no longer exists.";
                     notes = (yield* client.loadContent).notes;
                 } else if (index === -1) {
@@ -112,21 +121,23 @@ const notesFlow = Effect.fn("Notes.browserFlow")(function* (
                 } else if (action === "prev" || action === "next") {
                     index += action === "prev" ? -1 : 1;
                 }
+
                 yield* rest.updateOriginalWebhookMessage(config.clientId, interaction.token, {
                     payload: renderNotes(notes, index, notice),
                 });
             }),
         ),
     );
+
     return component ? deferredComponentAck : deferredEphemeralAck;
 });
 
 export const browseNotesFlow = (interaction: Discord.APIInteraction) =>
-    notesFlow(interaction, "list", null, false);
+    notesFlow(interaction, "list", Option.none(), false);
 
 export const deleteNoteFlow = (interaction: Discord.APIInteraction, id: string) =>
     isNoteId(id)
-        ? notesFlow(interaction, "delete", id, false)
+        ? notesFlow(interaction, "delete", Option.some(id), false)
         : Effect.succeed(ephemeralResponse("That note id is invalid."));
 
 export const handleNotesComponent = Effect.gen(function* () {
@@ -136,6 +147,7 @@ export const handleNotesComponent = Effect.gen(function* () {
     const match = /^notes:(prev|next|delete):([a-z0-9-]{1,32})$/u.exec(data.custom_id);
     const action = match?.[1];
     const id = match?.[2];
+
     if (
         (action !== "prev" && action !== "next" && action !== "delete") ||
         id === undefined ||
@@ -143,5 +155,6 @@ export const handleNotesComponent = Effect.gen(function* () {
     ) {
         return ephemeralResponse("Unknown notes action.");
     }
-    return yield* notesFlow(interaction, action, id, true);
+
+    return yield* notesFlow(interaction, action, Option.some(id), true);
 });

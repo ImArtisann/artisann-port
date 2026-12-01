@@ -140,32 +140,47 @@ const ENTRY_ID = /^[a-z0-9-]{1,32}$/u;
 export interface ParsedCmsCustomId {
     readonly section: CmsSection;
     readonly action: CmsAction;
-    /** The entry id, or `null` for section-wide actions. */
-    readonly id: string | null;
+    /** The entry id, or `Option.none()` for section-wide actions. */
+    readonly id: Option.Option<string>;
 }
 
-/** Build a custom id; `id` is omitted from the grammar when `null`. */
-export const cmsCustomId = (section: CmsSection, action: CmsAction, id: string | null): string =>
-    id === null ? `cms:${section}:${action}` : `cms:${section}:${action}:${id}`;
+/** Build a custom id; `id` is omitted from the grammar when absent. */
+export const cmsCustomId = (
+    section: CmsSection,
+    action: CmsAction,
+    id: Option.Option<string>,
+): string =>
+    Option.match(id, {
+        onNone: () => `cms:${section}:${action}`,
+        onSome: (entryId) => `cms:${section}:${action}:${entryId}`,
+    });
 
 /**
  * Validate a custom id completely — prefix, section, action, id shape and
- * Discord's 100-character limit. `null` means the caller answers with a
- * validation response and touches no storage.
+ * Discord's 100-character limit. `Option.none()` means the caller answers with
+ * a validation response and touches no storage.
  */
-export const parseCmsCustomId = (customId: string): ParsedCmsCustomId | null => {
-    if (customId.length > MAX_CUSTOM_ID) return null;
+export const parseCmsCustomId = (customId: string): Option.Option<ParsedCmsCustomId> => {
+    if (customId.length > MAX_CUSTOM_ID) return Option.none();
     const parts = customId.split(":");
-    if (parts[0] !== "cms") return null;
+
+    if (parts[0] !== "cms") return Option.none();
     const section = CMS_SECTIONS.find((candidate) => candidate === parts[1]);
     const action = CMS_ACTIONS.find((candidate) => candidate === parts[2]);
-    if (section === undefined || action === undefined) return null;
+
+    if (section === undefined || action === undefined) return Option.none();
+
     if (parts.length === 3) {
-        return { section, action, id: null };
+        return Option.some({ section, action, id: Option.none() });
     }
+
     const id = parts[3];
-    if (id === undefined || !ENTRY_ID.test(id)) return null;
-    return parts.length === 4 ? { section, action, id } : null;
+
+    if (id === undefined || !ENTRY_ID.test(id)) return Option.none();
+
+    return parts.length === 4
+        ? Option.some({ section, action, id: Option.some(id) })
+        : Option.none();
 };
 
 // === Responses and payloads ==================================================
@@ -229,12 +244,14 @@ const truncate = (value: string, maximum: number): string =>
 
 /** Short single-line text input; Discord style 1. */
 const SHORT = 1;
+
 /** Multi-line text input; Discord style 2. */
 const PARAGRAPH = 2;
 
+/** Discord receives an absent label description as `description: null`. */
 const textLabel = (
     label: string,
-    description: string | null,
+    description: Option.Option<string>,
     field: string,
     style: 1 | 2,
     maxLength: number,
@@ -242,7 +259,7 @@ const textLabel = (
 ): Discord.LabelComponentForModalRequest => ({
     type: 18,
     label,
-    description,
+    description: Option.getOrNull(description),
     component: {
         type: 4,
         custom_id: field,
@@ -255,13 +272,13 @@ const textLabel = (
 
 const selectLabel = (
     label: string,
-    description: string | null,
+    description: Option.Option<string>,
     field: string,
     options: ReadonlyArray<Discord.StringSelectOptionForRequest>,
 ): Discord.LabelComponentForModalRequest => ({
     type: 18,
     label,
-    description,
+    description: Option.getOrNull(description),
     component: {
         type: 3,
         custom_id: field,
@@ -271,6 +288,10 @@ const selectLabel = (
         options,
     },
 });
+
+/** A modal field's prefilled value: the entry's text when editing, empty when adding. */
+const prefill = <A>(entry: Option.Option<A>, read: (entry: A) => string): string =>
+    Option.match(entry, { onNone: () => "", onSome: read });
 
 /** Human-readable names for the icon select; the stored value is the literal. */
 const ICON_LABELS = {
@@ -296,17 +317,17 @@ const FACT_ICON_LABELS = {
 
 /** `/records`: the three current values, prefilled and replaced as a set. */
 export const recordsModal = (records: PersonalRecords): Discord.CreateInteractionResponseRequest =>
-    modalResponse(cmsCustomId("records", "edit", null), "Personal records", [
-        textLabel("Bench", null, "bench", SHORT, 8, String(records.bench)),
-        textLabel("Squat", null, "squat", SHORT, 8, String(records.squat)),
-        textLabel("Deadlift", null, "deadlift", SHORT, 8, String(records.deadlift)),
+    modalResponse(cmsCustomId("records", "edit", Option.none()), "Personal records", [
+        textLabel("Bench", Option.none(), "bench", SHORT, 8, String(records.bench)),
+        textLabel("Squat", Option.none(), "squat", SHORT, 8, String(records.squat)),
+        textLabel("Deadlift", Option.none(), "deadlift", SHORT, 8, String(records.deadlift)),
     ]);
 
-const USE_LINES_HINT = "One item per line.";
+const USE_LINES_HINT = Option.some("One item per line.");
 
 /** `/uses`: all three lists as editable text, replaced as a set on submit. */
 export const usesModal = (uses: Uses): Discord.CreateInteractionResponseRequest =>
-    modalResponse(cmsCustomId("uses", "edit", null), "What I use", [
+    modalResponse(cmsCustomId("uses", "edit", Option.none()), "What I use", [
         textLabel(
             "Software",
             USE_LINES_HINT,
@@ -333,162 +354,231 @@ export const usesModal = (uses: Uses): Discord.CreateInteractionResponseRequest 
         ),
     ]);
 
-/** The deployed-app modal; `null` opens the add form. */
-export const appModal = (app: DeployedApp | null): Discord.CreateInteractionResponseRequest =>
-    modalResponse(
-        app === null ? cmsCustomId("apps", "add", null) : cmsCustomId("apps", "edit", app.id),
-        app === null ? "Add an app" : "Edit an app",
-        [
-            textLabel("Name", null, "name", SHORT, 60, app?.name ?? ""),
-            textLabel("Description", null, "description", PARAGRAPH, 200, app?.description ?? ""),
-            textLabel(
-                "URL",
-                "An https:// link, no port or credentials",
-                "url",
-                SHORT,
-                200,
-                app?.url ?? "",
-            ),
-            textLabel(
-                "OG image hosts",
-                "Optional public image hostnames, one per line; blank clears approvals",
-                "ogImageHosts",
-                PARAGRAPH,
-                2048,
-                app?.ogImageHosts.join("\n") ?? "",
-            ),
-        ],
+/** The custom id of an entry modal: `add` without an entry, `edit:<id>` with one. */
+const entryModalId = (
+    section: EntrySection,
+    entry: Option.Option<{ readonly id: string }>,
+): string =>
+    cmsCustomId(
+        section,
+        Option.isSome(entry) ? "edit" : "add",
+        Option.map(entry, (current) => current.id),
     );
 
-/** The open-source project modal; `null` opens the add form. */
+/** The deployed-app modal; `Option.none()` opens the add form. */
+export const appModal = (
+    app: Option.Option<DeployedApp>,
+): Discord.CreateInteractionResponseRequest =>
+    modalResponse(entryModalId("apps", app), Option.isSome(app) ? "Edit an app" : "Add an app", [
+        textLabel(
+            "Name",
+            Option.none(),
+            "name",
+            SHORT,
+            60,
+            prefill(app, (current) => current.name),
+        ),
+        textLabel(
+            "Description",
+            Option.none(),
+            "description",
+            PARAGRAPH,
+            200,
+            prefill(app, (current) => current.description),
+        ),
+        textLabel(
+            "URL",
+            Option.some("An https:// link, no port or credentials"),
+            "url",
+            SHORT,
+            200,
+            prefill(app, (current) => current.url),
+        ),
+        textLabel(
+            "OG image hosts",
+            Option.some("Optional public image hostnames, one per line; blank clears approvals"),
+            "ogImageHosts",
+            PARAGRAPH,
+            2048,
+            prefill(app, (current) => current.ogImageHosts.join("\n")),
+        ),
+    ]);
+
+/** The open-source project modal; `Option.none()` opens the add form. */
 export const openSourceModal = (
-    project: OpenSourceProject | null,
+    project: Option.Option<OpenSourceProject>,
 ): Discord.CreateInteractionResponseRequest =>
     modalResponse(
-        project === null
-            ? cmsCustomId("opensource", "add", null)
-            : cmsCustomId("opensource", "edit", project.id),
-        project === null ? "Add a project" : "Edit a project",
+        entryModalId("opensource", project),
+        Option.isSome(project) ? "Edit a project" : "Add a project",
         [
-            textLabel("Name", null, "name", SHORT, 60, project?.name ?? ""),
+            textLabel(
+                "Name",
+                Option.none(),
+                "name",
+                SHORT,
+                60,
+                prefill(project, (current) => current.name),
+            ),
             textLabel(
                 "URL",
-                "An https:// link, no port or credentials",
+                Option.some("An https:// link, no port or credentials"),
                 "url",
                 SHORT,
                 200,
-                project?.url ?? "",
+                prefill(project, (current) => current.url),
             ),
             textLabel(
                 "Description",
-                null,
+                Option.none(),
                 "description",
                 PARAGRAPH,
                 120,
-                project?.description ?? "",
+                prefill(project, (current) => current.description),
             ),
         ],
     );
 
-/** The social-link modal; `null` opens the add form. */
-export const socialModal = (social: SocialLink | null): Discord.CreateInteractionResponseRequest =>
+/** The social-link modal; `Option.none()` opens the add form. */
+export const socialModal = (
+    social: Option.Option<SocialLink>,
+): Discord.CreateInteractionResponseRequest =>
     modalResponse(
-        social === null
-            ? cmsCustomId("socials", "add", null)
-            : cmsCustomId("socials", "edit", social.id),
-        social === null ? "Add a social link" : "Edit a social link",
+        entryModalId("socials", social),
+        Option.isSome(social) ? "Edit a social link" : "Add a social link",
         [
-            textLabel("Label", null, "label", SHORT, 40, social?.label ?? ""),
-            textLabel("URL", "An https:// or mailto: link", "url", SHORT, 200, social?.url ?? ""),
+            textLabel(
+                "Label",
+                Option.none(),
+                "label",
+                SHORT,
+                40,
+                prefill(social, (current) => current.label),
+            ),
+            textLabel(
+                "URL",
+                Option.some("An https:// or mailto: link"),
+                "url",
+                SHORT,
+                200,
+                prefill(social, (current) => current.url),
+            ),
             selectLabel(
                 "Icon",
-                "Shown next to the link on the site",
+                Option.some("Shown next to the link on the site"),
                 "icon",
                 SOCIAL_ICONS.map((icon) => ({
                     label: ICON_LABELS[icon],
                     value: icon,
-                    default: social !== null && social.icon === icon,
+                    default: Option.exists(social, (current) => current.icon === icon),
                 })),
             ),
         ],
     );
 
 export const experienceModal = (
-    entry: WorkExperience | null,
+    entry: Option.Option<WorkExperience>,
 ): Discord.CreateInteractionResponseRequest =>
     modalResponse(
-        entry === null
-            ? cmsCustomId("experience", "add", null)
-            : cmsCustomId("experience", "edit", entry.id),
-        entry === null ? "Add experience" : "Edit experience",
+        entryModalId("experience", entry),
+        Option.isSome(entry) ? "Edit experience" : "Add experience",
         [
-            textLabel("Company", null, "company", SHORT, 60, entry === null ? "" : entry.company),
-            textLabel("Years", null, "years", SHORT, 40, entry === null ? "" : entry.years),
-            textLabel("Title", null, "title", SHORT, 80, entry === null ? "" : entry.title),
+            textLabel(
+                "Company",
+                Option.none(),
+                "company",
+                SHORT,
+                60,
+                prefill(entry, (current) => current.company),
+            ),
+            textLabel(
+                "Years",
+                Option.none(),
+                "years",
+                SHORT,
+                40,
+                prefill(entry, (current) => current.years),
+            ),
+            textLabel(
+                "Title",
+                Option.none(),
+                "title",
+                SHORT,
+                80,
+                prefill(entry, (current) => current.title),
+            ),
         ],
     );
 
-export const factsModal = (entry: PersonalFact | null): Discord.CreateInteractionResponseRequest =>
-    modalResponse(
-        entry === null ? cmsCustomId("facts", "add", null) : cmsCustomId("facts", "edit", entry.id),
-        entry === null ? "Add fact" : "Edit fact",
-        [
-            selectLabel(
-                "Icon",
-                "Shown next to the fact on the site",
-                "icon",
-                FACT_ICONS.map((icon) => ({
-                    label: FACT_ICON_LABELS[icon],
-                    value: icon,
-                    default: entry !== null && entry.icon === icon,
-                })),
-            ),
-            textLabel("Label", null, "label", SHORT, 80, entry?.label ?? ""),
-        ],
-    );
+export const factsModal = (
+    entry: Option.Option<PersonalFact>,
+): Discord.CreateInteractionResponseRequest =>
+    modalResponse(entryModalId("facts", entry), Option.isSome(entry) ? "Edit fact" : "Add fact", [
+        selectLabel(
+            "Icon",
+            Option.some("Shown next to the fact on the site"),
+            "icon",
+            FACT_ICONS.map((icon) => ({
+                label: FACT_ICON_LABELS[icon],
+                value: icon,
+                default: Option.exists(entry, (current) => current.icon === icon),
+            })),
+        ),
+        textLabel(
+            "Label",
+            Option.none(),
+            "label",
+            SHORT,
+            80,
+            prefill(entry, (current) => current.label),
+        ),
+    ]);
 
 const addModalFor = (section: EntrySection): Discord.CreateInteractionResponseRequest => {
     switch (section) {
         case "apps":
-            return appModal(null);
+            return appModal(Option.none());
         case "opensource":
-            return openSourceModal(null);
+            return openSourceModal(Option.none());
         case "socials":
-            return socialModal(null);
+            return socialModal(Option.none());
         case "experience":
-            return experienceModal(null);
+            return experienceModal(Option.none());
         case "facts":
-            return factsModal(null);
+            return factsModal(Option.none());
     }
 };
 
-/** The prefilled edit modal for one id, or `null` when it is already gone. */
+const findEntry = <A extends { readonly id: string }>(
+    entries: ReadonlyArray<A>,
+    id: string,
+): Option.Option<A> => Option.fromUndefinedOr(entries.find((candidate) => candidate.id === id));
+
+/** The prefilled edit modal for one id, or `Option.none()` when it is already gone. */
 const editModalFor = (
     section: EntrySection,
     content: SiteContent,
     id: string,
-): Discord.CreateInteractionResponseRequest | null => {
+): Option.Option<Discord.CreateInteractionResponseRequest> => {
     switch (section) {
-        case "apps": {
-            const app = content.apps.find((candidate) => candidate.id === id);
-            return app === undefined ? null : appModal(app);
-        }
-        case "opensource": {
-            const project = content.openSource.find((candidate) => candidate.id === id);
-            return project === undefined ? null : openSourceModal(project);
-        }
-        case "socials": {
-            const social = content.socials.find((candidate) => candidate.id === id);
-            return social === undefined ? null : socialModal(social);
-        }
-        case "experience": {
-            const entry = content.experience.find((candidate) => candidate.id === id);
-            return entry === undefined ? null : experienceModal(entry);
-        }
-        case "facts": {
-            const entry = content.facts.find((candidate) => candidate.id === id);
-            return entry === undefined ? null : factsModal(entry);
-        }
+        case "apps":
+            return Option.map(findEntry(content.apps, id), (app) => appModal(Option.some(app)));
+        case "opensource":
+            return Option.map(findEntry(content.openSource, id), (project) =>
+                openSourceModal(Option.some(project)),
+            );
+        case "socials":
+            return Option.map(findEntry(content.socials, id), (social) =>
+                socialModal(Option.some(social)),
+            );
+        case "experience":
+            return Option.map(findEntry(content.experience, id), (entry) =>
+                experienceModal(Option.some(entry)),
+            );
+        case "facts":
+            return Option.map(findEntry(content.facts, id), (entry) =>
+                factsModal(Option.some(entry)),
+            );
     }
 };
 
@@ -560,8 +650,11 @@ export const entrySummaries = (
     }
 };
 
-const withNotice = (notice: string | null, content: string): string =>
-    notice === null ? content : `${notice}\n${content}`;
+const withNotice = (notice: Option.Option<string>, content: string): string =>
+    Option.match(notice, {
+        onNone: () => content,
+        onSome: (text) => `${text}\n${content}`,
+    });
 
 /**
  * The ephemeral picker for one section, rendered from the current document.
@@ -572,10 +665,11 @@ export const entryPickerPayload = (
     section: EntrySection,
     action: "pick-edit" | "pick-remove",
     entries: ReadonlyArray<EntrySummary>,
-    notice: string | null,
+    notice: Option.Option<string>,
 ): CmsPayload => {
     const meta = SECTION_META[section];
     const verb = action === "pick-edit" ? "edit" : "remove";
+
     if (entries.length === 0) {
         return {
             content: withNotice(notice, `Nothing to ${verb} yet — use \`/${meta.command} add\`.`),
@@ -583,6 +677,7 @@ export const entryPickerPayload = (
             components: [],
         };
     }
+
     const options: Discord.StringSelectOptionForRequest[] = entries
         .slice(0, MAX_PICKER_OPTIONS)
         .map((entry) => ({
@@ -590,6 +685,7 @@ export const entryPickerPayload = (
             value: entry.id,
             description: truncate(entry.detail, MAX_CHOICE_TEXT),
         }));
+
     return {
         content: withNotice(notice, `Pick the ${meta.singular} to ${verb}.`),
         embeds: [],
@@ -598,7 +694,7 @@ export const entryPickerPayload = (
                 type: 1,
                 components: [
                     UI.select({
-                        custom_id: cmsCustomId(section, action, null),
+                        custom_id: cmsCustomId(section, action, Option.none()),
                         options,
                         placeholder: `Choose a ${meta.singular}`,
                     }),
@@ -606,7 +702,7 @@ export const entryPickerPayload = (
             },
             UI.row([
                 UI.button({
-                    custom_id: cmsCustomId(section, "cancel", null),
+                    custom_id: cmsCustomId(section, "cancel", Option.none()),
                     label: "Cancel",
                     style: 2,
                 }),
@@ -625,12 +721,12 @@ export const removeConfirmationPayload = (
     components: [
         UI.row([
             UI.button({
-                custom_id: cmsCustomId(section, "confirm", entry.id),
+                custom_id: cmsCustomId(section, "confirm", Option.some(entry.id)),
                 label: "Confirm remove",
                 style: 4,
             }),
             UI.button({
-                custom_id: cmsCustomId(section, "cancel", entry.id),
+                custom_id: cmsCustomId(section, "cancel", Option.some(entry.id)),
                 label: "Cancel",
                 style: 2,
             }),
@@ -641,7 +737,9 @@ export const removeConfirmationPayload = (
 // === Field parsing ===========================================================
 
 const decodeHttpsUrl = Schema.decodeUnknownOption(HttpsUrl);
+
 const decodeLinkUrl = Schema.decodeUnknownOption(LinkUrl);
+
 const decodeRecordValue = Schema.decodeUnknownOption(RecordValue);
 
 /** One trimmed, non-empty, length-checked text field, or the reason it failed. */
@@ -652,12 +750,16 @@ const requiredText = (
     maximum: number,
 ): Result.Result<string, string> => {
     const raw = textField(fields, field);
-    if (raw === null) return Result.fail(`${label} is missing.`);
-    const trimmed = raw.trim();
+
+    if (Option.isNone(raw)) return Result.fail(`${label} is missing.`);
+    const trimmed = raw.value.trim();
+
     if (trimmed === "") return Result.fail(`${label} cannot be empty.`);
+
     if (trimmed.length > maximum) {
         return Result.fail(`${label} must be ${maximum} characters or fewer.`);
     }
+
     return Result.succeed(trimmed);
 };
 
@@ -667,11 +769,14 @@ const requiredHttpsUrl = (
     label: string,
 ): Result.Result<string, string> => {
     const text = requiredText(fields, field, label, 200);
+
     if (Result.isFailure(text)) return text;
     const decoded = decodeHttpsUrl(text.success);
+
     if (Option.isNone(decoded)) {
         return Result.fail(`${label} must be an https:// link with no port or credentials.`);
     }
+
     return Result.succeed(decoded.value);
 };
 
@@ -681,25 +786,32 @@ const requiredLinkUrl = (
     label: string,
 ): Result.Result<string, string> => {
     const text = requiredText(fields, field, label, 200);
+
     if (Result.isFailure(text)) return text;
     const decoded = decodeLinkUrl(text.success);
+
     if (Option.isNone(decoded)) {
         return Result.fail(`${label} must be an https:// or mailto: link.`);
     }
+
     return Result.succeed(decoded.value);
 };
 
 const requiredIcon = (fields: Map<string, ModalField>): Result.Result<SocialIcon, string> => {
     const chosen = selectValues(fields, "icon")[0];
     const icon = SOCIAL_ICONS.find((candidate) => candidate === chosen);
+
     if (icon === undefined) return Result.fail("Pick an icon for the link.");
+
     return Result.succeed(icon);
 };
 
 const requiredFactIcon = (fields: Map<string, ModalField>): Result.Result<FactIcon, string> => {
     const chosen = selectValues(fields, "icon")[0];
     const icon = FACT_ICONS.find((candidate) => candidate === chosen);
+
     if (icon === undefined) return Result.fail("Pick an icon for the fact.");
+
     return Result.succeed(icon);
 };
 
@@ -709,11 +821,14 @@ const requiredRecord = (
     label: string,
 ): Result.Result<number, string> => {
     const raw = textField(fields, field);
-    if (raw === null) return Result.fail(`${label} is missing.`);
-    const decoded = decodeRecordValue(Number(raw.trim()));
+
+    if (Option.isNone(raw)) return Result.fail(`${label} is missing.`);
+    const decoded = decodeRecordValue(Number(raw.value.trim()));
+
     if (Option.isNone(decoded)) {
         return Result.fail(`${label} must be a number greater than 0 and at most 10000.`);
     }
+
     return Result.succeed(decoded.value);
 };
 
@@ -723,13 +838,16 @@ const requiredUseLines = (
     label: string,
 ): Result.Result<ReadonlyArray<UseItem>, string> => {
     const raw = textField(fields, field);
-    if (raw === null) return Result.fail(`${label} is missing.`);
-    const items = parseUseLines(raw);
+
+    if (Option.isNone(raw)) return Result.fail(`${label} is missing.`);
+    const items = parseUseLines(raw.value);
+
     if (items === null) {
         return Result.fail(
             `${label} needs 1 to ${MAX_USE_ITEMS} lines, each 60 characters or fewer.`,
         );
     }
+
     return Result.succeed(items);
 };
 
@@ -768,16 +886,21 @@ interface FactFields {
 
 const parseAppFields = (fields: Map<string, ModalField>): Result.Result<AppFields, string> => {
     const name = requiredText(fields, "name", "Name", 60);
+
     if (Result.isFailure(name)) return Result.fail(name.failure);
     const description = requiredText(fields, "description", "Description", 200);
+
     if (Result.isFailure(description)) return Result.fail(description.failure);
     const url = requiredHttpsUrl(fields, "url", "URL");
+
     if (Result.isFailure(url)) return Result.fail(url.failure);
-    const rawHosts = textField(fields, "ogImageHosts") ?? "";
+    const rawHosts = Option.getOrElse(textField(fields, "ogImageHosts"), () => "");
     const ogImageHosts = parseOgImageHosts(rawHosts);
+
     if (ogImageHosts === null) {
         return Result.fail("OG image hosts must be public DNS hostnames, one per line.");
     }
+
     return Result.succeed({
         name: name.success,
         description: description.success,
@@ -790,19 +913,26 @@ const parseExperienceFields = (
     fields: Map<string, ModalField>,
 ): Result.Result<ExperienceFields, string> => {
     const company = requiredText(fields, "company", "Company", 60);
+
     if (Result.isFailure(company)) return Result.fail(company.failure);
     const years = requiredText(fields, "years", "Years", 40);
+
     if (Result.isFailure(years)) return Result.fail(years.failure);
     const title = requiredText(fields, "title", "Title", 80);
+
     if (Result.isFailure(title)) return Result.fail(title.failure);
+
     return Result.succeed({ company: company.success, years: years.success, title: title.success });
 };
 
 const parseFactFields = (fields: Map<string, ModalField>): Result.Result<FactFields, string> => {
     const icon = requiredFactIcon(fields);
+
     if (Result.isFailure(icon)) return Result.fail(icon.failure);
     const label = requiredText(fields, "label", "Label", 80);
+
     if (Result.isFailure(label)) return Result.fail(label.failure);
+
     return Result.succeed({ icon: icon.success, label: label.success });
 };
 
@@ -810,11 +940,15 @@ const parseProjectFields = (
     fields: Map<string, ModalField>,
 ): Result.Result<ProjectFields, string> => {
     const name = requiredText(fields, "name", "Name", 60);
+
     if (Result.isFailure(name)) return Result.fail(name.failure);
     const url = requiredHttpsUrl(fields, "url", "URL");
+
     if (Result.isFailure(url)) return Result.fail(url.failure);
     const description = requiredText(fields, "description", "Description", 120);
+
     if (Result.isFailure(description)) return Result.fail(description.failure);
+
     return Result.succeed({
         name: name.success,
         url: url.success,
@@ -826,11 +960,15 @@ const parseSocialFields = (
     fields: Map<string, ModalField>,
 ): Result.Result<SocialFields, string> => {
     const label = requiredText(fields, "label", "Label", 40);
+
     if (Result.isFailure(label)) return Result.fail(label.failure);
     const url = requiredLinkUrl(fields, "url", "URL");
+
     if (Result.isFailure(url)) return Result.fail(url.failure);
     const icon = requiredIcon(fields);
+
     if (Result.isFailure(icon)) return Result.fail(icon.failure);
+
     return Result.succeed({ label: label.success, url: url.success, icon: icon.success });
 };
 
@@ -853,9 +991,11 @@ const addApp =
     (id: string, input: AppFields): ContentChange =>
     (current) => {
         if (current.apps.length >= MAX_APPS) return refuse(fullSection("apps"));
+
         if (current.apps.some((app) => app.id === id)) {
             return refuse("An app with that id already exists.");
         }
+
         return Result.succeed({
             ...current,
             apps: [...current.apps, { id, ...input }],
@@ -867,9 +1007,11 @@ const editApp =
     (current) => {
         const index = current.apps.findIndex((app) => app.id === id);
         const app = current.apps[index];
+
         if (app === undefined) return refuse(MISSING_ENTRY_MESSAGE);
         const apps = [...current.apps];
         apps[index] = { ...app, ...input };
+
         return Result.succeed({ ...current, apps });
     };
 
@@ -877,9 +1019,11 @@ const addProject =
     (id: string, input: ProjectFields): ContentChange =>
     (current) => {
         if (current.openSource.length >= MAX_OPEN_SOURCE) return refuse(fullSection("opensource"));
+
         if (current.openSource.some((project) => project.id === id)) {
             return refuse("A project with that id already exists.");
         }
+
         return Result.succeed({
             ...current,
             openSource: [...current.openSource, { id, ...input }],
@@ -891,9 +1035,11 @@ const editProject =
     (current) => {
         const index = current.openSource.findIndex((project) => project.id === id);
         const project = current.openSource[index];
+
         if (project === undefined) return refuse(MISSING_ENTRY_MESSAGE);
         const openSource = [...current.openSource];
         openSource[index] = { ...project, ...input };
+
         return Result.succeed({ ...current, openSource });
     };
 
@@ -901,9 +1047,11 @@ const addSocial =
     (id: string, input: SocialFields): ContentChange =>
     (current) => {
         if (current.socials.length >= MAX_SOCIALS) return refuse(fullSection("socials"));
+
         if (current.socials.some((social) => social.id === id)) {
             return refuse("A social link with that id already exists.");
         }
+
         return Result.succeed({ ...current, socials: [...current.socials, { id, ...input }] });
     };
 
@@ -912,9 +1060,11 @@ const editSocial =
     (current) => {
         const index = current.socials.findIndex((social) => social.id === id);
         const social = current.socials[index];
+
         if (social === undefined) return refuse(MISSING_ENTRY_MESSAGE);
         const socials = [...current.socials];
         socials[index] = { ...social, ...input };
+
         return Result.succeed({ ...current, socials });
     };
 
@@ -923,8 +1073,10 @@ const addExperience =
     (current) => {
         if (current.experience.length >= SECTION_META.experience.capacity)
             return refuse(fullSection("experience"));
+
         if (current.experience.some((entry) => entry.id === id))
             return refuse("An experience entry with that id already exists.");
+
         return Result.succeed({
             ...current,
             experience: [...current.experience, { id, ...input }],
@@ -936,9 +1088,11 @@ const editExperience =
     (current) => {
         const index = current.experience.findIndex((entry) => entry.id === id);
         const entry = current.experience[index];
+
         if (entry === undefined) return refuse(MISSING_ENTRY_MESSAGE);
         const experience = [...current.experience];
         experience[index] = { ...entry, ...input };
+
         return Result.succeed({ ...current, experience });
     };
 
@@ -947,8 +1101,10 @@ const addFact =
     (current) => {
         if (current.facts.length >= SECTION_META.facts.capacity)
             return refuse(fullSection("facts"));
+
         if (current.facts.some((fact) => fact.id === id))
             return refuse("A fact with that id already exists.");
+
         return Result.succeed({ ...current, facts: [...current.facts, { id, ...input }] });
     };
 
@@ -957,9 +1113,11 @@ const editFact =
     (current) => {
         const index = current.facts.findIndex((fact) => fact.id === id);
         const fact = current.facts[index];
+
         if (fact === undefined) return refuse(MISSING_ENTRY_MESSAGE);
         const facts = [...current.facts];
         facts[index] = { ...fact, ...input };
+
         return Result.succeed({ ...current, facts });
     };
 
@@ -970,40 +1128,49 @@ const removeEntry =
             case "apps": {
                 if (!current.apps.some((app) => app.id === id))
                     return refuse(MISSING_ENTRY_MESSAGE);
+
                 return Result.succeed({
                     ...current,
                     apps: current.apps.filter((app) => app.id !== id),
                 });
             }
+
             case "opensource": {
                 if (!current.openSource.some((project) => project.id === id)) {
                     return refuse(MISSING_ENTRY_MESSAGE);
                 }
+
                 return Result.succeed({
                     ...current,
                     openSource: current.openSource.filter((project) => project.id !== id),
                 });
             }
+
             case "socials": {
                 if (!current.socials.some((social) => social.id === id)) {
                     return refuse(MISSING_ENTRY_MESSAGE);
                 }
+
                 return Result.succeed({
                     ...current,
                     socials: current.socials.filter((social) => social.id !== id),
                 });
             }
+
             case "experience": {
                 if (!current.experience.some((entry) => entry.id === id))
                     return refuse(MISSING_ENTRY_MESSAGE);
+
                 return Result.succeed({
                     ...current,
                     experience: current.experience.filter((entry) => entry.id !== id),
                 });
             }
+
             case "facts": {
                 if (!current.facts.some((fact) => fact.id === id))
                     return refuse(MISSING_ENTRY_MESSAGE);
+
                 return Result.succeed({
                     ...current,
                     facts: current.facts.filter((fact) => fact.id !== id),
@@ -1033,6 +1200,8 @@ const reportText = (reporter: Reporter, interaction: Discord.APIInteraction, con
         },
     });
 
+const isContentValidationError = Schema.is(ContentValidationError);
+
 /**
  * Log one refused storage operation. A validation message is already
  * user-facing; a storage error contributes only its operation, reason tag and
@@ -1041,7 +1210,7 @@ const reportText = (reporter: Reporter, interaction: Discord.APIInteraction, con
 const logStorageFailure = (operation: string, error: BotStorageError | ContentValidationError) =>
     Effect.logWarning(
         `CMS: ${operation} refused (${
-            error._tag === "Discord.ContentValidationError"
+            isContentValidationError(error)
                 ? error.message
                 : `${error.operation}/${error.reason}/${error.status ?? "no-status"}`
         })`,
@@ -1062,14 +1231,18 @@ const applyChange = (
 ) =>
     Effect.gen(function* () {
         const applied = yield* Effect.result(storage.updateContent(change));
+
         if (Result.isFailure(applied)) {
-            if (applied.failure._tag === "Discord.ContentValidationError") {
+            if (isContentValidationError(applied.failure)) {
                 yield* logStorageFailure("updateContent", applied.failure);
                 yield* reportText(reporter, interaction, applied.failure.message);
+
                 return;
             }
+
             return yield* applied.failure;
         }
+
         yield* reportText(reporter, interaction, success);
     });
 
@@ -1085,10 +1258,13 @@ const isOwnerInteraction = (
 const readContentOrAnswer = (storage: BotContentClientService) =>
     Effect.gen(function* () {
         const content = yield* Effect.result(storage.loadContent);
+
         if (Result.isFailure(content)) {
             yield* logStorageFailure("loadContent", content.failure);
+
             return null;
         }
+
         return content.success;
     });
 
@@ -1099,20 +1275,26 @@ export const recordsFlow = Effect.fn("Cms.recordsFlow")(function* (
     interaction: Discord.APIInteraction,
 ) {
     const config = yield* BotConfig;
+
     if (!isOwnerInteraction(interaction, config)) return ephemeralResponse(PRIVATE_BOT_MESSAGE);
     const storage = yield* BotContentClient;
     const content = yield* readContentOrAnswer(storage);
+
     if (content === null) return ephemeralResponse(CONTENT_UNAVAILABLE);
+
     return recordsModal(content.records);
 });
 
 /** `/uses`: open the three-list modal prefilled with `formatUseLines`. */
 export const usesFlow = Effect.fn("Cms.usesFlow")(function* (interaction: Discord.APIInteraction) {
     const config = yield* BotConfig;
+
     if (!isOwnerInteraction(interaction, config)) return ephemeralResponse(PRIVATE_BOT_MESSAGE);
     const storage = yield* BotContentClient;
     const content = yield* readContentOrAnswer(storage);
+
     if (content === null) return ephemeralResponse(CONTENT_UNAVAILABLE);
+
     return usesModal(content.uses);
 });
 
@@ -1126,14 +1308,18 @@ export const cmsEntryFlow = Effect.fn("Cms.entryFlow")(function* (
     action: "add" | "edit" | "remove",
 ) {
     const config = yield* BotConfig;
+
     if (!isOwnerInteraction(interaction, config)) return ephemeralResponse(PRIVATE_BOT_MESSAGE);
+
     if (action === "add") return addModalFor(section);
     const storage = yield* BotContentClient;
     const content = yield* readContentOrAnswer(storage);
+
     if (content === null) return ephemeralResponse(CONTENT_UNAVAILABLE);
     const pick = action === "edit" ? "pick-edit" : "pick-remove";
+
     return ephemeralPayload(
-        entryPickerPayload(section, pick, entrySummaries(content, section), null),
+        entryPickerPayload(section, pick, entrySummaries(content, section), Option.none()),
     );
 });
 
@@ -1142,7 +1328,7 @@ export const cmsEntryFlow = Effect.fn("Cms.entryFlow")(function* (
 const entryComponent = (
     section: EntrySection,
     parsed: ParsedCmsCustomId,
-    chosen: string | null,
+    chosen: Option.Option<string>,
     interaction: Discord.APIInteraction,
     storage: BotContentClientService,
     reporter: Reporter,
@@ -1152,44 +1338,62 @@ const entryComponent = (
             case "pick-edit":
             case "pick-remove": {
                 const content = yield* readContentOrAnswer(storage);
+
                 if (content === null) return ephemeralResponse(CONTENT_UNAVAILABLE);
                 const entries = entrySummaries(content, section);
-                const entry =
-                    chosen === null
-                        ? undefined
-                        : entries.find((candidate) => candidate.id === chosen);
-                if (entry === undefined) {
+                const entry = Option.flatMap(chosen, (id) => findEntry(entries, id));
+
+                if (Option.isNone(entry)) {
                     return updateMessage(
-                        entryPickerPayload(section, parsed.action, entries, MISSING_ENTRY_MESSAGE),
+                        entryPickerPayload(
+                            section,
+                            parsed.action,
+                            entries,
+                            Option.some(MISSING_ENTRY_MESSAGE),
+                        ),
                     );
                 }
+
                 if (parsed.action === "pick-remove") {
-                    return updateMessage(removeConfirmationPayload(section, entry));
+                    return updateMessage(removeConfirmationPayload(section, entry.value));
                 }
-                const modal = editModalFor(section, content, entry.id);
-                if (modal === null) {
+
+                const modal = editModalFor(section, content, entry.value.id);
+
+                if (Option.isNone(modal)) {
                     return updateMessage(
-                        entryPickerPayload(section, "pick-edit", entries, MISSING_ENTRY_MESSAGE),
+                        entryPickerPayload(
+                            section,
+                            "pick-edit",
+                            entries,
+                            Option.some(MISSING_ENTRY_MESSAGE),
+                        ),
                     );
                 }
-                return modal;
+
+                return modal.value;
             }
+
             case "confirm": {
-                const id = parsed.id;
-                if (id === null) return ephemeralResponse(UNKNOWN_ACTION);
+                if (Option.isNone(parsed.id)) return ephemeralResponse(UNKNOWN_ACTION);
+                const id = parsed.id.value;
                 yield* queueJob(
                     asJob(
                         reporter,
                         interaction,
                         Effect.gen(function* () {
                             const content = yield* storage.loadContent;
+
                             const entry = entrySummaries(content, section).find(
                                 (candidate) => candidate.id === id,
                             );
+
                             if (entry === undefined) {
                                 yield* reportText(reporter, interaction, MISSING_ENTRY_MESSAGE);
+
                                 return;
                             }
+
                             yield* applyChange(
                                 storage,
                                 reporter,
@@ -1200,8 +1404,10 @@ const entryComponent = (
                         }),
                     ),
                 );
+
                 return deferredComponentAck;
             }
+
             default:
                 return ephemeralResponse(UNKNOWN_ACTION);
         }
@@ -1214,17 +1420,21 @@ const entryComponent = (
 export const handleCmsComponent = Effect.gen(function* () {
     const interaction = yield* Interaction;
     const config = yield* BotConfig;
+
     if (!isOwnerInteraction(interaction, config)) return ephemeralResponse(PRIVATE_BOT_MESSAGE);
     const data = yield* MessageComponentData;
-    const parsed = parseCmsCustomId(data.custom_id);
-    if (parsed === null) return ephemeralResponse(UNKNOWN_ACTION);
+    const parsedId = parseCmsCustomId(data.custom_id);
+
+    if (Option.isNone(parsedId)) return ephemeralResponse(UNKNOWN_ACTION);
+    const parsed = parsedId.value;
+
     if (parsed.action === "cancel") return updateMessage(CANCELLED);
 
     const storage = yield* BotContentClient;
     const rest = yield* DiscordREST;
     const reporter: Reporter = { rest, clientId: config.clientId };
     // Buttons carry no values; a select always carries exactly one here.
-    const chosen = "values" in data ? (data.values[0] ?? null) : null;
+    const chosen = "values" in data ? Option.fromUndefinedOr(data.values[0]) : Option.none();
 
     switch (parsed.section) {
         case "apps":
@@ -1256,16 +1466,21 @@ const recordsSubmission = (
 ) =>
     Effect.gen(function* () {
         const bench = requiredRecord(fields, "bench", "Bench");
+
         if (Result.isFailure(bench)) return ephemeralResponse(bench.failure);
         const squat = requiredRecord(fields, "squat", "Squat");
+
         if (Result.isFailure(squat)) return ephemeralResponse(squat.failure);
         const deadlift = requiredRecord(fields, "deadlift", "Deadlift");
+
         if (Result.isFailure(deadlift)) return ephemeralResponse(deadlift.failure);
+
         const records: PersonalRecords = {
             bench: bench.success,
             squat: squat.success,
             deadlift: deadlift.success,
         };
+
         yield* queueJob(
             asJob(
                 reporter,
@@ -1279,6 +1494,7 @@ const recordsSubmission = (
                 ),
             ),
         );
+
         return deferredEphemeralAck;
     });
 
@@ -1290,16 +1506,21 @@ const usesSubmission = (
 ) =>
     Effect.gen(function* () {
         const software = requiredUseLines(fields, "software", "Software");
+
         if (Result.isFailure(software)) return ephemeralResponse(software.failure);
         const hardware = requiredUseLines(fields, "hardware", "Hardware");
+
         if (Result.isFailure(hardware)) return ephemeralResponse(hardware.failure);
         const languages = requiredUseLines(fields, "languages", "Languages");
+
         if (Result.isFailure(languages)) return ephemeralResponse(languages.failure);
+
         const uses: Uses = {
             software: software.success,
             hardware: hardware.success,
             languages: languages.success,
         };
+
         yield* queueJob(
             asJob(
                 reporter,
@@ -1316,6 +1537,7 @@ const usesSubmission = (
                 ),
             ),
         );
+
         return deferredEphemeralAck;
     });
 
@@ -1329,7 +1551,9 @@ const entryChange = (
     switch (section) {
         case "apps": {
             const input = parseAppFields(fields);
+
             if (Result.isFailure(input)) return Result.fail(input.failure);
+
             return Result.succeed(
                 action === "add"
                     ? {
@@ -1342,9 +1566,12 @@ const entryChange = (
                       },
             );
         }
+
         case "opensource": {
             const input = parseProjectFields(fields);
+
             if (Result.isFailure(input)) return Result.fail(input.failure);
+
             return Result.succeed(
                 action === "add"
                     ? {
@@ -1357,9 +1584,12 @@ const entryChange = (
                       },
             );
         }
+
         case "socials": {
             const input = parseSocialFields(fields);
+
             if (Result.isFailure(input)) return Result.fail(input.failure);
+
             return Result.succeed(
                 action === "add"
                     ? {
@@ -1372,9 +1602,12 @@ const entryChange = (
                       },
             );
         }
+
         case "experience": {
             const input = parseExperienceFields(fields);
+
             if (Result.isFailure(input)) return Result.fail(input.failure);
+
             return Result.succeed(
                 action === "add"
                     ? {
@@ -1387,9 +1620,12 @@ const entryChange = (
                       },
             );
         }
+
         case "facts": {
             const input = parseFactFields(fields);
+
             if (Result.isFailure(input)) return Result.fail(input.failure);
+
             return Result.succeed(
                 action === "add"
                     ? {
@@ -1412,50 +1648,63 @@ const entryChange = (
 export const handleCmsModal = Effect.gen(function* () {
     const interaction = yield* Interaction;
     const config = yield* BotConfig;
+
     if (!isOwnerInteraction(interaction, config)) return ephemeralResponse(PRIVATE_BOT_MESSAGE);
     const data = yield* ModalSubmitData;
-    const parsed = parseCmsCustomId(data.custom_id);
-    if (parsed === null) return ephemeralResponse(UNKNOWN_ACTION);
+    const parsedId = parseCmsCustomId(data.custom_id);
+
+    if (Option.isNone(parsedId)) return ephemeralResponse(UNKNOWN_ACTION);
+    const parsed = parsedId.value;
 
     const fields = modalFields(data);
 
     switch (parsed.section) {
         case "records": {
-            if (parsed.action !== "edit" || parsed.id !== null) {
+            if (parsed.action !== "edit" || Option.isSome(parsed.id)) {
                 return ephemeralResponse(UNKNOWN_ACTION);
             }
+
             const storage = yield* BotContentClient;
             const rest = yield* DiscordREST;
             const reporter: Reporter = { rest, clientId: config.clientId };
+
             return yield* recordsSubmission(fields, interaction, storage, reporter);
         }
+
         case "uses": {
-            if (parsed.action !== "edit" || parsed.id !== null) {
+            if (parsed.action !== "edit" || Option.isSome(parsed.id)) {
                 return ephemeralResponse(UNKNOWN_ACTION);
             }
+
             const storage = yield* BotContentClient;
             const rest = yield* DiscordREST;
             const reporter: Reporter = { rest, clientId: config.clientId };
+
             return yield* usesSubmission(fields, interaction, storage, reporter);
         }
+
         case "apps":
         case "opensource":
         case "experience":
         case "facts":
         case "socials": {
             const section = parsed.section;
+
             if (parsed.action === "add") {
-                if (parsed.id !== null) return ephemeralResponse(UNKNOWN_ACTION);
+                if (Option.isSome(parsed.id)) return ephemeralResponse(UNKNOWN_ACTION);
+
                 // A new entry is identified by the interaction that created it.
                 if (!ENTRY_ID.test(interaction.id)) {
                     return ephemeralResponse("That interaction cannot be used as an entry id.");
                 }
-            } else if (parsed.action !== "edit" || parsed.id === null) {
+            } else if (parsed.action !== "edit" || Option.isNone(parsed.id)) {
                 return ephemeralResponse(UNKNOWN_ACTION);
             }
+
             const action = parsed.action === "add" ? "add" : "edit";
-            const id = parsed.id ?? interaction.id;
+            const id = Option.getOrElse(parsed.id, () => interaction.id);
             const planned = entryChange(section, action, id, fields);
+
             if (Result.isFailure(planned)) return ephemeralResponse(planned.failure);
             const storage = yield* BotContentClient;
             const rest = yield* DiscordREST;
@@ -1473,8 +1722,10 @@ export const handleCmsModal = Effect.gen(function* () {
                     ),
                 ),
             );
+
             return deferredEphemeralAck;
         }
+
         default:
             return ephemeralResponse(UNKNOWN_ACTION);
     }
@@ -1490,22 +1741,28 @@ export const handleCmsModal = Effect.gen(function* () {
 export const handleAppAutocomplete = Effect.gen(function* () {
     const interaction = yield* Interaction;
     const config = yield* BotConfig;
+
     if (!isOwnerInteraction(interaction, config)) return autocompleteResponse([]);
     const focused = yield* focusedOptionValue;
     const storage = yield* BotContentClient;
     const content = yield* readContentOrAnswer(storage);
+
     if (content === null) return autocompleteResponse([]);
     const query = String(focused).trim().toLowerCase();
     const choices: Discord.ApplicationCommandOptionStringChoice[] = [];
+
     for (const app of content.apps) {
         if (choices.length >= MAX_PICKER_OPTIONS) break;
+
         const matches =
             query === "" ||
             app.name.toLowerCase().includes(query) ||
             app.id.toLowerCase().includes(query);
+
         if (matches) {
             choices.push({ name: truncate(app.name, MAX_CHOICE_TEXT), value: app.id });
         }
     }
+
     return autocompleteResponse(choices);
 });
