@@ -10,7 +10,7 @@
  * 1. the handler authorizes, validates and builds its mutation as a closed
  *    job, then stores it with {@link queueJob};
  * 2. the handler returns one deferred response;
- * 3. {@link makePostHandler} — dfx's `postHandler` — awaits the successful
+ * 3. {@link postHandlerForkingInto} — dfx's `postHandler` — awaits the successful
  *    response POST and only then forks the queued job into the application
  *    scope. A failed ACK starts no job.
  */
@@ -84,6 +84,7 @@ export const authorizeOwner = Effect.gen(function* () {
     const interaction = yield* Interaction;
     const config = yield* BotConfig;
     const userId = interaction.member?.user.id ?? interaction.user?.id;
+
     return interaction.guild_id === config.serverId && userId === config.userId;
 });
 
@@ -108,10 +109,11 @@ export const editOriginalResponse = Effect.fn("Commands.editOriginalResponse")(f
  * authenticated request, the response body, or an upstream URL, so its text
  * is never shown or logged.
  */
-const UserFacingError = Schema.Struct({
-    _tag: Schema.Literals(["Discord.AttachmentError", "Discord.ContentValidationError"]),
-    message: Schema.String,
-});
+const UserFacingError = Schema.Union([
+    Schema.TaggedStruct("Discord.AttachmentError", { message: Schema.String }),
+    Schema.TaggedStruct("Discord.ContentValidationError", { message: Schema.String }),
+]);
+
 const decodeUserFacing = Schema.decodeUnknownOption(UserFacingError);
 
 /** Storage's own sanitized failure: an operation name, HTTP status, and reconcile identity. */
@@ -120,6 +122,7 @@ const StorageError = Schema.TaggedStruct("Discord.BotStorageError", {
     status: Schema.NullOr(Schema.Finite),
     operationId: Schema.optional(Schema.String),
 });
+
 const decodeStorageError = Schema.decodeUnknownOption(StorageError);
 
 /** Discord message content is bounded; owner-facing messages are one line. */
@@ -127,7 +130,9 @@ const MAX_DESCRIPTION = 200;
 
 const oneLine = (message: string): string => {
     const collapsed = message.replaceAll(/\s+/gu, " ").trim();
+
     if (collapsed === "") return "an unexpected error";
+
     return collapsed.length > MAX_DESCRIPTION
         ? `${collapsed.slice(0, MAX_DESCRIPTION - 1)}…`
         : collapsed;
@@ -141,16 +146,21 @@ const oneLine = (message: string): string => {
 export const describeError = (cause: unknown): string => {
     if (Cause.isTimeoutError(cause)) return "the operation took too long";
     const userFacing = decodeUserFacing(cause);
+
     if (Option.isSome(userFacing)) return oneLine(userFacing.value.message);
     const storage = decodeStorageError(cause);
+
     if (Option.isSome(storage)) {
         const { operation, status, operationId } = storage.value;
+
         if (operationId !== undefined)
             return `the ${operation} outcome is unknown; reconcile operation ${operationId} before retrying`;
+
         return status === null
             ? `storage rejected the ${operation}`
             : `storage rejected the ${operation} (HTTP ${status})`;
     }
+
     return "an unexpected error";
 };
 
@@ -201,20 +211,25 @@ export const asJob = <E>(
  * launched. A failed or defecting response POST starts no job and is logged
  * instead of killing the interaction loop.
  */
-export const makePostHandler =
+export const postHandlerForkingInto =
     (appScope: Scope.Scope) =>
     <R, TE>(
         respond: Effect.Effect<void, TE, R>,
     ): Effect.Effect<void, never, Exclude<R, PendingInteractionJob>> =>
         Effect.gen(function* () {
             const ref = yield* Ref.make(Option.none<Effect.Effect<void>>());
+
             const outcome = yield* Effect.exit(
                 Effect.provideService(respond, PendingInteractionJob, { ref }),
             );
+
             if (!Exit.isSuccess(outcome)) {
                 yield* Effect.logError("Interaction response failed; no queued job was started");
+
                 return;
             }
+
             const job = yield* Ref.get(ref);
+
             if (Option.isSome(job)) yield* Effect.forkIn(job.value, appScope);
         });

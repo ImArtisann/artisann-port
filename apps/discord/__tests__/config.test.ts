@@ -1,10 +1,11 @@
-import { describe, expect, it } from "vite-plus/test";
+import { assert, describe, expect, it } from "vite-plus/test";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Result from "effect/Result";
 import * as Redacted from "effect/Redacted";
-import { BotConfig, BotConfigLive } from "../src/config.ts";
+import * as Schema from "effect/Schema";
+import { BotConfig, BotConfigError } from "../src/config.ts";
 
 const baseEnvironment = {
     DISCORD_BOT_TOKEN: "bot-token",
@@ -24,7 +25,7 @@ const load = (environment: Record<string, string>) =>
         Effect.result(
             Effect.provide(
                 BotConfig,
-                BotConfigLive.pipe(
+                BotConfig.layer.pipe(
                     Layer.provide(
                         ConfigProvider.layer(
                             ConfigProvider.fromUnknown(environment, { preserveEmptyStrings: true }),
@@ -39,12 +40,10 @@ describe("Discord configuration", () => {
     it("accepts a production HTTPS origin and exposes the shared writer settings", async () => {
         const result = await load(baseEnvironment);
 
-        expect(Result.isSuccess(result)).toBe(true);
-        if (Result.isSuccess(result)) {
-            expect(result.success.portfolioApiUrl).toBe("https://presence.artisann.dev/");
-            expect(result.success.assetsHost).toBe("assets.artisann.dev");
-            expect(Redacted.value(result.success.contentWriterToken)).toBe("writer-token");
-        }
+        assert(Result.isSuccess(result));
+        expect(result.success.portfolioApiUrl).toBe("https://presence.artisann.dev/");
+        expect(result.success.assetsHost).toBe("assets.artisann.dev");
+        expect(Redacted.value(result.success.contentWriterToken)).toBe("writer-token");
     });
 
     it.each([
@@ -57,26 +56,18 @@ describe("Discord configuration", () => {
     ])("rejects %s", async (_reason, portfolioApiUrl) => {
         const result = await load({ ...baseEnvironment, PORTFOLIO_API_URL: portfolioApiUrl });
 
-        expect(Result.isFailure(result)).toBe(true);
-        if (Result.isFailure(result)) {
-            expect(result.failure).toMatchObject({
-                _tag: "Discord.BotConfigError",
-                variable: "PORTFOLIO_API_URL",
-            });
-            expect(JSON.stringify(result.failure)).not.toContain("writer-token");
-        }
+        assert(Result.isFailure(result));
+        assert(Schema.is(BotConfigError)(result.failure));
+        expect(result.failure.variable).toBe("PORTFOLIO_API_URL");
+        expect(JSON.stringify(result.failure)).not.toContain("writer-token");
     });
 
     it("rejects an empty writer token without exposing secret values", async () => {
         const result = await load({ ...baseEnvironment, CONTENT_WRITER_TOKEN: "" });
 
-        expect(Result.isFailure(result)).toBe(true);
-        if (Result.isFailure(result)) {
-            expect(result.failure).toMatchObject({
-                _tag: "Discord.BotConfigError",
-                variable: "CONTENT_WRITER_TOKEN",
-            });
-            expect(JSON.stringify(result.failure)).not.toContain("writer-token");
-        }
+        assert(Result.isFailure(result));
+        assert(Schema.is(BotConfigError)(result.failure));
+        expect(result.failure.variable).toBe("CONTENT_WRITER_TOKEN");
+        expect(JSON.stringify(result.failure)).not.toContain("writer-token");
     });
 });

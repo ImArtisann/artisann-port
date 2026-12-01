@@ -52,10 +52,6 @@ export interface BotConfigService {
     readonly assetsHost: string;
 }
 
-export class BotConfig extends Context.Service<BotConfig, BotConfigService>()(
-    "@artisann-port/discord/BotConfig",
-) {}
-
 const rawConfig = Config.all({
     token: Config.Redacted("DISCORD_BOT_TOKEN"),
     clientId: Config.String("DISCORD_BOT_CLIENT_ID"),
@@ -83,83 +79,94 @@ const require_ = (
     valid ? Effect.succeed(value) : Effect.fail(new BotConfigError({ variable, issue }));
 
 /** Strict configuration from the environment; failures name only the variable. */
-export const BotConfigLive: Layer.Layer<BotConfig, Config.ConfigError | BotConfigError> =
-    Layer.effect(
-        BotConfig,
-        Effect.gen(function* () {
-            const values = yield* rawConfig;
-            const snowflake = "Expected a 17-20 digit Discord snowflake";
-            const clientId = yield* require_(
-                "DISCORD_BOT_CLIENT_ID",
-                values.clientId,
-                SNOWFLAKE.test(values.clientId),
-                snowflake,
-            );
-            const serverId = yield* require_(
-                "DISCORD_SERVER_ID",
-                values.serverId,
-                SNOWFLAKE.test(values.serverId),
-                snowflake,
-            );
-            const userId = yield* require_(
-                "DISCORD_USER_ID",
-                values.userId,
-                SNOWFLAKE.test(values.userId),
-                snowflake,
-            );
-            const notesChannelId = yield* require_(
-                "DISCORD_NOTES_CHANNEL_ID",
-                values.notesChannelId,
-                SNOWFLAKE.test(values.notesChannelId),
-                snowflake,
-            );
-            const notesWebhookId = yield* require_(
-                "DISCORD_NOTES_WEBHOOK_ID",
-                values.notesWebhookId,
-                SNOWFLAKE.test(values.notesWebhookId),
-                snowflake,
-            );
-            const portfolioApiUrl = yield* require_(
-                "PORTFOLIO_API_URL",
-                values.portfolioApiUrl,
-                isPortfolioApiOrigin(values.portfolioApiUrl),
-                "Expected a trimmed HTTPS origin with no credentials, query, or fragment; HTTP is limited to localhost or 127.0.0.1 with an explicit port",
-            );
-            yield* require_(
-                "CONTENT_WRITER_TOKEN",
-                Redacted.value(values.contentWriterToken),
-                Redacted.value(values.contentWriterToken).length > 0,
-                "Expected a non-empty token",
-            );
-            yield* require_(
-                "DISCORD_BOT_TOKEN",
-                Redacted.value(values.token),
-                Redacted.value(values.token).length > 0,
-                "Expected a non-empty token",
-            );
-            yield* require_(
-                "DISCORD_NOTES_WEBHOOK_URL",
-                Redacted.value(values.notesWebhookUrl),
-                Redacted.value(values.notesWebhookUrl).length > 0,
-                "Expected a non-empty webhook URL",
-            );
-            const assetsHost = yield* require_(
-                "ASSETS_HOST",
-                values.assetsHost,
-                HOSTNAME.test(values.assetsHost),
-                "Expected a bare hostname without scheme, port, or path",
-            );
-            return BotConfig.of({
-                token: values.token,
-                clientId,
-                serverId,
-                userId,
-                notesChannelId,
-                notesWebhookId,
-                notesWebhookUrl: values.notesWebhookUrl,
-                portfolioApiUrl,
-                contentWriterToken: values.contentWriterToken,
-                assetsHost,
-            });
-        }),
-    );
+export class BotConfig extends Context.Service<BotConfig, BotConfigService>()(
+    "@artisann-port/discord/BotConfig",
+) {
+    static readonly make = Effect.gen(function* () {
+        const values = yield* rawConfig;
+        const snowflake = "Expected a 17-20 digit Discord snowflake";
+
+        const clientId = yield* require_(
+            "DISCORD_BOT_CLIENT_ID",
+            values.clientId,
+            SNOWFLAKE.test(values.clientId),
+            snowflake,
+        );
+
+        const serverId = yield* require_(
+            "DISCORD_SERVER_ID",
+            values.serverId,
+            SNOWFLAKE.test(values.serverId),
+            snowflake,
+        );
+
+        const userId = yield* require_(
+            "DISCORD_USER_ID",
+            values.userId,
+            SNOWFLAKE.test(values.userId),
+            snowflake,
+        );
+
+        const notesChannelId = yield* require_(
+            "DISCORD_NOTES_CHANNEL_ID",
+            values.notesChannelId,
+            SNOWFLAKE.test(values.notesChannelId),
+            snowflake,
+        );
+
+        const notesWebhookId = yield* require_(
+            "DISCORD_NOTES_WEBHOOK_ID",
+            values.notesWebhookId,
+            SNOWFLAKE.test(values.notesWebhookId),
+            snowflake,
+        );
+
+        const portfolioApiUrl = yield* require_(
+            "PORTFOLIO_API_URL",
+            values.portfolioApiUrl,
+            isPortfolioApiOrigin(values.portfolioApiUrl),
+            "Expected a trimmed HTTPS origin with no credentials, query, or fragment; HTTP is limited to localhost or 127.0.0.1 with an explicit port",
+        );
+
+        yield* require_(
+            "CONTENT_WRITER_TOKEN",
+            Redacted.value(values.contentWriterToken),
+            Redacted.value(values.contentWriterToken).length > 0,
+            "Expected a non-empty token",
+        );
+        yield* require_(
+            "DISCORD_BOT_TOKEN",
+            Redacted.value(values.token),
+            Redacted.value(values.token).length > 0,
+            "Expected a non-empty token",
+        );
+        yield* require_(
+            "DISCORD_NOTES_WEBHOOK_URL",
+            Redacted.value(values.notesWebhookUrl),
+            Redacted.value(values.notesWebhookUrl).length > 0,
+            "Expected a non-empty webhook URL",
+        );
+
+        const assetsHost = yield* require_(
+            "ASSETS_HOST",
+            values.assetsHost,
+            HOSTNAME.test(values.assetsHost),
+            "Expected a bare hostname without scheme, port, or path",
+        );
+
+        return BotConfig.of({
+            token: values.token,
+            clientId,
+            serverId,
+            userId,
+            notesChannelId,
+            notesWebhookId,
+            notesWebhookUrl: values.notesWebhookUrl,
+            portfolioApiUrl,
+            contentWriterToken: values.contentWriterToken,
+            assetsHost,
+        });
+    });
+
+    static readonly layer = Layer.effect(this, this.make);
+}
