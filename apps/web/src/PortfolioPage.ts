@@ -1,6 +1,14 @@
-import type { SiteContent } from "@artisann-port/portfolio-domain/content";
 import { requireAssetPath } from "@artisann-port/assets/urls";
-import { Command, Component, Head, Subscription } from "@effect/ui";
+import { SiteContent } from "@artisann-port/portfolio-domain/content";
+import { AssetImage } from "#components/AssetImage";
+import { Card } from "#components/Card";
+import { CARD_CONTENT, CARD_HEADER } from "#components/Classes";
+import { Icon } from "#components/Icon";
+import { type ContentReading, currentContent } from "#domain/Content";
+import { latestSuccess } from "#domain/LatestResult";
+import { GetSiteContent } from "#queries/GetSiteContent";
+import { WatchPublishedContent } from "#queries/WatchPublishedContent";
+import { Command, Component, Head, UiSchema } from "@effect/ui";
 import { Html, HtmlHead } from "@effect/ui/html";
 import {
     ArrowUpRight01Icon,
@@ -22,34 +30,20 @@ import {
 } from "@hugeicons-pro/core-solid-rounded";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Result from "effect/Result";
-import * as Schedule from "effect/Schedule";
-import * as Stream from "effect/Stream";
-import { PortfolioHttp, portfolioHttpLayer } from "../lib/api-client.ts";
-import { projectImageSource } from "../lib/project-image.ts";
-import { Gallery } from "./gallery.ts";
-import { GetGithubActivity, GetWeather, LivePresence, PublishedContentFeed } from "./live-data.ts";
-import { Notes, NotesProvider, SubmitNote } from "./notes.ts";
-import {
-    PortfolioMessage,
-    PortfolioModel,
-    PortfolioProps,
-    Theme,
-    type Direction,
-    type ProjectKind,
-} from "./portfolio-state.ts";
-import { AssetImage, Card, CARD_CONTENT, CARD_HEADER, Icon } from "./ui.ts";
-import {
-    GithubWidget,
-    MusicWidget,
-    presenceOf,
-    ProjectCarousel,
-    StatusWidget,
-    WeatherWidget,
-} from "./widgets.ts";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import { PublishedContentFeed } from "./content/services/PublishedContentFeed.ts";
+import { Gallery } from "./gallery/components/Gallery.ts";
+import { portfolioHttpLayer } from "./lib/api-client.ts";
+import { Notes } from "./notes/components/Notes.ts";
+import { NotesProvider, SubmitNote } from "./notes/components/NotesProvider.ts";
+import { GithubWidget } from "./widgets/components/GithubWidget.ts";
+import { MusicWidget } from "./widgets/components/MusicWidget.ts";
+import { ProjectCarousel } from "./widgets/components/ProjectCarousel.ts";
+import { StatusWidget } from "./widgets/components/StatusWidget.ts";
+import { WeatherWidget } from "./widgets/components/WeatherWidget.ts";
 
-export const TITLE = "Artisann | Developer & Automation Architect";
-export const CANONICAL_URL = "https://www.artisann.dev/";
+const TITLE = "Artisann | Developer & Automation Architect";
 
 const DOMAINS = [
     "editor.so",
@@ -62,12 +56,14 @@ const DOMAINS = [
     "twisted.to",
     "workflo.so",
 ];
+
 const FACT_ICONS = {
     birthday: BirthdayCakeIcon,
     cats: CatIcon,
     music: HeadphonesIcon,
     fitness: Dumbbell01Icon,
 };
+
 const SOCIAL_ICONS = {
     github: GithubIcon,
     x: NewTwitterIcon,
@@ -79,14 +75,44 @@ const SOCIAL_ICONS = {
     mail: Mail01Icon,
     link: Link01Icon,
 };
+
 const NAV_LINK = "flex h-11 items-center px-1.5 text-sm leading-[1.5] lg:h-auto lg:px-0";
+
 const PROFILE = requireAssetPath("portfolio/profile-picture.jpg");
+
 const PIXEL_CATS = requireAssetPath("portfolio/cats.webp");
+
+export const Theme = Schema.Literals(["dark", "light"]);
+
+export type Theme = typeof Theme.Type;
+
+export const PortfolioPageProps = Schema.Struct({
+    /** The content the page was rendered with, shown until a newer reading arrives. */
+    initialContent: SiteContent,
+    /** The year the page was rendered in, shown until GitHub's snapshot names its own. */
+    year: Schema.Finite,
+    siteKey: Schema.String,
+    composerEnabled: Schema.Boolean,
+});
+
+export type PortfolioPageProps = typeof PortfolioPageProps.Type;
+
+export const PortfolioPageModel = Schema.Struct({ theme: Theme });
+
+export type PortfolioPageModel = typeof PortfolioPageModel.Type;
+
+export const PortfolioPageMessage = UiSchema.TaggedEnum({
+    ClickedThemeToggle: {},
+    CompletedReadTheme: { theme: Theme },
+    CompletedApplyTheme: { theme: Theme },
+});
+
+export type PortfolioPageMessage = typeof PortfolioPageMessage.Type;
 
 /** Reads the theme the pre-paint script chose from the stored preference. */
 export const ReadTheme = Command.make("ReadTheme", {}, () =>
     Effect.sync(() =>
-        PortfolioMessage.CompletedReadTheme({
+        PortfolioPageMessage.CompletedReadTheme({
             theme: document.documentElement.classList.contains("dark") ? "dark" : "light",
         }),
     ),
@@ -98,99 +124,45 @@ export const ApplyTheme = Command.make("ApplyTheme", { args: { theme: Theme } },
         document
             .querySelector('meta[name="theme-color"]')
             ?.setAttribute("content", theme === "dark" ? "#111214" : "#F5F6F7");
+
         try {
             localStorage.setItem("theme", theme);
         } catch {
             // The applied theme still works without persistence.
         }
-        return PortfolioMessage.CompletedApplyTheme({ theme });
+
+        return PortfolioPageMessage.CompletedApplyTheme({ theme });
     }),
 );
 
-export const WaitBeforeReconnect = Command.make("WaitBeforeReconnect", {}, () =>
-    Effect.sleep("5 seconds").pipe(Effect.as(PortfolioMessage.CompletedWaitBeforeReconnect())),
-);
-
-/** Both content transports carry the authority's monotonic `updatedAt`. */
-const isOlderContent = (model: PortfolioModel, content: SiteContent): boolean =>
-    model.content.updatedAt !== null &&
-    (content.updatedAt === null || content.updatedAt < model.content.updatedAt);
-
-const stepProject = (
-    model: PortfolioModel,
-    kind: ProjectKind,
-    delta: Direction,
-): PortfolioModel => {
-    const entries = model.content[kind];
-    const selectedId = kind === "apps" ? model.appId : model.openSourceId;
-    const index = Math.max(
-        0,
-        entries.findIndex((entry) => entry.id === selectedId),
-    );
-    const next = entries[(index + delta + entries.length) % entries.length];
-    if (next === undefined) return model;
-    // Revisiting a project retries its failed preview image.
-    const src = projectImageSource(next);
-    const retried = {
-        ...model,
-        failedImages: model.failedImages.filter((failed) => failed !== src),
-    };
-    return kind === "apps"
-        ? { ...retried, appId: next.id, appDirection: delta }
-        : { ...retried, openSourceId: next.id, openSourceDirection: delta };
-};
-
-const settleImage = (model: PortfolioModel, src: string, failed: boolean): PortfolioModel => ({
-    ...model,
-    loadedImages:
-        failed || model.loadedImages.includes(src)
-            ? model.loadedImages
-            : [...model.loadedImages, src],
-    failedImages:
-        !failed || model.failedImages.includes(src)
-            ? model.failedImages
-            : [...model.failedImages, src],
-});
-
-/** The HTTP content read, now and then every minute; a failed read sends nothing. */
-const contentReads = Stream.unwrap(
-    PortfolioHttp.useSync((http) =>
-        Stream.fromEffect(Effect.option(http.content)).pipe(
-            Stream.repeat(Schedule.spaced("60 seconds")),
-            Stream.filterMap((content) =>
-                content._tag === "Some"
-                    ? Result.succeed(PortfolioMessage.ReceivedContent({ content: content.value }))
-                    : Result.failVoid,
-            ),
-        ),
-    ),
-);
-
-const publishedUpdates = Stream.unwrap(PublishedContentFeed.useSync((feed) => feed.watch)).pipe(
-    Stream.map(({ content, revision }) =>
-        PortfolioMessage.ReceivedPublished({ content, revision }),
-    ),
-    Stream.catchCause(() => Stream.succeed(PortfolioMessage.FailedWatch())),
-);
-
-const PortfolioDef = Html.component({
-    name: "Portfolio",
-    props: PortfolioProps,
-    model: PortfolioModel,
-    message: PortfolioMessage,
+const PortfolioPageDef = Html.component({
+    name: "PortfolioPage",
+    props: PortfolioPageProps,
+    model: PortfolioPageModel,
+    message: PortfolioPageMessage,
     queries: {
-        github: { query: GetGithubActivity, args: () => ({}) },
-        weather: { query: GetWeather, args: () => ({}) },
-        presence: { query: LivePresence, args: () => ({}) },
+        content: { query: GetSiteContent, args: () => ({}) },
+        published: { query: WatchPublishedContent, args: () => ({}) },
     },
     // The page is static and its content arrives live, so history keeps nothing of it.
     restore: false,
 });
 
-const portfolioView = PortfolioDef.view((h, model) => {
-    const content = model.content;
+const portfolioPageView = PortfolioPageDef.view((h, model) => {
+    const readings: ReadonlyArray<ContentReading> = [
+        ...Option.toArray(latestSuccess(h.queries.content)).map(({ value, timestamp }) => ({
+            content: value,
+            receivedAt: timestamp,
+        })),
+        ...Option.toArray(latestSuccess(h.queries.published)).map(({ value, timestamp }) => ({
+            content: value.content,
+            receivedAt: timestamp,
+        })),
+    ];
+
+    const content = currentContent(h.props.initialContent, readings);
     const themeLabel = model.theme === "dark" ? "Switch to light theme" : "Switch to dark theme";
-    const presence = presenceOf(h.queries.presence);
+
     const page = h.div
         .attrs({ "data-portfolio-page": "", "data-design-node": "SGDDb" })
         .class(
@@ -235,7 +207,7 @@ const portfolioView = PortfolioDef.view((h, model) => {
                                     "inline-flex size-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground dark:hover:bg-muted/50 lg:size-4.5",
                                 )
                                 .attrs({ "aria-label": themeLabel, title: themeLabel })
-                                .on("click", PortfolioMessage.ClickedThemeToggle())
+                                .on("click", PortfolioPageMessage.ClickedThemeToggle())
                                 .children(Icon(h, model.theme === "dark" ? Moon02Icon : Sun03Icon)),
                         ),
                 ),
@@ -382,7 +354,12 @@ const portfolioView = PortfolioDef.view((h, model) => {
                             "data-portfolio-section": "deployed-apps",
                             "data-design-node": "LWPRy",
                         })
-                        .children(ProjectCarousel(h, model, "apps")),
+                        .children(
+                            ProjectCarousel(h, {
+                                key: "apps",
+                                props: { kind: "apps", projects: content.apps },
+                            }),
+                        ),
                     h.div
                         .attrs({
                             "data-portfolio-section": "listening-notes",
@@ -390,7 +367,7 @@ const portfolioView = PortfolioDef.view((h, model) => {
                         })
                         .class("flex min-w-0 flex-col gap-6 lg:col-start-2 lg:row-start-3 lg:gap-4")
                         .children(
-                            MusicWidget(h, presence, model.failedImages),
+                            MusicWidget(h, {}),
                             h.div
                                 .attrs({
                                     "data-portfolio-section": "socials",
@@ -432,7 +409,12 @@ const portfolioView = PortfolioDef.view((h, model) => {
                             "data-portfolio-section": "open-source",
                             "data-design-node": "lTwEH",
                         })
-                        .children(ProjectCarousel(h, model, "openSource")),
+                        .children(
+                            ProjectCarousel(h, {
+                                key: "openSource",
+                                props: { kind: "openSource", projects: content.openSource },
+                            }),
+                        ),
                     Card(h, "[--card-spacing:--spacing(3)] lg:col-start-4 lg:row-start-1")
                         .attrs({
                             "data-portfolio-section": "cat-gallery",
@@ -447,7 +429,7 @@ const portfolioView = PortfolioDef.view((h, model) => {
                         .class(
                             "grid min-w-0 lg:col-span-3 lg:col-start-2 lg:row-start-5 lg:min-h-68",
                         )
-                        .children(h.lazy(GithubWidget, h.queries.github, model.year)),
+                        .children(GithubWidget(h, { props: { year: h.props.year } })),
                     Gallery(h, { key: "life-mobile", props: { placement: "life-mobile" } }),
                     Card(h, "lg:col-span-3 lg:col-start-2 lg:row-start-4")
                         .attrs({ "data-portfolio-section": "uses", "data-design-node": "s6ZG2G" })
@@ -566,8 +548,8 @@ const portfolioView = PortfolioDef.view((h, model) => {
                             "grid min-w-0 gap-6 lg:col-start-4 lg:row-start-2 lg:min-h-64 lg:grid-rows-[auto_auto_1fr] lg:gap-4",
                         )
                         .children(
-                            StatusWidget(h, presence),
-                            WeatherWidget(h, h.queries.weather),
+                            StatusWidget(h, {}),
+                            WeatherWidget(h, {}),
                             h.div
                                 .class("h-full min-h-52.25 max-lg:hidden")
                                 .children(
@@ -625,6 +607,7 @@ const portfolioView = PortfolioDef.view((h, model) => {
                     h.p.children("Artisann · Dallas, TX"),
                 ),
         );
+
     return NotesProvider(h, {
         props: {
             notes: content.notes,
@@ -635,62 +618,26 @@ const portfolioView = PortfolioDef.view((h, model) => {
     });
 });
 
-export const PortfolioNoDeps = PortfolioDef.make({
-    init: ($) =>
-        $.set({
-            content: $.props.initialContent,
-            revision: -1,
-            watchEnabled: true,
-            theme: "dark",
-            year: $.props.initialYear,
-            appId: null,
-            openSourceId: null,
-            appDirection: 1,
-            openSourceDirection: 1,
-            loadedImages: [],
-            failedImages: [],
-        }).run(ReadTheme.make({})),
+export const PortfolioPageNoDeps = PortfolioPageDef.make({
+    init: ($) => $.set({ theme: "dark" }).run(ReadTheme.make({})),
     update: {
-        ReceivedContent: ($, { content }) =>
-            isOlderContent($.model, content) ? $.model : $.evolve({ content }),
-        // Before handoff, HTTP reads the live source while the watch can lag on an import.
-        ReceivedPublished: ($, { content, revision }) =>
-            revision < $.model.revision || isOlderContent($.model, content)
-                ? $.model
-                : $.evolve({ content, revision }),
-        FailedWatch: ($) => $.evolve({ watchEnabled: false }).run(WaitBeforeReconnect.make({})),
-        CompletedWaitBeforeReconnect: ($) => $.evolve({ watchEnabled: true }),
         ClickedThemeToggle: ($) =>
-            $.set($.model).run(
-                ApplyTheme.make({ theme: $.model.theme === "dark" ? "light" : "dark" }),
-            ),
+            $.run(ApplyTheme.make({ theme: $.model.theme === "dark" ? "light" : "dark" })),
         CompletedReadTheme: ($, { theme }) => $.evolve({ theme }),
         CompletedApplyTheme: ($, { theme }) => $.evolve({ theme }),
-        ClickedPreviousProject: ($, { kind }) => stepProject($.model, kind, -1),
-        ClickedNextProject: ($, { kind }) => stepProject($.model, kind, 1),
-        CompletedAdoptImage: ($, { src, failed }) => settleImage($.model, src, failed),
-        FailedArtwork: ($, { src }) => settleImage($.model, src, true),
     },
-    subscriptions: ({ model }) => [
-        Subscription.make("content", contentReads),
-        model.watchEnabled && Subscription.make("published", publishedUpdates),
-    ],
     head: () => [Head.title(TITLE), HtmlHead.lang("en")],
-    view: portfolioView,
+    view: portfolioPageView,
 });
 
 /**
  * The portfolio page. The browser resolves the page-relative `/api` reads against its own
  * origin; the server render fetches nothing.
  */
-export const Portfolio = PortfolioNoDeps.pipe(
+export const PortfolioPage = PortfolioPageNoDeps.pipe(
     Component.provide(
-        Layer.mergeAll(
-            SubmitNote.layer,
-            GetGithubActivity.layer,
-            GetWeather.layer,
-            LivePresence.layer,
-            PublishedContentFeed.layer,
-        ).pipe(Layer.provideMerge(portfolioHttpLayer(""))),
+        Layer.mergeAll(GetSiteContent.layer, WatchPublishedContent.layer, SubmitNote.layer).pipe(
+            Layer.provideMerge(Layer.mergeAll(portfolioHttpLayer(""), PublishedContentFeed.layer)),
+        ),
     ),
 );
