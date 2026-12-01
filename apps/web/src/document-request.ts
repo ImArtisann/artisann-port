@@ -1,8 +1,9 @@
 /**
  * Which GET or HEAD requests that no static asset answered are page requests. Browsers fetch
  * scripts, styles and images with `Accept: *\/*`, so a stale hashed asset or a fetch that wants
- * JSON gets a bare 404 instead of a page. A copy of Cats' `document-request.ts`.
+ * JSON gets a bare 404 instead of a page. The rules of Cats' `document-request.ts`.
  */
+import * as Option from "effect/Option";
 
 /** Static membership tables; `Object.hasOwn` keeps keys such as `constructor` out. */
 const table = (keys: ReadonlyArray<string>): Readonly<Record<string, true>> =>
@@ -86,6 +87,7 @@ const splitOutsideQuotes = (value: string, delimiter: string) => {
     let current = "";
     let quoted = false;
     let escaped = false;
+
     for (const character of value) {
         if (escaped) escaped = false;
         else if (quoted && character === "\\") escaped = true;
@@ -95,36 +97,46 @@ const splitOutsideQuotes = (value: string, delimiter: string) => {
             current = "";
             continue;
         }
+
         current += character;
     }
+
     parts.push(current);
+
     return parts;
 };
 
 const qualityOf = (parameters: ReadonlyArray<string>) => {
     for (const parameter of parameters) {
         const separator = parameter.indexOf("=");
+
         if (separator === -1 || parameter.slice(0, separator).trim().toLowerCase() !== "q")
             continue;
         const value = Number(parameter.slice(separator + 1).trim());
+
         return Number.isNaN(value) ? 1 : value;
     }
+
     return 1;
 };
 
 /** The most specific media range covering `text/html` decides, with its `q`. */
-export const acceptsHtml = (accept: string | null) => {
-    if (accept === null || accept.trim() === "") return true;
+const acceptsHtml = (header: Option.Option<string>) => {
+    if (Option.isNone(header) || header.value.trim() === "") return true;
+    const accept = header.value;
     let specificity = 0;
     let quality = 0;
+
     for (const range of splitOutsideQuotes(accept, ",")) {
         const [mediaType = "", ...parameters] = splitOutsideQuotes(range, ";");
         const found = htmlSpecificity(mediaType.trim().toLowerCase());
+
         if (found > specificity) {
             specificity = found;
             quality = qualityOf(parameters);
         }
     }
+
     return specificity > 0 && quality > 0;
 };
 
@@ -140,14 +152,19 @@ const decodePath = (pathname: string) => {
 /** Whether a static file server would answer the path with `index.html`. */
 const resolvesToIndex = (pathname: string) => {
     const decoded = decodePath(pathname);
+
     if (decoded === undefined || decoded.includes("\0")) return false;
     const segments: Array<string> = [];
+
     for (const segment of decoded.replaceAll("\\", "/").split("/")) {
         if (segment === "" || segment === ".") continue;
+
         if (segment === "..") segments.pop();
         else segments.push(segment);
     }
+
     const normalized = segments.join("/");
+
     return normalized === "" || normalized.toLowerCase() === "index.html";
 };
 
@@ -155,12 +172,13 @@ const isAssetPath = (pathname: string) => {
     const path = decodePath(pathname) ?? pathname;
     const last = path.slice(path.lastIndexOf("/") + 1);
     const dot = last.lastIndexOf(".");
+
     return dot > 0 && Object.hasOwn(ASSET_EXTENSIONS, last.slice(dot + 1).toLowerCase());
 };
 
 export interface DocumentRequest {
     readonly page: boolean;
-    readonly vary: string | undefined;
+    readonly vary: Option.Option<string>;
 }
 
 /**
@@ -169,13 +187,19 @@ export interface DocumentRequest {
  * negotiate on `Accept` and `Sec-Fetch-Dest`.
  */
 export const classifyDocumentRequest = (request: Request, url: URL): DocumentRequest => {
-    if (resolvesToIndex(url.pathname)) return { page: true, vary: undefined };
-    if (isAssetPath(url.pathname)) return { page: false, vary: undefined };
+    if (resolvesToIndex(url.pathname)) return { page: true, vary: Option.none() };
+
+    if (isAssetPath(url.pathname)) return { page: false, vary: Option.none() };
     const destination = request.headers.get("sec-fetch-dest");
+
     if (
         destination !== null &&
         Object.hasOwn(SUBRESOURCE_DESTINATIONS, destination.trim().toLowerCase())
     )
-        return { page: false, vary: "Sec-Fetch-Dest" };
-    return { page: acceptsHtml(request.headers.get("accept")), vary: NEGOTIATED_VARY };
+        return { page: false, vary: Option.some("Sec-Fetch-Dest") };
+
+    return {
+        page: acceptsHtml(Option.fromNullOr(request.headers.get("accept"))),
+        vary: Option.some(NEGOTIATED_VARY),
+    };
 };
