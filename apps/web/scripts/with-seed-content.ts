@@ -12,16 +12,21 @@ import { DEFAULT_SITE_CONTENT, SiteContent } from "@artisann-port/portfolio-doma
 import * as Schema from "effect/Schema";
 
 const [command, ...args] = process.argv.slice(2);
+
 if (command === undefined) throw new Error("usage: with-seed-content.ts <command> [...args]");
 
 const PORT = 4319;
+
 const body = JSON.stringify(Schema.encodeSync(SiteContent)(DEFAULT_SITE_CONTENT));
+
 const server = createServer((request, response) => {
     if (request.method === "GET" && request.url === "/api/content") {
         response.writeHead(200, { "content-type": "application/json" });
         response.end(body);
+
         return;
     }
+
     response.writeHead(404);
     response.end();
 });
@@ -31,6 +36,7 @@ server.listen(PORT, "127.0.0.1", () => {
         stdio: "inherit",
         env: { ...process.env, PUBLIC_PORTFOLIO_API_URL: `http://127.0.0.1:${PORT}` },
     });
+
     child.on("exit", (code) => {
         server.close();
         process.exitCode = code ?? 1;

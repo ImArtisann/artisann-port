@@ -39,6 +39,11 @@ export class CmsBindings extends Context.Service<
     }
 >()("Cms.Bindings") {}
 
+const PrivateResult = Schema.Union([
+    ContentWriterResult,
+    Schema.Struct({ error: ContentWriterErrorKind }),
+]);
+
 export class CmsContentService extends Context.Service<
     CmsContentService,
     {
@@ -52,16 +57,8 @@ export class CmsContentService extends Context.Service<
         /** Whether a review message for this note was already delivered and recorded. */
         readonly reviewQueued: (id: string) => Effect.Effect<boolean, ApiUnavailable>;
     }
->()("Cms.ContentService") {}
-
-const PrivateResult = Schema.Union([
-    ContentWriterResult,
-    Schema.Struct({ error: ContentWriterErrorKind }),
-]);
-
-export const CmsContentLive = Layer.effect(
-    CmsContentService,
-    Effect.gen(function* () {
+>()("Cms.ContentService", {
+    make: Effect.gen(function* () {
         const bindings = yield* CmsBindings;
         const content = yield* SiteContentAggregate;
         const published = yield* PublishedContent;
@@ -71,12 +68,14 @@ export const CmsContentLive = Layer.effect(
 
         const readState = Effect.gen(function* () {
             const state = yield* content.state(SITE_CONTENT_ID);
+
             if (state.active)
                 return {
                     content: state.content,
                     revision: state.revision,
                     publishedRevision: state.publishedRevision,
                 };
+
             return yield* Effect.tryPromise({
                 try: () => bindings.writer.getState(),
                 catch: unavailable,
@@ -99,6 +98,7 @@ export const CmsContentLive = Layer.effect(
                     ? Effect.fail(unavailable())
                     : Effect.succeed(state.content),
             ),
+            Effect.withSpan("Cms.get"),
         );
 
         const afterPublication = Effect.fn("Cms.afterPublication")(function* (
@@ -116,23 +116,33 @@ export const CmsContentLive = Layer.effect(
                     orElse: () => Effect.fail(unavailable()),
                 }),
             );
+
             if (Option.isNone(ready)) return yield* unavailable();
             const state = yield* readState;
+
             if (state.publishedRevision < state.revision) return yield* unavailable();
+
             return { outcome, state } satisfies ContentWriterResult;
         });
 
         const apply = Effect.fn("Cms.apply")(
             function* (action: ContentWriterAction, commandId: string) {
                 const value = yield* Schema.decodeEffect(ContentWriterAction)(action).pipe(
+                    Effect.tapError((error) => Effect.logWarning("Cms.apply failed", error._tag)),
                     Effect.mapError(() => new ContentWriteError({ kind: "validation" })),
                 );
+
                 const document = yield* Schema.encodeEffect(
                     Schema.fromJsonString(ContentWriterAction),
-                )(value).pipe(Effect.mapError(() => new ContentWriteError({ kind: "validation" })));
+                )(value).pipe(
+                    Effect.tapError((error) => Effect.logWarning("Cms.apply failed", error._tag)),
+                    Effect.mapError(() => new ContentWriteError({ kind: "validation" })),
+                );
+
                 if (new TextEncoder().encode(document).byteLength > CONTENT_WRITER_BODY_BYTES_MAX)
                     return yield* new ContentWriteError({ kind: "capacity" });
                 const state = yield* content.state(SITE_CONTENT_ID);
+
                 if (!state.active) {
                     const result = yield* Effect.tryPromise({
                         try: () => bindings.writer.apply(value),
@@ -145,16 +155,21 @@ export const CmsContentLive = Layer.effect(
                             orElse: () => Effect.fail(unavailable()),
                         }),
                     );
+
                     if ("error" in result)
                         return yield* new ContentWriteError({ kind: result.error });
+
                     return result;
                 }
+
                 const owner = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
                     effect.pipe(Effect.provideService(CurrentPortfolioActor, "owner"));
+
                 const decided = (outcome: ContentWriterResult["outcome"], revision: number) => ({
                     outcome,
                     revision,
                 });
+
                 const final = (rejection: ReviewFinal) =>
                     content.state(SITE_CONTENT_ID).pipe(
                         Effect.map((current) =>
@@ -178,6 +193,7 @@ export const CmsContentLive = Layer.effect(
                             ),
                         ),
                     );
+
                 /** The current revision while the note is not published; none once it is. */
                 const unpublishedRevision = (id: string) =>
                     content
@@ -189,6 +205,7 @@ export const CmsContentLive = Layer.effect(
                                     : Option.some(current.revision),
                             ),
                         );
+
                 // Each note's NoteReview decides finality first; SiteContent then owns the notes.
                 const result = yield* Match.value(value).pipe(
                     Match.when({ action: "replace" }, (action) =>
@@ -211,6 +228,7 @@ export const CmsContentLive = Layer.effect(
                                         commandId: `${commandId}:settle:${approved}`,
                                     }),
                                 );
+
                             const refused = yield* owner(
                                 reviews.send(action.id, new ClaimNoteApproval(), {
                                     commandId: `${commandId}:claim`,
@@ -226,7 +244,9 @@ export const CmsContentLive = Layer.effect(
                                     Effect.asSome(final(rejection)),
                                 ),
                             );
+
                             if (Option.isSome(refused)) return refused.value;
+
                             return yield* owner(
                                 content.send(
                                     SITE_CONTENT_ID,
@@ -258,10 +278,12 @@ export const CmsContentLive = Layer.effect(
                     Match.when({ action: "reject" }, (action) =>
                         Effect.gen(function* () {
                             const unpublished = yield* unpublishedRevision(action.id);
+
                             if (Option.isNone(unpublished))
                                 return yield* final(
                                     new ReviewFinal({ id: action.id, decision: "approved" }),
                                 );
+
                             return yield* owner(
                                 reviews.send(action.id, new RecordNoteRejection(), { commandId }),
                             ).pipe(
@@ -282,6 +304,7 @@ export const CmsContentLive = Layer.effect(
                                     commandId: `${commandId}:final`,
                                 }),
                             );
+
                             return yield* owner(
                                 content.send(SITE_CONTENT_ID, new DeleteNote({ id: action.id }), {
                                     commandId,
@@ -294,21 +317,31 @@ export const CmsContentLive = Layer.effect(
                     ),
                     Match.exhaustive,
                     Effect.mapError((error) =>
-                        error._tag === "ContentRevisionConflict"
-                            ? new ContentWriteError({ kind: "conflict" })
-                            : error._tag === "ModeratedNotesImmutable" ||
-                                error._tag === "NoteReviewPayloadChanged"
-                              ? new ContentWriteError({ kind: "validation" })
-                              : error._tag === "NotesCapacityReached"
-                                ? new ContentWriteError({ kind: "capacity" })
-                                : unavailable(),
+                        Match.value(error).pipe(
+                            Match.tag(
+                                "ContentRevisionConflict",
+                                () => new ContentWriteError({ kind: "conflict" }),
+                            ),
+                            Match.tag(
+                                "ModeratedNotesImmutable",
+                                "NoteReviewPayloadChanged",
+                                () => new ContentWriteError({ kind: "validation" }),
+                            ),
+                            Match.tag(
+                                "NotesCapacityReached",
+                                () => new ContentWriteError({ kind: "capacity" }),
+                            ),
+                            Match.orElse(() => unavailable()),
+                        ),
                     ),
                 );
+
                 if (result.outcome === "rejected" || result.outcome === "already-rejected")
                     return {
                         outcome: result.outcome,
                         state: yield* readState,
                     } satisfies ContentWriterResult;
+
                 return yield* afterPublication(result.outcome, result.revision);
             },
             Effect.catchDefect(() => Effect.fail(unavailable())),
@@ -341,6 +374,10 @@ export const CmsContentLive = Layer.effect(
             Effect.catchDefect(() => Effect.fail(unavailable())),
         );
 
-        return CmsContentService.of({ get, readState, apply, recordReview, reviewQueued });
+        return { get, readState, apply, recordReview, reviewQueued };
     }),
-);
+}) {
+    static readonly layer = Layer.effect(this, this.make);
+}
+
+export const CmsContentLive = CmsContentService.layer;

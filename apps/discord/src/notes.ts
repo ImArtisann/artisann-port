@@ -69,14 +69,13 @@ export interface NoteModerationService {
  */
 export class NoteModeration extends Context.Service<NoteModeration, NoteModerationService>()(
     "discord/NoteModeration",
-) {}
-
-export const NoteModerationLive: Layer.Layer<NoteModeration> = Layer.effect(
-    NoteModeration,
-    Effect.map(Semaphore.make(1), (semaphore): NoteModerationService => ({
+) {
+    static readonly make = Effect.map(Semaphore.make(1), (semaphore): NoteModerationService => ({
         withPermit: (effect) => semaphore.withPermits(1)(effect),
-    })),
-);
+    }));
+
+    static readonly layer = Layer.effect(this, this.make);
+}
 
 /** Everything one decision job needs, captured before the ACK is sent. */
 interface DecisionJobInput {
@@ -156,15 +155,18 @@ const writerRefusalMessage = (
     action: "approve" | "reject",
     failure: BotStorageError | ContentValidationError,
 ): string => {
-    if (failure._tag === "Discord.ContentValidationError") {
+    if (Schema.is(ContentValidationError)(failure)) {
         return `Publication refused: ${failure.message}`;
     }
+
     if (failure.status === 422) {
         return "Publication refused: the 100-note capacity is reached or the note is invalid.";
     }
+
     if (failure.status === 409) {
         return "Publication conflict: this note id already exists with different content.";
     }
+
     return action === "approve"
         ? "Publication is being finalized; click Approve again to confirm."
         : "Rejection failed; try again.";
@@ -179,22 +181,28 @@ const writerRefusalMessage = (
 const decisionJob = (input: DecisionJobInput) =>
     Effect.gen(function* () {
         const fetched = yield* Effect.result(fetchSourceMessage(input));
+
         if (Result.isFailure(fetched)) {
             // A 404 means the review message was deleted: there is nothing
             // to publish and nothing to mutate. Anything else is fail-closed.
             yield* logDecisionFailure("fetch", restFailureReason(fetched.failure));
+
             return;
         }
 
         const message = fetched.success;
+
         const identityMatches =
             message.channel_id === input.config.notesChannelId &&
             message.webhook_id === input.webhook.id &&
             message.application_id === input.config.clientId;
+
         if (!identityMatches) {
             yield* logDecisionFailure("identity", "source-message-mismatch");
+
             return;
         }
+
         if (message.components.length === 0) {
             // The message is already finalized (buttons removed): every
             // later click is stale, and an approved label is never relabeled
@@ -202,37 +210,51 @@ const decisionJob = (input: DecisionJobInput) =>
             return;
         }
 
-        const footerText = message.embeds[0]?.footer?.text ?? null;
-        const payload = footerText === null ? null : decodeNotePayload(footerText);
-        if (payload === null) {
+        const decoded = Option.flatMap(
+            Option.fromNullishOr(message.embeds[0]?.footer?.text),
+            decodeNotePayload,
+        );
+
+        if (Option.isNone(decoded)) {
             // The message cannot be interpreted: fail closed by removing the
             // controls so stale clicks stop, without touching any storage.
             yield* finalizeMessage(input, "malformed");
+
             return;
         }
+
+        const payload = decoded.value;
+
         if (payload.id !== input.submissionId) {
             // The button does not belong to this review message; the message
             // may be a valid review for another id, so it is left untouched.
             yield* logDecisionFailure("identity", "button-message-mismatch");
+
             return;
         }
 
         if (input.action === "approve") {
             if (payload.state === "approved") {
                 yield* finalizeMessage(input, "approved");
+
                 return;
             }
+
             if (payload.state === "rejected") {
                 yield* finalizeMessage(input, "rejected");
+
                 return;
             }
+
             const approval: NoteApproval = {
                 id: payload.id,
-                name: payload.name,
+                name: Option.fromNullishOr(payload.name),
                 body: payload.body,
                 submittedAt: payload.submittedAt,
             };
+
             const approved = yield* Effect.result(input.content.approveNote(approval));
+
             if (Result.isFailure(approved)) {
                 // Publication refused (capacity, conflict) or uncertain:
                 // controls remain, nothing was finalized, and a retry
@@ -241,41 +263,49 @@ const decisionJob = (input: DecisionJobInput) =>
                 yield* reportOwner(input, writerRefusalMessage("approve", approved.failure));
                 yield* logDecisionFailure(
                     "approve",
-                    approved.failure._tag === "Discord.BotStorageError"
+                    Schema.is(BotStorageError)(approved.failure)
                         ? `status-${approved.failure.status ?? "unknown"}`
                         : approved.failure._tag,
                 );
+
                 return;
             }
+
             yield* finalizeMessage(input, "approved");
+
             return;
         }
 
         if (payload.state === "rejected") {
             yield* finalizeMessage(input, "rejected");
+
             return;
         }
+
         if (payload.state === "approved") {
             yield* finalizeMessage(input, "approved");
+
             return;
         }
+
         const rejected = yield* Effect.result(input.content.rejectNote(payload.id));
+
         if (Result.isFailure(rejected)) {
             yield* reportOwner(input, writerRefusalMessage("reject", rejected.failure));
-            yield* logDecisionFailure(
-                "reject",
-                rejected.failure._tag === "Discord.BotStorageError"
-                    ? `status-${rejected.failure.status ?? "unknown"}`
-                    : rejected.failure._tag,
-            );
+            // rejectNote fails only with BotStorageError, so its status is always the reason.
+            yield* logDecisionFailure("reject", `status-${rejected.failure.status ?? "unknown"}`);
+
             return;
         }
+
         if (rejected.success === "already-approved") {
             // The durable decision for this id is approval: the message must
             // never display Rejected.
             yield* finalizeMessage(input, "approved");
+
             return;
         }
+
         yield* finalizeMessage(input, "rejected");
     });
 
@@ -296,22 +326,28 @@ export const noteDecisionHandler = Ix.messageComponent(
         const moderation = yield* NoteModeration;
 
         const memberUserId = interaction.member?.user.id ?? interaction.user?.id;
+
         const authorized =
             interaction.guild_id === config.serverId &&
             memberUserId === config.userId &&
             interaction.channel_id === config.notesChannelId &&
             interaction.application_id === config.clientId;
+
         if (!authorized) {
             return ephemeralResponse(PRIVATE_BOT_MESSAGE);
         }
 
-        const parsed = parseNoteCustomId(data.custom_id);
-        if (parsed === null || !isSubmissionId(parsed.id)) {
+        const parsed = Option.filter(parseNoteCustomId(data.custom_id), (candidate) =>
+            isSubmissionId(candidate.id),
+        );
+
+        if (Option.isNone(parsed)) {
             return ephemeralResponse("That moderation request is not valid.");
         }
 
         const webhook = parseDiscordWebhookUrl(Redacted.value(config.notesWebhookUrl));
-        if (webhook === null || interaction.message === undefined) {
+
+        if (Option.isNone(webhook) || interaction.message === undefined) {
             return ephemeralResponse("Moderation is not configured correctly; check the bot logs.");
         }
 
@@ -320,12 +356,14 @@ export const noteDecisionHandler = Ix.messageComponent(
             interactionToken: interaction.token,
             content,
             config,
-            webhook,
-            action: parsed.action,
-            submissionId: parsed.id,
+            webhook: webhook.value,
+            action: parsed.value.action,
+            submissionId: parsed.value.id,
             sourceMessageId: interaction.message.id,
         };
+
         yield* queueJob(moderation.withPermit(decisionJob(input)));
+
         return deferredComponentAck;
     }),
 );
@@ -342,43 +380,54 @@ export const verifyNotesWebhook: Effect.Effect<void, NotesWebhookError, BotConfi
     Effect.gen(function* () {
         const config: BotConfigService = yield* BotConfig;
         const rest: DiscordRestService = yield* DiscordREST;
-        const webhook = parseDiscordWebhookUrl(Redacted.value(config.notesWebhookUrl));
-        if (webhook === null) {
+        const parsedWebhook = parseDiscordWebhookUrl(Redacted.value(config.notesWebhookUrl));
+
+        if (Option.isNone(parsedWebhook)) {
             return yield* new NotesWebhookError({
                 field: "DISCORD_NOTES_WEBHOOK_URL",
                 reason: "unparseable",
             });
         }
+
+        const webhook = parsedWebhook.value;
+
         if (webhook.id !== config.notesWebhookId) {
             return yield* new NotesWebhookError({
                 field: "DISCORD_NOTES_WEBHOOK_ID",
                 reason: "url-id-mismatch",
             });
         }
+
         const fetched = yield* Effect.result(rest.getWebhookByToken(webhook.id, webhook.token));
+
         if (Result.isFailure(fetched)) {
             return yield* new NotesWebhookError({
                 field: "DISCORD_NOTES_WEBHOOK_URL",
                 reason: "unreachable",
             });
         }
+
         const webhookResponse = fetched.success;
+
         const applicationOwned =
             webhookResponse.type === 1 &&
             "application_id" in webhookResponse &&
             webhookResponse.application_id === config.clientId;
+
         if (!applicationOwned) {
             return yield* new NotesWebhookError({
                 field: "DISCORD_NOTES_WEBHOOK_URL",
                 reason: "not-application-owned",
             });
         }
+
         if (webhookResponse.channel_id !== config.notesChannelId) {
             return yield* new NotesWebhookError({
                 field: "DISCORD_NOTES_CHANNEL_ID",
                 reason: "channel-mismatch",
             });
         }
+
         if (!("guild_id" in webhookResponse) || webhookResponse.guild_id !== config.serverId) {
             return yield* new NotesWebhookError({
                 field: "DISCORD_SERVER_ID",

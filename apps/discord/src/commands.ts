@@ -19,10 +19,11 @@
  * modal and autocomplete handlers repeat the check themselves, because they
  * arrive as independent interactions.
  */
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Schedule from "effect/Schedule";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import type * as HttpClient from "effect/http/HttpClient";
 import { DiscordREST, Ix, IxHelpers } from "dfx";
@@ -38,18 +39,19 @@ import { cmsEntryFlow, handleCmsComponent, handleCmsModal, recordsFlow, usesFlow
 import {
     authorizeOwner,
     ephemeralResponse,
-    makePostHandler,
+    postHandlerForkingInto,
     PendingInteractionJob,
     PRIVATE_BOT_MESSAGE,
 } from "./interaction-jobs.ts";
-import { NoteModerationLive, noteDecisionHandler, verifyNotesWebhook } from "./notes.ts";
+import { NoteModeration, noteDecisionHandler, verifyNotesWebhook } from "./notes.ts";
 import { browseNotesFlow, deleteNoteFlow, handleNotesComponent } from "./notes-command.ts";
 import {
     browsePhotosFlow,
     handlePhotosComponent,
-    ImageNormalizerLive,
+    ImageNormalizer,
     uploadPhotoFlow,
 } from "./photos.ts";
+import { superviseForever } from "./supervise.ts";
 
 /** Command synchronization or identity verification refused to start. */
 export class CommandsStartupError extends Schema.TaggedError<CommandsStartupError>()(
@@ -99,14 +101,18 @@ export const commandInvocation = (
     data: Discord.APIApplicationCommandInteraction["data"],
 ): CommandInvocation => {
     const path: Array<string> = [];
+
     let options: ReadonlyArray<Discord.APIApplicationCommandInteractionDataOption> =
         "options" in data ? (data.options ?? []) : [];
+
     while (options.length === 1) {
         const only = options[0];
+
         if (only === undefined || "value" in only) break;
         path.push(only.name);
         options = only.options ?? [];
     }
+
     return { path, options };
 };
 
@@ -115,15 +121,15 @@ export const commandInvocation = (
  * an ATTACHMENT option carries. Numbers and booleans decode as absent.
  */
 const StringValuedOption = Schema.Struct({ value: Schema.String });
+
 const decodeStringValuedOption = Schema.decodeUnknownOption(StringValuedOption);
 
-/** One option's string value, or `null` when it is absent or another type. */
-export const stringOption = (invocation: CommandInvocation, name: string): string | null => {
-    const option = invocation.options.find((candidate) => candidate.name === name);
-    if (option === undefined) return null;
-    const decoded = decodeStringValuedOption(option);
-    return Option.isSome(decoded) ? decoded.value.value : null;
-};
+/** One option's string value, or `None` when it is absent or another type. */
+export const stringOption = (invocation: CommandInvocation, name: string): Option.Option<string> =>
+    Option.fromNullishOr(invocation.options.find((candidate) => candidate.name === name)).pipe(
+        Option.flatMap(decodeStringValuedOption),
+        Option.map((option) => option.value),
+    );
 
 /**
  * The attachment an option points at, read from the interaction's resolved
@@ -134,19 +140,22 @@ export const attachmentOption = (
     interaction: Discord.APIInteraction,
     invocation: CommandInvocation,
     name: string,
-): Discord.AttachmentResponse | null => {
-    const id = stringOption(invocation, name);
-    if (id === null) return null;
-    const resolved = IxHelpers.resolved(interaction);
-    if (Option.isNone(resolved)) return null;
-    return resolved.value.attachments?.[id] ?? null;
-};
+): Option.Option<Discord.AttachmentResponse> =>
+    Option.flatMap(stringOption(invocation, name), (id) =>
+        Option.flatMap(IxHelpers.resolved(interaction), (resolved) =>
+            Option.fromNullishOr(resolved.attachments?.[id]),
+        ),
+    );
 
 /** The three list sections that share the add / edit / remove shapes. */
 type EntryAction = "add" | "edit" | "remove";
 
-const entryAction = (name: string | undefined): EntryAction | null =>
-    name === "add" || name === "edit" || name === "remove" ? name : null;
+const isEntryAction = (name: string): name is EntryAction =>
+    name === "add" || name === "edit" || name === "remove";
+
+/** The entry action a subcommand path starts with, or `None` for any other subcommand. */
+const entryAction = (path: ReadonlyArray<string>): Option.Option<EntryAction> =>
+    Option.filter(Option.fromNullishOr(path[0]), isEntryAction);
 
 // ===========================================================================
 // Command definitions
@@ -165,6 +174,7 @@ const recordsCommand = Ix.guild(
     () =>
         Effect.gen(function* () {
             if (!(yield* authorizeOwner)) return ephemeralResponse(PRIVATE_BOT_MESSAGE);
+
             return yield* recordsFlow(yield* Ix.Interaction);
         }),
 );
@@ -174,6 +184,7 @@ const usesCommand = Ix.guild(
     () =>
         Effect.gen(function* () {
             if (!(yield* authorizeOwner)) return ephemeralResponse(PRIVATE_BOT_MESSAGE);
+
             return yield* usesFlow(yield* Ix.Interaction);
         }),
 );
@@ -187,9 +198,11 @@ const experienceCommand = Ix.guild(
     (helper) =>
         Effect.gen(function* () {
             if (!(yield* authorizeOwner)) return ephemeralResponse(PRIVATE_BOT_MESSAGE);
-            const action = entryAction(commandInvocation(helper.data).path[0]);
-            if (action === null) return UNKNOWN_SUBCOMMAND;
-            return yield* cmsEntryFlow(yield* Ix.Interaction, "experience", action);
+            const action = entryAction(commandInvocation(helper.data).path);
+
+            if (Option.isNone(action)) return UNKNOWN_SUBCOMMAND;
+
+            return yield* cmsEntryFlow(yield* Ix.Interaction, "experience", action.value);
         }),
 );
 
@@ -202,9 +215,11 @@ const factsCommand = Ix.guild(
     (helper) =>
         Effect.gen(function* () {
             if (!(yield* authorizeOwner)) return ephemeralResponse(PRIVATE_BOT_MESSAGE);
-            const action = entryAction(commandInvocation(helper.data).path[0]);
-            if (action === null) return UNKNOWN_SUBCOMMAND;
-            return yield* cmsEntryFlow(yield* Ix.Interaction, "facts", action);
+            const action = entryAction(commandInvocation(helper.data).path);
+
+            if (Option.isNone(action)) return UNKNOWN_SUBCOMMAND;
+
+            return yield* cmsEntryFlow(yield* Ix.Interaction, "facts", action.value);
         }),
 );
 
@@ -217,10 +232,11 @@ const appsCommand = Ix.guild(
     (helper) =>
         Effect.gen(function* () {
             if (!(yield* authorizeOwner)) return ephemeralResponse(PRIVATE_BOT_MESSAGE);
-            const invocation = commandInvocation(helper.data);
-            const action = entryAction(invocation.path[0]);
-            if (action === null) return UNKNOWN_SUBCOMMAND;
-            return yield* cmsEntryFlow(yield* Ix.Interaction, "apps", action);
+            const action = entryAction(commandInvocation(helper.data).path);
+
+            if (Option.isNone(action)) return UNKNOWN_SUBCOMMAND;
+
+            return yield* cmsEntryFlow(yield* Ix.Interaction, "apps", action.value);
         }),
 );
 
@@ -233,9 +249,11 @@ const openSourceCommand = Ix.guild(
     (helper) =>
         Effect.gen(function* () {
             if (!(yield* authorizeOwner)) return ephemeralResponse(PRIVATE_BOT_MESSAGE);
-            const action = entryAction(commandInvocation(helper.data).path[0]);
-            if (action === null) return UNKNOWN_SUBCOMMAND;
-            return yield* cmsEntryFlow(yield* Ix.Interaction, "opensource", action);
+            const action = entryAction(commandInvocation(helper.data).path);
+
+            if (Option.isNone(action)) return UNKNOWN_SUBCOMMAND;
+
+            return yield* cmsEntryFlow(yield* Ix.Interaction, "opensource", action.value);
         }),
 );
 
@@ -248,9 +266,11 @@ const socialsCommand = Ix.guild(
     (helper) =>
         Effect.gen(function* () {
             if (!(yield* authorizeOwner)) return ephemeralResponse(PRIVATE_BOT_MESSAGE);
-            const action = entryAction(commandInvocation(helper.data).path[0]);
-            if (action === null) return UNKNOWN_SUBCOMMAND;
-            return yield* cmsEntryFlow(yield* Ix.Interaction, "socials", action);
+            const action = entryAction(commandInvocation(helper.data).path);
+
+            if (Option.isNone(action)) return UNKNOWN_SUBCOMMAND;
+
+            return yield* cmsEntryFlow(yield* Ix.Interaction, "socials", action.value);
         }),
 );
 
@@ -300,17 +320,25 @@ const photosCommand = Ix.guild(
             if (!(yield* authorizeOwner)) return ephemeralResponse(PRIVATE_BOT_MESSAGE);
             const interaction = yield* Ix.Interaction;
             const invocation = commandInvocation(helper.data);
-            const value = stringOption(invocation, "tag");
-            const tag = PHOTO_TAGS.find((candidate) => candidate === value) ?? null;
-            if (tag === null) return MISSING_OPTION;
+
+            const tag = Option.flatMap(stringOption(invocation, "tag"), (value) =>
+                Option.fromNullishOr(PHOTO_TAGS.find((candidate) => candidate === value)),
+            );
+
+            if (Option.isNone(tag)) return MISSING_OPTION;
+
             if (invocation.path[0] === "upload") {
                 const attachment = attachmentOption(interaction, invocation, "image");
-                if (attachment === null) return MISSING_ATTACHMENT;
-                return yield* uploadPhotoFlow(interaction, tag, attachment);
+
+                if (Option.isNone(attachment)) return MISSING_ATTACHMENT;
+
+                return yield* uploadPhotoFlow(interaction, tag.value, attachment.value);
             }
+
             if (invocation.path[0] === "browse") {
-                return yield* browsePhotosFlow(interaction, tag);
+                return yield* browsePhotosFlow(interaction, tag.value);
             }
+
             return UNKNOWN_SUBCOMMAND;
         }),
 );
@@ -345,11 +373,17 @@ const notesCommand = Ix.guild(
             if (!(yield* authorizeOwner)) return ephemeralResponse(PRIVATE_BOT_MESSAGE);
             const interaction = yield* Ix.Interaction;
             const invocation = commandInvocation(helper.data);
+
             if (invocation.path[0] === "list") return yield* browseNotesFlow(interaction);
+
             if (invocation.path[0] === "delete") {
                 const id = stringOption(invocation, "id");
-                return id === null ? MISSING_OPTION : yield* deleteNoteFlow(interaction, id);
+
+                return Option.isNone(id)
+                    ? MISSING_OPTION
+                    : yield* deleteNoteFlow(interaction, id.value);
             }
+
             return UNKNOWN_SUBCOMMAND;
         }),
 );
@@ -388,16 +422,19 @@ type DefinitionServices =
     typeof commandDefinitions extends Ix.InteractionBuilder<infer R, infer _E, infer _TE>
         ? R
         : never;
+
 type DefinitionError =
     typeof commandDefinitions extends Ix.InteractionBuilder<infer _R, infer E, infer _TE>
         ? E
         : never;
+
 type DefinitionTransformError =
     typeof commandDefinitions extends Ix.InteractionBuilder<infer _R, infer _E, infer TE>
         ? TE
         : never;
 
 type HandlerServices = DefinitionServices | DiscordREST | Ix.Interaction;
+
 type HandlerError = DefinitionTransformError | DefinitionNotFound;
 
 // ===========================================================================
@@ -405,13 +442,18 @@ type HandlerError = DefinitionTransformError | DefinitionNotFound;
 // ===========================================================================
 
 /** The HTTP status a dfx REST failure carries, when a response was received. */
-const restStatus = (error: DiscordRESTError): number | null => error.response?.status ?? null;
+const restStatus = (error: DiscordRESTError): Option.Option<number> =>
+    Option.fromNullishOr(error.response?.status);
 
-/** The status suffix a sanitized log line or startup reason carries. */
-const statusSuffix = (error: DiscordRESTError): string => {
-    const status = restStatus(error);
-    return status === null ? "" : ` (HTTP ${status})`;
-};
+/**
+ * The status suffix a sanitized log line or startup reason carries. dfx REST errors also hold the
+ * authenticated request and the raw response, so nothing but the status leaves this function.
+ */
+export const statusSuffix = (error: DiscordRESTError): string =>
+    Option.match(restStatus(error), {
+        onNone: () => "",
+        onSome: (status) => ` (HTTP ${status})`,
+    });
 
 /**
  * Verify the authenticated application matches the configured client id.
@@ -421,6 +463,7 @@ const statusSuffix = (error: DiscordRESTError): string => {
 const verifyApplication = Effect.gen(function* () {
     const config = yield* BotConfig;
     const rest = yield* DiscordREST;
+
     const application = yield* rest.getMyApplication().pipe(
         Effect.mapError(
             (error) =>
@@ -430,6 +473,7 @@ const verifyApplication = Effect.gen(function* () {
                 }),
         ),
     );
+
     if (application.id !== config.clientId) {
         return yield* new CommandsStartupError({
             stage: "DISCORD_BOT_CLIENT_ID",
@@ -449,20 +493,24 @@ const verifyApplication = Effect.gen(function* () {
  */
 export const syncConfiguredGuild = Effect.gen(function* () {
     const config = yield* BotConfig;
+
     const outcome = yield* Effect.result(
         commandDefinitions.syncGuild(config.clientId, config.serverId),
     );
-    if (outcome._tag === "Success") {
+
+    if (Result.isSuccess(outcome)) {
         const rest = yield* DiscordREST;
+
         const channel = yield* rest.getChannel(config.notesChannelId).pipe(
             Effect.mapError(
-                () =>
+                (error) =>
                     new CommandsStartupError({
                         stage: "DISCORD_NOTES_CHANNEL_ID",
-                        reason: "the review channel could not be read",
+                        reason: `the review channel could not be read${statusSuffix(error)}`,
                     }),
             ),
         );
+
         if (
             channel.type !== 0 ||
             !("guild_id" in channel) ||
@@ -473,16 +521,21 @@ export const syncConfiguredGuild = Effect.gen(function* () {
                 reason: "must be a text channel inside DISCORD_SERVER_ID",
             });
         }
+
         return;
     }
+
     const status = restStatus(outcome.failure);
-    if (status === 403 || status === 404) {
+
+    if (Option.exists(status, (code) => code === 403 || code === 404)) {
         yield* Effect.logWarning(
             "Commands: the bot is not installed in the configured guild yet; " +
                 "invite it and the commands register on GUILD_CREATE",
         );
+
         return;
     }
+
     yield* Effect.logError(
         `Commands: registering the guild commands failed${statusSuffix(outcome.failure)}`,
     );
@@ -526,11 +579,13 @@ export const CommandsLive: Layer.Layer<
         // Jobs are forked here, not in the per-interaction scope dfx closes
         // as soon as the response POST returns.
         const appScope = yield* Effect.scope;
-        const forkQueuedJob = makePostHandler(appScope);
+        const forkQueuedJob = postHandlerForkingInto(appScope);
+
         const postHandler = (
             respond: Effect.Effect<void, HandlerError, HandlerServices>,
         ): Effect.Effect<void, never, Exclude<HandlerServices, PendingInteractionJob>> =>
             forkQueuedJob(respond);
+
         // Explicit type arguments: dfx infers `run`'s parameters from the
         // post-handler alone, and its `R | DiscordREST | Interaction` shape
         // would otherwise subtract services the definitions genuinely need.
@@ -543,14 +598,18 @@ export const CommandsLive: Layer.Layer<
         >(postHandler)(commandDefinitions).pipe(Effect.provideService(interactionsSync, false));
 
         yield* Effect.forkScoped(
-            interactions.pipe(
+            superviseForever(interactions, (cause) =>
                 // dfx REST errors carry the authenticated request and the raw
                 // response, so only a sanitized status reaches the log.
-                Effect.tapError((error) =>
-                    Effect.logError(`Commands: the interaction loop failed${statusSuffix(error)}`),
-                ),
-                Effect.retry(Schedule.spaced("5 seconds")),
-                // Only a defect reaches this: retries above are unbounded.
+                Option.match(Cause.findErrorOption(cause), {
+                    onNone: () => Effect.void,
+                    onSome: (error) =>
+                        Effect.logError(
+                            `Commands: the interaction loop failed${statusSuffix(error)}`,
+                        ),
+                }),
+            ).pipe(
+                // Only a defect reaches this: typed failures restart above.
                 Effect.catchCause(() =>
                     Effect.logError("Commands: the interaction loop ended unexpectedly"),
                 ),
@@ -570,4 +629,4 @@ export const CommandsLive: Layer.Layer<
             ),
         );
     }),
-).pipe(Layer.provide(Layer.mergeAll(ImageNormalizerLive, NoteModerationLive)));
+).pipe(Layer.provide(Layer.mergeAll(ImageNormalizer.layer, NoteModeration.layer)));

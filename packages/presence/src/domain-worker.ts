@@ -29,6 +29,7 @@ export default class PortfolioBackend extends Cloudflare.Worker<PortfolioBackend
     "PortfolioBackend",
     Effect.gen(function* () {
         const snapshots = yield* Snapshots;
+
         return {
             main: import.meta.url,
             compatibility: { flags: ["nodejs_compat"] },
@@ -50,6 +51,7 @@ export default class PortfolioBackend extends Cloudflare.Worker<PortfolioBackend
     Effect.gen(function* () {
         const api = yield* PortfolioApi;
         const env = yield* PortfolioEnvironment;
+
         const httpServices = Context.make(PortfolioEnvironment, env).pipe(
             Context.add(CmsContentService, yield* CmsContentService),
             Context.add(PortfolioMigration, yield* PortfolioMigration),
@@ -60,17 +62,23 @@ export default class PortfolioBackend extends Cloudflare.Worker<PortfolioBackend
             Context.add(PresenceService, yield* PresenceService),
             Context.add(WeatherService, yield* WeatherService),
         );
+
         return {
             fetch: Effect.gen(function* () {
                 const current = yield* HttpServerRequest.HttpServerRequest;
+
                 const request = yield* HttpServerRequest.toWeb(current).pipe(
                     Effect.mapError((reason) => new HttpServerError.HttpServerError({ reason })),
                 );
+
                 const path = new URL(request.url).pathname;
+
                 if (path === "/presence") {
                     if (request.method !== "GET") return HttpServerResponse.empty({ status: 405 });
+
                     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket")
                         return HttpServerResponse.empty({ status: 426 });
+
                     const response = yield* Effect.tryPromise({
                         try: () =>
                             env.PRESENCE.get(env.PRESENCE.idFromName(PRESENCE_OBJECT_NAME)).fetch(
@@ -83,32 +91,39 @@ export default class PortfolioBackend extends Cloudflare.Worker<PortfolioBackend
                             onSuccess: (response) => response,
                         }),
                     );
+
                     return HttpServerResponse.setBody(
                         HttpServerResponse.empty({ status: response.status }),
                         HttpBody.raw(response),
                     );
                 }
+
                 if (path === "/api/domain" || path.startsWith("/api/domain/")) {
                     if (request.method === "OPTIONS")
                         return HttpServerResponse.empty({
                             status: 204,
                             headers: publicCorsHeaders,
                         });
+
                     if (request.method !== "POST" && request.method !== "GET")
                         return HttpServerResponse.empty({
                             status: 405,
                             headers: publicCorsHeaders,
                         });
+
                     if (request.method === "POST") {
                         const result = yield* Effect.result(readRequestBody(request, 16 * 1024));
+
                         if (Result.isFailure(result))
                             return HttpServerResponse.fromWeb(errorResponse(result.failure));
+
                         const buffered = new Request(request.url, {
                             method: request.method,
                             headers: request.headers,
                             body: result.success,
                             signal: request.signal,
                         });
+
                         return yield* api.fetch.pipe(
                             Effect.provideService(
                                 HttpServerRequest.HttpServerRequest,
@@ -119,12 +134,14 @@ export default class PortfolioBackend extends Cloudflare.Worker<PortfolioBackend
                             ),
                         );
                     }
+
                     return yield* api.fetch.pipe(
                         Effect.map((response) =>
                             HttpServerResponse.setHeaders(response, publicCorsHeaders),
                         ),
                     );
                 }
+
                 return HttpServerResponse.fromWeb(
                     yield* handlePortfolioHttp(request).pipe(Effect.provideContext(httpServices)),
                 );

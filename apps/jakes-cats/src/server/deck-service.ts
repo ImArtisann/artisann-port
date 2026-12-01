@@ -8,6 +8,7 @@
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Random from "effect/Random";
 import * as Schema from "effect/Schema";
 import { collectPhotos, photoKey, photoUrl, readPhotos } from "@artisann-port/presence/photos";
@@ -20,12 +21,13 @@ import {
     type LeaderboardEntry,
     type LeaderboardPayload,
     type PhotoDetail,
-} from "../contracts.ts";
+} from "#domain/Contracts";
 import type { PhotosR2ReadBinding } from "../env.ts";
 import { HeartsService } from "./hearts-service.ts";
 
 export class DeckError extends Schema.TaggedError<DeckError>()("Deck.Error", {
     operation: Schema.Literals(["deck.read", "leaderboard.read", "photo.read"]),
+    cause: Schema.optional(Schema.Defect()),
 }) {}
 
 /** The requested id names no managed cat photo present in the bucket. */
@@ -59,26 +61,26 @@ export interface DeckOperations {
     ) => Effect.Effect<PhotoDetail, DeckError | PhotoNotFound>;
 }
 
-export class DeckService extends Context.Service<DeckService, DeckOperations>()("Deck.Service") {}
-
 /** Fisher–Yates over Effect's Random, so the order is uniform and reproducible. */
 const shuffle = Effect.fn("Deck.shuffle")(function* <A>(items: ReadonlyArray<A>) {
     const shuffled = [...items];
+
     for (let index = shuffled.length - 1; index > 0; index--) {
         const target = yield* Random.nextIntBetween(0, index);
         const held = shuffled[index];
         const displaced = shuffled[target];
+
         if (held === undefined || displaced === undefined) continue;
         shuffled[index] = displaced;
         shuffled[target] = held;
     }
+
     return shuffled;
 });
 
 /** Native R2 + D1-backed deck. Acquisition captures bindings and config values. */
-export const DeckLive = Layer.effect(
-    DeckService,
-    Effect.gen(function* () {
+export class DeckService extends Context.Service<DeckService, DeckOperations>()("Deck.Service", {
+    make: Effect.gen(function* () {
         const binding = yield* PhotosBinding;
         const config = yield* PhotosConfig;
         const hearts = yield* HeartsService;
@@ -87,16 +89,26 @@ export const DeckLive = Layer.effect(
         const listManaged = (operation: DeckError["operation"]) =>
             collectPhotos(SITE_PHOTO_TAG, (cursor) =>
                 readPhotos(binding, SITE_PHOTO_TAG, cursor, config.assetsHost),
-            ).pipe(Effect.mapError(() => new DeckError({ operation })));
+            ).pipe(Effect.mapError((error) => new DeckError({ operation, cause: error })));
 
         const shuffled = Effect.fn("Deck.shuffled")(function* (visitorId: string) {
             const photos = yield* listManaged("deck.read");
+
             const counts = yield* hearts
                 .countsFor(SITE_PHOTO_TAG)
-                .pipe(Effect.mapError(() => new DeckError({ operation: "deck.read" })));
+                .pipe(
+                    Effect.mapError(
+                        (error) => new DeckError({ operation: "deck.read", cause: error }),
+                    ),
+                );
+
             const hearted = yield* hearts
                 .heartedBy(visitorId)
-                .pipe(Effect.mapError(() => new DeckError({ operation: "deck.read" })));
+                .pipe(
+                    Effect.mapError(
+                        (error) => new DeckError({ operation: "deck.read", cause: error }),
+                    ),
+                );
 
             const deck: DeckPhoto[] = photos.map((photo) => ({
                 key: photo.key,
@@ -110,12 +122,22 @@ export const DeckLive = Layer.effect(
 
         const leaderboard = Effect.fn("Deck.leaderboard")(function* (visitorId: string) {
             const photos = yield* listManaged("leaderboard.read");
+
             const counts = yield* hearts
                 .countsFor(SITE_PHOTO_TAG)
-                .pipe(Effect.mapError(() => new DeckError({ operation: "leaderboard.read" })));
+                .pipe(
+                    Effect.mapError(
+                        (error) => new DeckError({ operation: "leaderboard.read", cause: error }),
+                    ),
+                );
+
             const hearted = yield* hearts
                 .heartedBy(visitorId)
-                .pipe(Effect.mapError(() => new DeckError({ operation: "leaderboard.read" })));
+                .pipe(
+                    Effect.mapError(
+                        (error) => new DeckError({ operation: "leaderboard.read", cause: error }),
+                    ),
+                );
 
             // Rank only photos still in the bucket: a deleted leader drops out
             // before the limit, never consuming a slot a live photo could take.
@@ -142,27 +164,46 @@ export const DeckLive = Layer.effect(
         });
 
         const detail = Effect.fn("Deck.detail")(function* (id: string, visitorId: string) {
-            const key = photoKey(SITE_PHOTO_TAG, id);
-            if (key === null) return yield* new PhotoNotFound({ id });
+            const keyOption = photoKey(SITE_PHOTO_TAG, id);
+
+            if (Option.isNone(keyOption)) return yield* new PhotoNotFound({ id });
+            const key = keyOption.value;
 
             const object = yield* Effect.tryPromise({
                 try: () => binding.head(key),
                 catch: () => new DeckError({ operation: "photo.read" }),
             });
+
             if (object === null) return yield* new PhotoNotFound({ id });
 
-            const url = photoUrl(key, config.assetsHost);
-            if (url === null) return yield* new DeckError({ operation: "photo.read" });
+            const urlOption = photoUrl(key, config.assetsHost);
+
+            if (Option.isNone(urlOption)) return yield* new DeckError({ operation: "photo.read" });
+            const url = urlOption.value;
 
             const counts = yield* hearts
                 .countsFor(SITE_PHOTO_TAG)
-                .pipe(Effect.mapError(() => new DeckError({ operation: "photo.read" })));
+                .pipe(
+                    Effect.mapError(
+                        (error) => new DeckError({ operation: "photo.read", cause: error }),
+                    ),
+                );
+
             const hearted = yield* hearts
                 .heartedBy(visitorId)
-                .pipe(Effect.mapError(() => new DeckError({ operation: "photo.read" })));
+                .pipe(
+                    Effect.mapError(
+                        (error) => new DeckError({ operation: "photo.read", cause: error }),
+                    ),
+                );
+
             const comments = yield* hearts
                 .commentsFor(key, MAX_COMMENTS_PER_PHOTO, visitorId)
-                .pipe(Effect.mapError(() => new DeckError({ operation: "photo.read" })));
+                .pipe(
+                    Effect.mapError(
+                        (error) => new DeckError({ operation: "photo.read", cause: error }),
+                    ),
+                );
 
             return {
                 photo: {
@@ -177,4 +218,6 @@ export const DeckLive = Layer.effect(
 
         return { shuffled, leaderboard, detail };
     }),
-);
+}) {
+    static readonly layer = Layer.effect(this, this.make);
+}

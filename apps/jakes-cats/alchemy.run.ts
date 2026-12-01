@@ -17,9 +17,11 @@ export default Alchemy.Stack(
         const stage = yield* Alchemy.Stage;
         const likes = yield* Likes;
         const backend = yield* CatsBackend;
+
         const bucketName = yield* Config.NonEmptyString("ASSETS_BUCKET_NAME").pipe(
             Config.withDefault(DEFAULT_ASSETS_BUCKET_NAME),
         );
+
         yield* backend.bind("photos:r2", {
             bindings: [{ type: "r2_bucket", name: "PHOTOS", bucketName }],
         });
@@ -33,17 +35,22 @@ export default Alchemy.Stack(
                 },
             ],
         });
+
         const websiteProps = {
             rootDir: fileURLToPath(new URL(".", import.meta.url)),
             env: { CATS: backend },
             assets: { runWorkerFirst: ["/api/*"] },
+            // vite.config.ts builds the Worker in its own environment, beside the page renderer.
+            viteEnvironments: { entry: "worker" },
         };
+
         const website = yield* Cloudflare.Website.Vite(
             "Website",
             stage === "prod"
                 ? { ...websiteProps, domain: { name: "jakes.cat", aliases: ["www.jakes.cat"] } }
                 : websiteProps,
         );
+
         return {
             url: website.url,
             backendUrl: backend.url,

@@ -8,26 +8,32 @@ export default Alchemy.Stack(
     { providers: Cloudflare.providers(), state: Cloudflare.state() },
     Effect.gen(function* () {
         const stage = yield* Alchemy.Stage;
+
         const zoneId =
             stage === "prod"
                 ? yield* Effect.gen(function* () {
                       const { accountId } = yield* yield* Cloudflare.CloudflareEnvironment;
+
                       const zone = yield* Cloudflare.Zone.findZoneByName({
                           accountId,
                           name: "artisann.dev",
                       }).pipe(Effect.orDie);
+
                       if (!zone) {
                           return yield* Effect.die(
                               new Error('Cloudflare zone "artisann.dev" was not found'),
                           );
                       }
+
                       return zone.id;
                   })
                 : undefined;
+
         const backend = yield* Cloudflare.Worker.ref("PortfolioBackend", {
             stack: "ArtisannPortfolioPresence",
             stage,
         });
+
         const website = yield* Cloudflare.Website.Foldkit("Website", {
             rootDir: "apps/web",
             memo: {
@@ -56,6 +62,7 @@ export default Alchemy.Stack(
             const zone: Pick<Cloudflare.Zone.Zone, "zoneId"> = {
                 zoneId: Output.literal(zoneId),
             };
+
             yield* Cloudflare.Ruleset.Ruleset("ApexToWww", {
                 // SAFETY: Ruleset reads only zoneId; do not own the existing zone.
                 zone: zone as Cloudflare.Zone.Zone,

@@ -9,11 +9,13 @@ export class ContentImportConflict extends Domain.Rejection("ContentImportConfli
     expectedSequence: Revision,
     actualSequence: Revision,
 }) {}
+
 export class LegacyContentImported extends Domain.Event("LegacyContentImported", {
     snapshot: ContentSnapshot,
     epoch: Schema.NonEmptyString,
     sequence: Revision,
 }) {}
+
 export class ImportContent extends Domain.Command("ImportContent", {
     target: SiteContentId,
     middleware: [PortfolioAuthority],

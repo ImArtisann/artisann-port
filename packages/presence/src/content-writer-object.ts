@@ -32,6 +32,7 @@
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
@@ -42,6 +43,7 @@ import {
     MAX_NOTES,
     SiteContent,
 } from "@artisann-port/portfolio-domain/content";
+import type { ContentDecision } from "@artisann-port/portfolio-domain/content/content-state";
 import {
     encodeContentDocument,
     PROJECTION_RETRY_MS,
@@ -60,15 +62,22 @@ import {
 import {
     ContentSourceJournal,
     ContentMigrationFailure,
+    type ContentDecisionPage,
     type ContentMigrationResult,
 } from "./content-migration-source.ts";
+import type { EffectRunner } from "./effect-runner.ts";
 
 /** Internal storage keys. Marker payloads hold only the id and the decision. */
 const STATE_KEY = "state";
+
 const REJECTION_MARKER_PREFIX = "rejected:";
+
 const REJECTION_MARKER_TOMBSTONE = "rejected";
+
 const DELETED_MARKER_PREFIX = "deleted:";
+
 const DELETED_MARKER_TOMBSTONE = "deleted";
+
 const equivalentNotes = Schema.toEquivalence(SiteContent.fields.notes);
 
 /** The persisted form: the encoded document plus its projection bookkeeping. */
@@ -88,17 +97,46 @@ type Projection = "accepted" | "uncertain" | "failed";
 type WriterOutcome = ContentWriterResult | { readonly error: ContentWriterErrorKind };
 
 /**
+ * A native storage or KV call rejected. Nothing catches it: like the defect it
+ * replaces, it fails the whole invocation.
+ */
+class ContentWriterStorageFailure extends Schema.TaggedError<ContentWriterStorageFailure>()(
+    "ContentWriterStorageFailure",
+    { operation: Schema.String },
+) {}
+
+function native<A>(operation: string, evaluate: () => Promise<A>) {
+    return Effect.tryPromise({
+        try: evaluate,
+        catch: () => new ContentWriterStorageFailure({ operation }),
+    });
+}
+
+/** A storage call inside a journal transaction, whose failures are migration failures. */
+function transactional<A>(evaluate: () => Promise<A>) {
+    return Effect.tryPromise({
+        try: evaluate,
+        catch: () => new ContentMigrationFailure({ reason: "unavailable" }),
+    });
+}
+
+/**
  * A strictly increasing ISO timestamp for an authority commit: never equal to
  * or behind the document's previous `updatedAt`, whatever the clock does.
  */
-function nextUpdatedAt(previous: string | null, now: number): string {
-    const previousMs = previous === null ? Number.NEGATIVE_INFINITY : Date.parse(previous);
+function nextUpdatedAt(previous: Option.Option<string>, now: number): string {
+    const previousMs = Option.match(previous, {
+        onNone: () => Number.NEGATIVE_INFINITY,
+        onSome: Date.parse,
+    });
+
     const ms = Number.isNaN(previousMs) || now > previousMs ? now : previousMs + 1;
+
     return DateTime.formatIso(DateTime.makeUnsafe(ms));
 }
 
 export class ContentWriterController {
-    private canonicalDocument: string | undefined;
+    private canonicalDocument = Option.none<string>();
     private readonly lock = Semaphore.makeUnsafe(1);
     private readonly journal: ContentSourceJournal;
     /**
@@ -106,17 +144,18 @@ export class ContentWriterController {
      * never starts while a previous one is unsettled, whatever its response
      * deadline said.
      */
-    private inFlightWrite: Promise<"accepted" | "failed"> | null = null;
+    private inFlightWrite = Option.none<Promise<"accepted" | "failed">>();
 
     constructor(
         private readonly doState: DurableObjectStateLike,
         private readonly env: ContentWriterEnv,
+        private readonly runPromise: EffectRunner,
     ) {
         this.journal = new ContentSourceJournal(doState.storage);
     }
 
     private run<A, E>(effect: Effect.Effect<A, E>): Promise<A> {
-        return Effect.runPromise(this.lock.withPermits(1)(effect));
+        return this.runPromise(this.lock.withPermits(1)(effect));
     }
 
     private migration<A, E>(effect: Effect.Effect<A, E>): Promise<ContentMigrationResult<A>> {
@@ -136,10 +175,12 @@ export class ContentWriterController {
     getState(): Promise<ContentWriterState> {
         return this.run(this.serveState());
     }
+
     migrationPrepare(epoch: string) {
         return this.migration(
             Effect.gen({ self: this }, function* () {
                 yield* this.ensureState();
+
                 return yield* this.journal.prepare(epoch);
             }),
         );
@@ -149,6 +190,7 @@ export class ContentWriterController {
         return this.migration(
             Effect.gen({ self: this }, function* () {
                 yield* this.ensureState();
+
                 return yield* this.journal.status;
             }),
         );
@@ -162,7 +204,7 @@ export class ContentWriterController {
         return this.migration(this.journal.entries(after, take));
     }
 
-    migrationDecisions(after: string | null, take: number) {
+    migrationDecisions(after: ContentDecisionPage["cursor"], take: number) {
         return this.migration(this.journal.decisions(after, take));
     }
 
@@ -171,9 +213,15 @@ export class ContentWriterController {
             Effect.gen({ self: this }, function* () {
                 yield* this.pump();
                 const current = yield* this.readStored();
-                if (current === undefined || current.dirty || this.inFlightWrite !== null) {
+
+                if (
+                    Option.isNone(current) ||
+                    current.value.dirty ||
+                    Option.isSome(this.inFlightWrite)
+                ) {
                     return yield* new ContentMigrationFailure({ reason: "unavailable" });
                 }
+
                 return yield* this.journal.fence(epoch, sequence);
             }),
         );
@@ -195,6 +243,7 @@ export class ContentWriterController {
     private serveState() {
         return Effect.gen({ self: this }, function* () {
             const stored = yield* this.ensureState();
+
             return yield* this.toWriterState(stored);
         });
     }
@@ -202,9 +251,13 @@ export class ContentWriterController {
     private applyAction(action: ContentWriterAction) {
         return Effect.gen({ self: this }, function* () {
             if (!(yield* this.journal.isLegacy)) return error("unavailable");
+
             if (action.action === "replace") return yield* this.replace(action);
+
             if (action.action === "approve") return yield* this.approve(action);
+
             if (action.action === "delete") return yield* this.deleteNote(action);
+
             return yield* this.reject(action);
         });
     }
@@ -213,18 +266,23 @@ export class ContentWriterController {
     private replace(action: ReplaceAction) {
         return Effect.gen({ self: this }, function* () {
             const stored = yield* this.ensureState();
+
             if (action.revision !== stored.revision) return error("conflict");
             const current = yield* this.decode(stored.document);
+
             if (!equivalentNotes(action.content.notes, current.notes)) {
                 // The notes list belongs to the moderation flow alone; a CMS edit
                 // that would alter it is a caller bug, not a partial write.
                 return error("validation");
             }
+
             const now = yield* Clock.currentTimeMillis;
+
             const document = yield* this.encode({
                 ...action.content,
-                updatedAt: nextUpdatedAt(current.updatedAt, now),
+                updatedAt: nextUpdatedAt(Option.fromNullOr(current.updatedAt), now),
             });
+
             return yield* this.commit(
                 {
                     revision: stored.revision + 1,
@@ -240,48 +298,64 @@ export class ContentWriterController {
     private approve(action: ApproveAction) {
         return Effect.gen({ self: this }, function* () {
             const stored = yield* this.ensureState();
-            const marker = yield* Effect.promise(() =>
+
+            const marker = yield* native("storage.get", () =>
                 this.doState.storage.get<{
                     readonly id: string;
                     readonly decision: string;
                 }>(REJECTION_MARKER_PREFIX + action.id),
             );
-            if (marker !== undefined) {
+
+            if (Option.isSome(marker)) {
                 // A rejected submission is final: answered without publishing,
                 // without mutating anything.
                 return yield* this.respond("already-rejected", stored);
             }
-            const deleted = yield* Effect.promise(() =>
+
+            const deleted = yield* native("storage.get", () =>
                 this.doState.storage.get<{
                     readonly id: string;
                     readonly decision: string;
                 }>(DELETED_MARKER_PREFIX + action.id),
             );
-            if (deleted !== undefined) {
+
+            if (Option.isSome(deleted)) {
                 // A deleted note is final: a stale or retried approval of its id
                 // must never append it back to the document.
                 return yield* this.respond("not-found", stored);
             }
+
             const content = yield* this.decode(stored.document);
             const existing = content.notes.find((note) => note.id === action.id);
+
             if (existing !== undefined) {
                 if (!sameNoteContent(existing, action)) return error("validation");
+
                 // Publication state is only claimed once the mirror is confirmed:
                 // a failed or uncertain projection keeps the decision pending.
                 if (stored.dirty) {
                     yield* this.pump();
                     const after = yield* this.readStored();
-                    if (after === undefined || after.dirty) return error("unavailable");
+
+                    if (Option.isNone(after) || after.value.dirty) return error("unavailable");
                 }
+
                 const latest = yield* this.readStored();
-                return yield* this.respond("already-approved", latest ?? stored);
+
+                return yield* this.respond(
+                    "already-approved",
+                    Option.getOrElse(latest, () => stored),
+                );
             }
+
             if (content.notes.length >= MAX_NOTES) {
                 // Capacity is reported, never silently evicted: the submission
                 // stays pending in the Discord inbox.
                 return error("capacity");
             }
+
             const now = yield* Clock.currentTimeMillis;
+
             const document = yield* this.encode({
                 ...content,
                 notes: [
@@ -294,8 +368,9 @@ export class ContentWriterController {
                         approvedAt: DateTime.formatIso(DateTime.makeUnsafe(now)),
                     },
                 ],
-                updatedAt: nextUpdatedAt(content.updatedAt, now),
+                updatedAt: nextUpdatedAt(Option.fromNullOr(content.updatedAt), now),
             });
+
             return yield* this.commit(
                 {
                     revision: stored.revision + 1,
@@ -312,17 +387,22 @@ export class ContentWriterController {
         return Effect.gen({ self: this }, function* () {
             const stored = yield* this.ensureState();
             const content = yield* this.decode(stored.document);
+
             if (!content.notes.some((note) => note.id === action.id)) {
                 // A prior deletion may still be visible in the unconfirmed mirror.
                 if (stored.dirty) return error("unavailable");
+
                 return yield* this.respond("not-found", stored);
             }
+
             const now = yield* Clock.currentTimeMillis;
+
             const document = yield* this.encode({
                 ...content,
                 notes: content.notes.filter((note) => note.id !== action.id),
-                updatedAt: nextUpdatedAt(content.updatedAt, now),
+                updatedAt: nextUpdatedAt(Option.fromNullOr(content.updatedAt), now),
             });
+
             const result = yield* this.commit(
                 {
                     revision: stored.revision + 1,
@@ -331,8 +411,9 @@ export class ContentWriterController {
                     dirty: true,
                 },
                 "deleted",
-                { id: action.id },
+                Option.some({ id: action.id }),
             );
+
             return result;
         });
     }
@@ -340,34 +421,43 @@ export class ContentWriterController {
     private reject(action: { action: "reject"; id: string }) {
         return Effect.gen({ self: this }, function* () {
             const stored = yield* this.ensureState();
-            const marker = yield* Effect.promise(() =>
+
+            const marker = yield* native("storage.get", () =>
                 this.doState.storage.get<{
                     readonly id: string;
                     readonly decision: string;
                 }>(REJECTION_MARKER_PREFIX + action.id),
             );
-            if (marker !== undefined) {
+
+            if (Option.isSome(marker)) {
                 return yield* this.respond("already-rejected", stored);
             }
+
             const content = yield* this.decode(stored.document);
+
             if (content.notes.some((note) => note.id === action.id)) {
                 // Authoritative content wins over any stale interaction: the
                 // review message may have been updated already. Refused as a
                 // success outcome, never retroactively applied.
                 if (stored.dirty) return error("unavailable");
+
                 return yield* this.respond("already-approved", stored);
             }
+
+            const rejection: ContentDecision = { id: action.id, decision: "rejected" };
+
             // Persist only the decision — never the visitor text.
             yield* this.journal.write(
                 (storage) =>
-                    Effect.promise(() =>
+                    transactional(() =>
                         storage.put(REJECTION_MARKER_PREFIX + action.id, {
                             id: action.id,
                             decision: REJECTION_MARKER_TOMBSTONE,
                         }),
                     ),
-                { id: action.id, decision: "rejected" },
+                Option.some(rejection),
             );
+
             return yield* this.respond("rejected", stored);
         });
     }
@@ -380,35 +470,40 @@ export class ContentWriterController {
     private commit(
         next: StoredState,
         outcome: "updated" | "approved" | "deleted",
-        deletion?: { readonly id: string },
+        deletion = Option.none<{ readonly id: string }>(),
     ) {
         return Effect.gen({ self: this }, function* () {
             // Arm recovery before committing authority: termination between the
             // durable write and the projection must not strand an approved note.
             const due = (yield* Clock.currentTimeMillis) + PROJECTION_RETRY_MS;
-            const alarm = yield* Effect.promise(() => this.doState.storage.getAlarm());
-            if (alarm === null || alarm === undefined || alarm > due) {
-                yield* Effect.promise(() => this.doState.storage.setAlarm(due));
+            const alarm = yield* native("storage.getAlarm", () => this.doState.storage.getAlarm());
+
+            if (Option.isNone(alarm) || alarm.value > due) {
+                yield* native("storage.setAlarm", () => this.doState.storage.setAlarm(due));
             }
+
             yield* this.journal.write(
                 (storage) =>
                     Effect.gen(function* () {
-                        yield* Effect.promise(() => storage.put(STATE_KEY, next));
-                        if (deletion !== undefined) {
-                            yield* Effect.promise(() =>
-                                storage.put(DELETED_MARKER_PREFIX + deletion.id, {
-                                    id: deletion.id,
+                        yield* transactional(() => storage.put(STATE_KEY, next));
+
+                        if (Option.isSome(deletion)) {
+                            yield* transactional(() =>
+                                storage.put(DELETED_MARKER_PREFIX + deletion.value.id, {
+                                    id: deletion.value.id,
                                     decision: DELETED_MARKER_TOMBSTONE,
                                 }),
                             );
                         }
                     }),
-                deletion === undefined ? null : { id: deletion.id, decision: "deleted" },
+                Option.map(deletion, ({ id }): ContentDecision => ({ id, decision: "deleted" })),
             );
             yield* this.pump();
             const stored = yield* this.readStored();
-            if (stored === undefined || stored.dirty) return error("unavailable");
-            return yield* this.respond(outcome, stored);
+
+            if (Option.isNone(stored) || stored.value.dirty) return error("unavailable");
+
+            return yield* this.respond(outcome, stored.value);
         });
     }
 
@@ -424,32 +519,42 @@ export class ContentWriterController {
     private pump() {
         return Effect.gen({ self: this }, function* () {
             if (!(yield* this.journal.isLegacy)) return;
-            if (this.inFlightWrite !== null) {
-                const pending = yield* this.awaitProjection(this.inFlightWrite);
+
+            if (Option.isSome(this.inFlightWrite)) {
+                const pending = yield* this.awaitProjection(this.inFlightWrite.value);
+
                 if (pending === "uncertain") {
                     const retryAt = (yield* Clock.currentTimeMillis) + PROJECTION_RETRY_MS;
-                    yield* Effect.promise(() => this.doState.storage.setAlarm(retryAt));
+                    yield* native("storage.setAlarm", () => this.doState.storage.setAlarm(retryAt));
+
                     return;
                 }
             }
-            this.inFlightWrite = null;
+
+            this.inFlightWrite = Option.none();
             const stored = yield* this.readStored();
-            if (stored === undefined || !stored.dirty) return;
-            const outcome = yield* this.attemptProjection(stored.document);
+
+            if (Option.isNone(stored) || !stored.value.dirty) return;
+            const owed = stored.value;
+            const outcome = yield* this.attemptProjection(owed.document);
+
             if (outcome === "accepted") {
                 yield* this.persist({
-                    revision: stored.revision,
-                    publishedRevision: stored.revision,
-                    document: stored.document,
+                    revision: owed.revision,
+                    publishedRevision: owed.revision,
+                    document: owed.document,
                     dirty: false,
                 });
-                this.inFlightWrite = null;
+                this.inFlightWrite = Option.none();
+
                 return;
             }
+
             const retryAt =
                 (yield* Clock.currentTimeMillis) +
                 (outcome === "failed" ? PROJECTION_RETRY_MS : PROJECTION_RETRY_MS * 4);
-            yield* Effect.promise(() => this.doState.storage.setAlarm(retryAt));
+
+            yield* native("storage.setAlarm", () => this.doState.storage.setAlarm(retryAt));
         });
     }
 
@@ -460,17 +565,21 @@ export class ContentWriterController {
      */
     private attemptProjection(document: string) {
         const write = this.env.PRESENCE_KV.put(CONTENT_KEY, document);
+
         // `then` already normalizes rejection, so the in-flight reference can
         // be awaited safely at any later time.
-        this.inFlightWrite = write.then(
+        const settled = write.then(
             () => "accepted" as const,
             () => "failed" as const,
         );
-        return this.awaitProjection(this.inFlightWrite);
+
+        this.inFlightWrite = Option.some(settled);
+
+        return this.awaitProjection(settled);
     }
 
     private awaitProjection(write: Promise<Projection>) {
-        return Effect.promise(() => write).pipe(
+        return native("kv.put", () => write).pipe(
             Effect.timeoutOrElse({
                 duration: PROJECTION_TIMEOUT_MS,
                 orElse: () => Effect.succeed("uncertain" as const),
@@ -480,23 +589,31 @@ export class ContentWriterController {
 
     private readStored() {
         return Effect.gen({ self: this }, function* () {
-            const stored = yield* Effect.promise(() =>
+            const stored = yield* native("storage.get", () =>
                 this.doState.storage.get<StoredState>(STATE_KEY),
             );
-            if (stored !== undefined && stored.document !== this.canonicalDocument) {
+
+            if (
+                Option.isSome(stored) &&
+                !Option.contains(this.canonicalDocument, stored.value.document)
+            ) {
                 // Decode legacy records before touching them so malformed
                 // authority data fails closed. Re-encode only the document; the
                 // revision, publication marker, dirty bit, and rejection markers
                 // remain unchanged.
-                const canonical = yield* this.encode(yield* this.decode(stored.document));
-                if (canonical !== stored.document) {
-                    const migrated = { ...stored, document: canonical };
+                const canonical = yield* this.encode(yield* this.decode(stored.value.document));
+
+                if (canonical !== stored.value.document) {
+                    const migrated = { ...stored.value, document: canonical };
                     yield* this.persist(migrated);
-                    this.canonicalDocument = canonical;
-                    return migrated;
+                    this.canonicalDocument = Option.some(canonical);
+
+                    return Option.some(migrated);
                 }
-                this.canonicalDocument = canonical;
+
+                this.canonicalDocument = Option.some(canonical);
             }
+
             return stored;
         });
     }
@@ -504,29 +621,37 @@ export class ContentWriterController {
     private ensureState() {
         return Effect.gen({ self: this }, function* () {
             const stored = yield* this.readStored();
-            if (stored !== undefined) return stored;
+
+            if (Option.isSome(stored)) return stored.value;
             // Bootstrap: adopt whatever KV holds as revision 1 — that projection
             // is already published by definition. Runs under the lock, so no
             // mutation can interleave with the adopt.
-            const existing = yield* Effect.promise(() => this.env.PRESENCE_KV.get(CONTENT_KEY));
+            const existing = yield* native("kv.get", () => this.env.PRESENCE_KV.get(CONTENT_KEY));
+
             // KV is also a legacy storage boundary. Validate and canonicalize it
             // before persisting the bootstrap record; a malformed value must not
             // be replaced by defaults.
-            const content = existing === null ? DEFAULT_SITE_CONTENT : yield* this.decode(existing);
+            const content = Option.isNone(existing)
+                ? DEFAULT_SITE_CONTENT
+                : yield* this.decode(existing.value);
+
             const document = yield* this.encode(content);
+
             const fresh: StoredState = {
                 revision: 1,
                 publishedRevision: 1,
                 document,
                 dirty: false,
             };
+
             yield* this.persist(fresh);
+
             return fresh;
         });
     }
 
     private persist(state: StoredState) {
-        return this.journal.write((storage) => Effect.promise(() => storage.put(STATE_KEY, state)));
+        return this.journal.write((storage) => transactional(() => storage.put(STATE_KEY, state)));
     }
 
     private toWriterState(stored: StoredState) {

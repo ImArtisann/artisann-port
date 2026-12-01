@@ -2,9 +2,11 @@ import type { D1Database, ImagesBinding, R2Bucket } from "@cloudflare/workers-ty
 import type { PhotosR2Binding } from "@artisann-port/presence/photos";
 
 export type PhotosR2ReadBinding = PhotosR2Binding & Pick<R2Bucket, "head">;
+
 export interface VisitorRateLimitBinding {
     limit(options: { key: string }): Promise<{ success: boolean }>;
 }
+
 export interface CatsWorkerEnv {
     readonly LIKES: D1Database;
     readonly IMAGES: ImagesBinding;

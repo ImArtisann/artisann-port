@@ -1,32 +1,45 @@
 import { DurableObject } from "cloudflare:workers";
 import type {
     DurableObjectState,
+    KVNamespace,
     Request as NativeRequest,
     Response as NativeResponse,
     WebSocket,
     WebSocketPair as NativeWebSocketPair,
 } from "@cloudflare/workers-types";
+import * as Effect from "effect/Effect";
 import { PresenceController } from "./presence-object.ts";
 import type { PresenceSnapshot } from "./schema.ts";
-import type { PresenceKvBinding } from "./store.ts";
+import { presenceKv } from "./store.ts";
 import { ContentWriterController } from "./content-writer-object.ts";
+import type { ContentDecisionPage } from "./content-migration-source.ts";
 import type {
     ContentWriterAction,
-    ContentWriterEnv,
     ContentWriterErrorKind,
     ContentWriterResult,
     ContentWriterState,
 } from "./content-writer.ts";
+import { durableObjectStorage } from "./durable-object-storage.ts";
+
+/** The native bindings both Durable Objects receive. */
+export interface PresenceObjectEnv {
+    readonly PRESENCE_KV: Pick<KVNamespace, "get" | "put">;
+}
 
 declare const WebSocketPair: typeof NativeWebSocketPair;
+
 declare const Response: typeof NativeResponse;
 
 /** Existing class identity and storage namespace remain unchanged. */
-export class ContentWriter extends DurableObject<ContentWriterEnv> {
+export class ContentWriter extends DurableObject<PresenceObjectEnv> {
     readonly controller: ContentWriterController;
-    constructor(state: DurableObjectState, env: ContentWriterEnv) {
+    constructor(state: DurableObjectState, env: PresenceObjectEnv) {
         super(state, env);
-        this.controller = new ContentWriterController(state, env);
+        this.controller = new ContentWriterController(
+            { storage: durableObjectStorage(state.storage) },
+            { PRESENCE_KV: presenceKv(env.PRESENCE_KV) },
+            Effect.runPromise,
+        );
     }
     getState(): Promise<ContentWriterState> {
         return this.controller.getState();
@@ -48,7 +61,7 @@ export class ContentWriter extends DurableObject<ContentWriterEnv> {
     migrationEntries(after: number, take: number) {
         return this.controller.migrationEntries(after, take);
     }
-    migrationDecisions(after: string | null, take: number) {
+    migrationDecisions(after: ContentDecisionPage["cursor"], take: number) {
         return this.controller.migrationDecisions(after, take);
     }
     migrationFence(epoch: string, sequence: number) {
@@ -62,17 +75,16 @@ export class ContentWriter extends DurableObject<ContentWriterEnv> {
     }
 }
 
-export interface PresenceObjectEnv {
-    readonly PRESENCE_KV: PresenceKvBinding;
-}
-
 /** Native adapter only: attached sockets and alarms are owned by workerd. */
 export class PresenceDO extends DurableObject<PresenceObjectEnv> {
     readonly controller: PresenceController;
     constructor(state: DurableObjectState, env: PresenceObjectEnv) {
         super(state, env);
-        this.controller = new PresenceController(state.storage, env.PRESENCE_KV, () =>
-            state.getWebSockets(),
+        this.controller = new PresenceController(
+            durableObjectStorage(state.storage),
+            presenceKv(env.PRESENCE_KV),
+            () => state.getWebSockets(),
+            Effect.runPromise,
         );
     }
 
@@ -88,9 +100,11 @@ export class PresenceDO extends DurableObject<PresenceObjectEnv> {
 
     override fetch(request: NativeRequest): Promise<NativeResponse> {
         if (request.method !== "GET") return Promise.resolve(new Response(null, { status: 405 }));
+
         if (request.headers.get("upgrade")?.toLowerCase() !== "websocket")
             return Promise.resolve(new Response(null, { status: 426 }));
         const pair = new WebSocketPair();
+
         return this.controller
             .connect(pair[1], () => this.ctx.acceptWebSocket(pair[1]))
             .then(() => new Response(null, { status: 101, webSocket: pair[0] }));

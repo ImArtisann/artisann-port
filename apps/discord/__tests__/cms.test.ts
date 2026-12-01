@@ -14,6 +14,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
@@ -54,19 +55,31 @@ import {
 // ---------------------------------------------------------------------------
 
 const CLIENT_ID = "100000000000000001";
+
 const SERVER_ID = "200000000000000002";
+
 const OWNER_ID = "300000000000000003";
+
 const INTRUDER_ID = "300000000000000009";
+
 const CHANNEL_ID = "400000000000000004";
+
 const MESSAGE_ID = "500000000000000005";
+
 const INTERACTION_ID = "600000000000000006";
+
 const ASSETS_HOST = "assets.artisann.dev";
 
 type InteractionMember = NonNullable<Discord.APIModalSubmitInteraction["member"]>;
+
 type InteractionUser = InteractionMember["user"];
+
 type InteractionMessage = NonNullable<Discord.APIMessageComponentInteraction["message"]>;
+
 type InteractionChannel = NonNullable<Discord.APIMessageComponentInteraction["channel"]>;
+
 type CommandOption = Discord.APIApplicationCommandInteractionDataOption;
+
 type ModalSubmissionComponent = Discord.APIModalSubmission["components"][number];
 
 /**
@@ -212,10 +225,12 @@ const labeledSubmission = (
         type: 18,
         component: { type: 4, custom_id: field[0], value: field[1] },
     }));
+
     const selectComponents: ModalSubmissionComponent[] = selects.map((field) => ({
         type: 18,
         component: { type: 3, custom_id: field[0], values: [...field[1]] },
     }));
+
     return {
         custom_id: customId,
         components: [...textComponents, ...selectComponents],
@@ -259,6 +274,7 @@ const contentWithApps = (apps: ReadonlyArray<DeployedApp>): SiteContent => ({
 });
 
 const MessageIdJson = Schema.fromJsonString(Schema.Struct({ id: Schema.String }));
+
 const encodeMessageIdJson = Schema.encodeSync(MessageIdJson);
 
 // ---------------------------------------------------------------------------
@@ -274,10 +290,10 @@ interface StorageState {
     reads: number;
 }
 
-/** Injected failures for the boundaries under test; `null` means "works". */
+/** Injected failures for the boundaries under test; `Option.none()` means "works". */
 interface StorageFailures {
-    readonly loadContent: BotStorageError | null;
-    readonly updateContent: BotStorageError | null;
+    readonly loadContent: Option.Option<BotStorageError>;
+    readonly updateContent: Option.Option<BotStorageError>;
 }
 
 interface StorageFixture {
@@ -286,11 +302,11 @@ interface StorageFixture {
 }
 
 const noFailures: StorageFailures = {
-    loadContent: null,
-    updateContent: null,
+    loadContent: Option.none(),
+    updateContent: Option.none(),
 };
 
-const storageError = (operation: string, status: number | null, reason: string) =>
+const storageError = (operation: string, status: number, reason: string) =>
     new BotStorageError({ operation, status, reason });
 
 /**
@@ -305,29 +321,45 @@ const makeStorage = (initial: SiteContent, failures: StorageFailures): StorageFi
         writes: [],
         reads: 0,
     };
+
     const validate = Schema.decodeUnknownEffect(SiteContent);
 
     const loadContent = Effect.suspend(() => {
         state.reads += 1;
-        return failures.loadContent === null
-            ? Effect.succeed(state.content)
-            : Effect.fail(failures.loadContent);
+
+        return Option.match(failures.loadContent, {
+            onNone: () => Effect.succeed(state.content),
+            onSome: Effect.fail,
+        });
     });
 
     const storage: BotContentClientService = {
         loadContent,
         updateContent: (change) =>
             Effect.gen(function* () {
-                if (failures.updateContent !== null) return yield* failures.updateContent;
+                if (Option.isSome(failures.updateContent)) {
+                    return yield* failures.updateContent.value;
+                }
+
                 const current = yield* loadContent;
                 const next = change(current);
+
                 if (Result.isFailure(next)) return yield* next.failure;
                 const now = yield* DateTime.now;
+
                 const stamped: SiteContent = {
                     ...next.success,
                     updatedAt: DateTime.formatIso(now),
                 };
+
+                // Mirrors the real client: log the decode issue, answer with the generic message.
                 const decoded = yield* validate(stamped).pipe(
+                    Effect.tapError((error) =>
+                        Effect.logWarning(
+                            "BotContentClient: the edited document failed validation",
+                            error.message,
+                        ),
+                    ),
                     Effect.mapError(
                         () =>
                             new ContentValidationError({
@@ -335,8 +367,10 @@ const makeStorage = (initial: SiteContent, failures: StorageFailures): StorageFi
                             }),
                     ),
                 );
+
                 state.content = decoded;
                 state.writes.push(decoded);
+
                 return decoded;
             }),
         approveNote: (
@@ -349,6 +383,7 @@ const makeStorage = (initial: SiteContent, failures: StorageFailures): StorageFi
                 if (state.content.notes.some((note) => note.id === approval.id)) {
                     return "already-approved";
                 }
+
                 const now = yield* DateTime.now;
                 state.content = {
                     ...state.content,
@@ -356,13 +391,14 @@ const makeStorage = (initial: SiteContent, failures: StorageFailures): StorageFi
                         ...state.content.notes,
                         {
                             id: approval.id,
-                            name: approval.name,
+                            name: Option.getOrNull(approval.name),
                             body: approval.body,
                             submittedAt: approval.submittedAt,
                             approvedAt: DateTime.formatIso(now),
                         },
                     ],
                 };
+
                 return "approved";
             }),
         rejectNote: (
@@ -375,6 +411,7 @@ const makeStorage = (initial: SiteContent, failures: StorageFailures): StorageFi
             ),
         deleteNote: () => Effect.die("unexpected deleteNote in CMS test"),
     };
+
     return { storage, state };
 };
 
@@ -390,6 +427,7 @@ interface RecordedRequest {
 }
 
 const PatchedMessage = Schema.Struct({ content: Schema.String });
+
 const decodePatched = Schema.decodeUnknownSync(Schema.fromJsonString(PatchedMessage));
 
 const recordingTransport = (requests: Array<RecordedRequest>): HttpClient.HttpClient =>
@@ -398,11 +436,11 @@ const recordingTransport = (requests: Array<RecordedRequest>): HttpClient.HttpCl
             requests.push({
                 method: request.method,
                 url: url.href,
-                body:
-                    request.body._tag === "Uint8Array"
-                        ? new TextDecoder().decode(request.body.body)
-                        : "",
+                body: Predicate.isTagged(request.body, "Uint8Array")
+                    ? new TextDecoder().decode(request.body.body)
+                    : "",
             });
+
             return HttpClientResponse.fromWeb(
                 request,
                 new Response(encodeMessageIdJson({ id: MESSAGE_ID }), {
@@ -425,6 +463,7 @@ const harness = (initial: SiteContent, failures: StorageFailures): Harness => {
     const { storage, state } = makeStorage(initial, failures);
     const requests: Array<RecordedRequest> = [];
     const httpClient = Layer.succeed(HttpClient.HttpClient, recordingTransport(requests));
+
     const rest = DiscordRESTLive.pipe(
         Layer.provide(
             Layer.mergeAll(
@@ -434,12 +473,14 @@ const harness = (initial: SiteContent, failures: StorageFailures): Harness => {
             ),
         ),
     );
+
     const services = Layer.mergeAll(
         Layer.succeed(BotConfig, config),
         Layer.succeed(BotContentClient, storage),
         httpClient,
         rest,
     );
+
     return { state, requests, services };
 };
 
@@ -449,14 +490,17 @@ const emptyJobSlot = () => Ref.makeUnsafe(Option.none<Effect.Effect<void>>());
 const runQueuedJob = async (slot: Ref.Ref<Option.Option<Effect.Effect<void>>>) => {
     const job = Effect.runSync(Ref.get(slot));
     expect(Option.isSome(job)).toBe(true);
+
     if (Option.isNone(job)) return;
     await Effect.runPromise(job.value);
 };
 
 const patchedContents = (requests: ReadonlyArray<RecordedRequest>): ReadonlyArray<string> =>
     requests
+        .values()
         .filter((request) => request.method === "PATCH")
-        .map((request) => decodePatched(request.body).content);
+        .map((request) => decodePatched(request.body).content)
+        .toArray();
 
 // ---------------------------------------------------------------------------
 // Handler runners
@@ -473,6 +517,7 @@ const runComponent = async (
     data: Discord.APIMessageComponentInteractionData,
 ): Promise<HandlerRun> => {
     const slot = emptyJobSlot();
+
     const response = await Effect.runPromise(
         handleCmsComponent.pipe(
             Effect.provideService(Interaction, componentInteraction(userId, data)),
@@ -481,6 +526,7 @@ const runComponent = async (
             Effect.provide(world.services),
         ),
     );
+
     return { response, slot };
 };
 
@@ -490,6 +536,7 @@ const runModal = async (
     data: Discord.APIModalSubmission,
 ): Promise<HandlerRun> => {
     const slot = emptyJobSlot();
+
     const response = await Effect.runPromise(
         handleCmsModal.pipe(
             Effect.provideService(Interaction, modalInteraction(userId, data)),
@@ -498,6 +545,7 @@ const runModal = async (
             Effect.provide(world.services),
         ),
     );
+
     return { response, slot };
 };
 
@@ -516,25 +564,21 @@ const runAutocomplete = async (world: Harness, userId: string, focused: string) 
 
 describe("cms custom ids", () => {
     it("accepts the section and entry forms it builds", () => {
-        expect(parseCmsCustomId(cmsCustomId("apps", "pick-edit", null))).toEqual({
-            section: "apps",
-            action: "pick-edit",
-            id: null,
-        });
-        expect(parseCmsCustomId(cmsCustomId("socials", "confirm", "github"))).toEqual({
-            section: "socials",
-            action: "confirm",
-            id: "github",
-        });
+        expect(parseCmsCustomId(cmsCustomId("apps", "pick-edit", Option.none()))).toEqual(
+            Option.some({ section: "apps", action: "pick-edit", id: Option.none() }),
+        );
+        expect(parseCmsCustomId(cmsCustomId("socials", "confirm", Option.some("github")))).toEqual(
+            Option.some({ section: "socials", action: "confirm", id: Option.some("github") }),
+        );
     });
 
     it("rejects ids that could build an invalid entry id, key or Discord payload", () => {
-        expect(parseCmsCustomId(`cms:apps:confirm:${"a".repeat(33)}`)).toBeNull();
-        expect(parseCmsCustomId("cms:apps:confirm:Blocky")).toBeNull();
-        expect(parseCmsCustomId("cms:apps:confirm:blo cky")).toBeNull();
-        expect(parseCmsCustomId("cms:apps:destroy:blocky")).toBeNull();
-        expect(parseCmsCustomId("cms:games:confirm:blocky")).toBeNull();
-        expect(parseCmsCustomId("cms:apps:confirm:blocky:extra")).toBeNull();
+        expect(Option.isNone(parseCmsCustomId(`cms:apps:confirm:${"a".repeat(33)}`))).toBe(true);
+        expect(Option.isNone(parseCmsCustomId("cms:apps:confirm:Blocky"))).toBe(true);
+        expect(Option.isNone(parseCmsCustomId("cms:apps:confirm:blo cky"))).toBe(true);
+        expect(Option.isNone(parseCmsCustomId("cms:apps:destroy:blocky"))).toBe(true);
+        expect(Option.isNone(parseCmsCustomId("cms:games:confirm:blocky"))).toBe(true);
+        expect(Option.isNone(parseCmsCustomId("cms:apps:confirm:blocky:extra"))).toBe(true);
     });
 });
 
@@ -595,13 +639,16 @@ describe("records modal submissions", () => {
                 label: "Deadlift",
             },
         ];
+
         for (const invalid of invalidCases) {
             const world = harness(DEFAULT_SITE_CONTENT, noFailures);
+
             const run = await runModal(
                 world,
                 OWNER_ID,
                 labeledSubmission("cms:records:edit", invalid.fields, []),
             );
+
             expect(run.response).toHaveProperty("type", 4);
             expect(JSON.stringify(run.response)).toContain(invalid.label);
             expect(Option.isNone(Effect.runSync(Ref.get(run.slot)))).toBe(true);
@@ -611,6 +658,7 @@ describe("records modal submissions", () => {
 
     it("saves all three records from Label-wrapped inputs and reports them", async () => {
         const world = harness(DEFAULT_SITE_CONTENT, noFailures);
+
         const run = await runModal(
             world,
             OWNER_ID,
@@ -624,6 +672,7 @@ describe("records modal submissions", () => {
                 [],
             ),
         );
+
         expect(run.response).toEqual(deferredEphemeralAck);
         await runQueuedJob(run.slot);
         expect(world.state.content.records).toEqual({
@@ -642,6 +691,7 @@ describe("uses modal submissions", () => {
     it("refuses an over-cap group by name and writes nothing", async () => {
         const world = harness(DEFAULT_SITE_CONTENT, noFailures);
         const tooMany = Array.from({ length: 26 }, (_, index) => `Item ${index}`).join("\n");
+
         const run = await runModal(
             world,
             OWNER_ID,
@@ -655,6 +705,7 @@ describe("uses modal submissions", () => {
                 [],
             ),
         );
+
         expect(run.response).toHaveProperty("type", 4);
         expect(JSON.stringify(run.response)).toContain("Hardware");
         expect(world.state.writes).toHaveLength(0);
@@ -662,6 +713,7 @@ describe("uses modal submissions", () => {
 
     it("parses one label per line into the three lists", async () => {
         const world = harness(DEFAULT_SITE_CONTENT, noFailures);
+
         const run = await runModal(
             world,
             OWNER_ID,
@@ -675,6 +727,7 @@ describe("uses modal submissions", () => {
                 [],
             ),
         );
+
         expect(run.response).toEqual(deferredEphemeralAck);
         await runQueuedJob(run.slot);
         const expected: ReadonlyArray<UseItem> = [{ label: "JS / TS" }, { label: "Go" }];
@@ -690,6 +743,7 @@ describe("uses modal submissions", () => {
 describe("entry modal submissions", () => {
     it("extracts a select field and trims text when adding a social link", async () => {
         const world = harness(DEFAULT_SITE_CONTENT, noFailures);
+
         const run = await runModal(
             world,
             OWNER_ID,
@@ -702,21 +756,25 @@ describe("entry modal submissions", () => {
                 [["icon", ["bluesky"]]],
             ),
         );
+
         expect(run.response).toEqual(deferredEphemeralAck);
         await runQueuedJob(run.slot);
         const added = world.state.content.socials.find((social) => social.id === INTERACTION_ID);
+
         const expected: SocialLink = {
             id: INTERACTION_ID,
             label: "Bluesky",
             url: "https://bsky.app/profile/artisann",
             icon: "bluesky",
         };
+
         expect(added).toEqual(expected);
         expect(patchedContents(world.requests)).toEqual(["Added the social link **Bluesky**."]);
     });
 
     it("refuses a non-https app url before touching storage", async () => {
         const world = harness(DEFAULT_SITE_CONTENT, noFailures);
+
         const run = await runModal(
             world,
             OWNER_ID,
@@ -730,6 +788,7 @@ describe("entry modal submissions", () => {
                 [],
             ),
         );
+
         expect(run.response).toHaveProperty("type", 4);
         expect(JSON.stringify(run.response)).toContain("URL");
         expect(world.state.reads).toBe(0);
@@ -738,6 +797,7 @@ describe("entry modal submissions", () => {
 
     it("edits the app the custom id names", async () => {
         const world = harness(contentWithApps([blockyApp(), herdrApp]), noFailures);
+
         const run = await runModal(
             world,
             OWNER_ID,
@@ -751,6 +811,7 @@ describe("entry modal submissions", () => {
                 [],
             ),
         );
+
         expect(run.response).toEqual(deferredEphemeralAck);
         await runQueuedJob(run.slot);
         const edited = world.state.content.apps.find((app) => app.id === "blocky");
@@ -762,6 +823,7 @@ describe("entry modal submissions", () => {
     it("reports an edit whose entry was removed meanwhile, writing nothing", async () => {
         const world = harness(contentWithApps([blockyApp()]), noFailures);
         world.state.content = contentWithApps([herdrApp]);
+
         const run = await runModal(
             world,
             OWNER_ID,
@@ -775,6 +837,7 @@ describe("entry modal submissions", () => {
                 [],
             ),
         );
+
         expect(run.response).toEqual(deferredEphemeralAck);
         await runQueuedJob(run.slot);
         expect(world.state.writes).toHaveLength(0);
@@ -785,6 +848,7 @@ describe("entry modal submissions", () => {
 describe("experience and fact entry flows", () => {
     it("appends experience in authored order and edits it by stable id", async () => {
         const world = harness(DEFAULT_SITE_CONTENT, noFailures);
+
         const added = await runModal(
             world,
             OWNER_ID,
@@ -798,6 +862,7 @@ describe("experience and fact entry flows", () => {
                 [],
             ),
         );
+
         expect(added.response).toEqual(deferredEphemeralAck);
         await runQueuedJob(added.slot);
         expect(world.state.content.experience.at(-1)).toEqual({
@@ -806,6 +871,7 @@ describe("experience and fact entry flows", () => {
             years: "2020 — 2024",
             title: "Engineer",
         });
+
         const edited = await runModal(
             world,
             OWNER_ID,
@@ -819,6 +885,7 @@ describe("experience and fact entry flows", () => {
                 [],
             ),
         );
+
         expect(edited.response).toEqual(deferredEphemeralAck);
         await runQueuedJob(edited.slot);
         expect(world.state.content.experience.at(-1)?.title).toBe("Staff Engineer");
@@ -826,18 +893,22 @@ describe("experience and fact entry flows", () => {
 
     it("adds and removes a fact without allowing a non-owner to write", async () => {
         const world = harness(DEFAULT_SITE_CONTENT, noFailures);
+
         const denied = await runModal(
             world,
             INTRUDER_ID,
             labeledSubmission("cms:facts:add", [["label", "Secret"]], [["icon", ["cats"]]]),
         );
+
         expect(denied.response).toHaveProperty("type", 4);
         expect(world.state.writes).toHaveLength(0);
+
         const added = await runModal(
             world,
             OWNER_ID,
             labeledSubmission("cms:facts:add", [["label", "Two cats"]], [["icon", ["cats"]]]),
         );
+
         expect(added.response).toEqual(deferredEphemeralAck);
         await runQueuedJob(added.slot);
         expect(world.state.content.facts.at(-1)).toEqual({
@@ -845,11 +916,13 @@ describe("experience and fact entry flows", () => {
             icon: "cats",
             label: "Two cats",
         });
+
         const removed = await runComponent(
             world,
             OWNER_ID,
             buttonData(`cms:facts:confirm:${INTERACTION_ID}`),
         );
+
         expect(removed.response).toEqual(deferredComponentAck);
         await runQueuedJob(removed.slot);
         expect(world.state.content.facts.some((fact) => fact.id === INTERACTION_ID)).toBe(false);
@@ -857,6 +930,7 @@ describe("experience and fact entry flows", () => {
 
     it("parses and deduplicates approved OG hosts before writing", async () => {
         const world = harness(contentWithApps([blockyApp()]), noFailures);
+
         const edited = await runModal(
             world,
             OWNER_ID,
@@ -871,6 +945,7 @@ describe("experience and fact entry flows", () => {
                 [],
             ),
         );
+
         expect(edited.response).toEqual(deferredEphemeralAck);
         await runQueuedJob(edited.slot);
         expect(world.state.content.apps[0]?.ogImageHosts).toEqual(["cdn.example.com"]);
@@ -881,11 +956,13 @@ describe("entry pickers", () => {
     it("re-renders the picker from the current document when the pick is gone", async () => {
         const world = harness(contentWithApps([blockyApp(), herdrApp]), noFailures);
         world.state.content = contentWithApps([herdrApp]);
+
         const run = await runComponent(
             world,
             OWNER_ID,
             selectData("cms:apps:pick-edit", ["blocky"]),
         );
+
         expect(run.response).toHaveProperty("type", 7);
         const rendered = JSON.stringify(run.response);
         expect(rendered).toContain("That entry no longer exists.");
@@ -896,11 +973,13 @@ describe("entry pickers", () => {
 
     it("opens the prefilled modal for a live pick", async () => {
         const world = harness(contentWithApps([blockyApp()]), noFailures);
+
         const run = await runComponent(
             world,
             OWNER_ID,
             selectData("cms:apps:pick-edit", ["blocky"]),
         );
+
         expect(run.response).toHaveProperty("type", 9);
         expect(JSON.stringify(run.response)).toContain("cms:apps:edit:blocky");
         expect(world.state.writes).toHaveLength(0);
@@ -959,8 +1038,10 @@ describe("app autocomplete", () => {
             id: `app-${index}`,
             name: `App ${index}`,
         }));
+
         const world = harness(contentWithApps(many), noFailures);
         const response = await runAutocomplete(world, OWNER_ID, "app");
+
         const decoded = Schema.decodeUnknownSync(
             Schema.Struct({
                 data: Schema.Struct({
@@ -968,14 +1049,16 @@ describe("app autocomplete", () => {
                 }),
             }),
         )(response);
+
         expect(decoded.data.choices).toHaveLength(25);
     });
 
     it("answers with empty choices when the document cannot be read", async () => {
         const world = harness(contentWithApps([blockyApp()]), {
             ...noFailures,
-            loadContent: storageError("loadContent", 503, "Unavailable"),
+            loadContent: Option.some(storageError("loadContent", 503, "Unavailable")),
         });
+
         const response = await runAutocomplete(world, OWNER_ID, "blo");
         expect(response).toEqual({ type: 8, data: { choices: [] } });
     });

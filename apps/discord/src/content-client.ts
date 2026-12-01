@@ -2,6 +2,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -21,7 +22,7 @@ import {
 
 export interface NoteApproval {
     readonly id: string;
-    readonly name: string | null;
+    readonly name: Option.Option<string>;
     readonly body: string;
     readonly submittedAt: string;
 }
@@ -40,23 +41,16 @@ export interface BotContentClientService {
     readonly deleteNote: (id: string) => Effect.Effect<"deleted" | "not-found", BotStorageError>;
 }
 
-export class BotContentClient extends Context.Service<BotContentClient, BotContentClientService>()(
-    "Discord.BotContentClient",
-) {}
-
 const siteContent = Schema.decodeUnknownEffect(SiteContent);
 
 const isContentConflict = (
     error: ApiStorageFailure | BotStorageError | ContentValidationError,
 ): error is ContentWriteError => Schema.is(ContentWriteError)(error) && error.kind === "conflict";
 
-export const BotContentClientLive: Layer.Layer<
-    BotContentClient,
-    never,
-    BotPortfolioClient | RateLimiter
-> = Layer.effect(
-    BotContentClient,
-    Effect.gen(function* () {
+export class BotContentClient extends Context.Service<BotContentClient, BotContentClientService>()(
+    "Discord.BotContentClient",
+) {
+    static readonly make = Effect.gen(function* () {
         const clients = yield* BotPortfolioClient;
         const rateLimiter = yield* RateLimiter;
         const writePermit = yield* Semaphore.make(1);
@@ -69,6 +63,7 @@ export const BotContentClientLive: Layer.Layer<
             Effect.gen(function* () {
                 if (limited)
                     yield* rateLimiter.maybeWait("kv:site-content", Duration.seconds(1), 1);
+
                 return yield* clients.applyContent(action);
             }).pipe(
                 Effect.timeout("15 seconds"),
@@ -87,13 +82,24 @@ export const BotContentClientLive: Layer.Layer<
                 Effect.gen(function* () {
                     const current = yield* readState();
                     const next = change(current.content);
+
                     if (Result.isFailure(next)) return yield* next.failure;
                     const now = yield* DateTime.now;
+
                     const stamped: SiteContent = {
                         ...next.success,
                         updatedAt: DateTime.formatIso(now),
                     };
+
                     yield* siteContent(stamped).pipe(
+                        // The document is the owner's own site-content edit: public data, never
+                        // a pending note. Only the decode issue is logged.
+                        Effect.tapError((error) =>
+                            Effect.logWarning(
+                                "BotContentClient: the edited document failed validation",
+                                error.message,
+                            ),
+                        ),
                         Effect.mapError(
                             () =>
                                 new ContentValidationError({
@@ -101,14 +107,17 @@ export const BotContentClientLive: Layer.Layer<
                                 }),
                         ),
                     );
+
                     const result = yield* Effect.gen(function* () {
                         yield* rateLimiter.maybeWait("kv:site-content", Duration.seconds(1), 1);
+
                         return yield* clients.applyContent({
                             action: "replace",
                             revision: current.revision,
                             content: stamped,
                         });
                     }).pipe(Effect.timeout("15 seconds"));
+
                     if (
                         result.outcome !== "updated" ||
                         result.state.publishedRevision < result.state.revision
@@ -119,12 +128,13 @@ export const BotContentClientLive: Layer.Layer<
                             reason: "Unavailable",
                         });
                     }
+
                     return result.state.content;
                 }).pipe(
                     Effect.retry({ times: 2, while: isContentConflict }),
                     Effect.mapError((error) =>
-                        error._tag === "Discord.BotStorageError" ||
-                        error._tag === "Discord.ContentValidationError"
+                        Schema.is(BotStorageError)(error) ||
+                        Schema.is(ContentValidationError)(error)
                             ? error
                             : apiStorageError("updateContent", error),
                     ),
@@ -142,17 +152,19 @@ export const BotContentClientLive: Layer.Layer<
                         {
                             action: "approve",
                             id: approval.id,
-                            name: approval.name,
+                            name: Option.getOrNull(approval.name),
                             body: approval.body,
                             submittedAt: approval.submittedAt,
                         },
                         true,
                     );
+
                     if (result.outcome === "already-rejected") {
                         return yield* new ContentValidationError({
                             message: "This note was already rejected.",
                         });
                     }
+
                     if (result.outcome === "not-found") {
                         // Deletion is final: the id is tombstoned, so a stale
                         // review button can never republish the note.
@@ -160,6 +172,7 @@ export const BotContentClientLive: Layer.Layer<
                             message: "This note was deleted.",
                         });
                     }
+
                     if (
                         (result.outcome !== "approved" && result.outcome !== "already-approved") ||
                         result.state.publishedRevision < result.state.revision
@@ -170,6 +183,7 @@ export const BotContentClientLive: Layer.Layer<
                             reason: "Unavailable",
                         });
                     }
+
                     return result.outcome;
                 }),
             );
@@ -179,6 +193,7 @@ export const BotContentClientLive: Layer.Layer<
             return yield* writePermit.withPermits(1)(
                 Effect.gen(function* () {
                     const result = yield* apply("rejectNote", { action: "reject", id }, false);
+
                     if (
                         result.outcome !== "rejected" &&
                         result.outcome !== "already-rejected" &&
@@ -190,6 +205,7 @@ export const BotContentClientLive: Layer.Layer<
                             reason: "Unavailable",
                         });
                     }
+
                     if (
                         result.outcome === "already-approved" &&
                         result.state.publishedRevision < result.state.revision
@@ -200,6 +216,7 @@ export const BotContentClientLive: Layer.Layer<
                             reason: "Unavailable",
                         });
                     }
+
                     return result.outcome;
                 }),
             );
@@ -209,6 +226,7 @@ export const BotContentClientLive: Layer.Layer<
             return yield* writePermit.withPermits(1)(
                 Effect.gen(function* () {
                     const result = yield* apply("deleteNote", { action: "delete", id }, true);
+
                     if (
                         (result.outcome !== "deleted" && result.outcome !== "not-found") ||
                         result.state.publishedRevision < result.state.revision
@@ -219,6 +237,7 @@ export const BotContentClientLive: Layer.Layer<
                             reason: "Unavailable",
                         });
                     }
+
                     return result.outcome;
                 }),
             );
@@ -231,5 +250,7 @@ export const BotContentClientLive: Layer.Layer<
             rejectNote,
             deleteNote,
         });
-    }),
-);
+    });
+
+    static readonly layer = Layer.effect(this, this.make);
+}

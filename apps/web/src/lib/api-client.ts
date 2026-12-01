@@ -11,6 +11,7 @@ import {
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
@@ -18,6 +19,7 @@ import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 export class ApiError extends Schema.TaggedError<ApiError>()("PortfolioApiError", {
     operation: Schema.String,
+    cause: Schema.Defect(),
 }) {}
 
 export class PortfolioHttp extends Context.Service<
@@ -31,21 +33,20 @@ export class PortfolioHttp extends Context.Service<
             input: NoteSubmission,
         ) => Effect.Effect<NoteSubmissionAccepted, ApiError>;
     }
->()("PortfolioHttp") {}
-
-export const portfolioHttpLayer = (origin: string) =>
-    Layer.effect(
-        PortfolioHttp,
+>()("PortfolioHttp") {
+    static readonly make = (origin: string) =>
         Effect.gen(function* () {
             const client = yield* HttpClient.HttpClient;
             const base = origin.replace(/\/+$/u, "");
+
             const read = <A, I>(schema: Schema.Codec<A, I, never, never>, path: string) =>
                 client.get(`${base}${path}`).pipe(
                     Effect.flatMap(HttpClientResponse.filterStatusOk),
                     Effect.flatMap(HttpClientResponse.schemaBodyJson(schema)),
                     Effect.timeout("10 seconds"),
-                    Effect.mapError(() => new ApiError({ operation: path })),
+                    Effect.mapError((cause) => new ApiError({ operation: path, cause })),
                 );
+
             return PortfolioHttp.of({
                 content: read(SiteContent, "/api/content"),
                 github: read(GithubSnapshot, "/api/github"),
@@ -53,9 +54,13 @@ export const portfolioHttpLayer = (origin: string) =>
                 photos: Effect.fn("PortfolioHttp.photos")(function* (tag: PhotoTag) {
                     return yield* collectPhotos(tag, (cursor) => {
                         const params = new URLSearchParams({ tag });
-                        if (cursor !== undefined) params.set("cursor", cursor);
+
+                        if (Option.isSome(cursor)) params.set("cursor", cursor.value);
+
                         return read(PhotoPage, `/api/photos?${params}`);
-                    }).pipe(Effect.mapError(() => new ApiError({ operation: "photos" })));
+                    }).pipe(
+                        Effect.mapError((cause) => new ApiError({ operation: "photos", cause })),
+                    );
                 }),
                 submitNote: Effect.fn("PortfolioHttp.submitNote")((input: NoteSubmission) =>
                     HttpClientRequest.post(`${base}/api/notes`).pipe(
@@ -64,9 +69,11 @@ export const portfolioHttpLayer = (origin: string) =>
                         Effect.flatMap(HttpClientResponse.filterStatusOk),
                         Effect.flatMap(HttpClientResponse.schemaBodyJson(NoteSubmissionAccepted)),
                         Effect.timeout("15 seconds"),
-                        Effect.mapError(() => new ApiError({ operation: "notes" })),
+                        Effect.mapError((cause) => new ApiError({ operation: "notes", cause })),
                     ),
                 ),
             });
-        }),
-    );
+        });
+
+    static readonly layer = (origin: string) => Layer.effect(this, this.make(origin));
+}

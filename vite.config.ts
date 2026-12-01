@@ -212,6 +212,8 @@ export default defineConfig({
                     "alchemy.run.ts",
                     "apps/discord/src/main.ts",
                     "apps/jakes-cats/alchemy.run.ts",
+                    "apps/jakes-cats/src/entry.server.ts",
+                    "apps/web/src/entry.server.ts",
                     "packages/assets/alchemy.run.ts",
                     "packages/assets/scripts/*.ts",
                     "packages/presence/alchemy.run.ts",
