@@ -13,6 +13,9 @@ jobs:
         runs-on: ubuntu-latest
         steps:
             - uses: actions/checkout@v6
+              with:
+                  # The integrity check diffs against the merge base with the PR base branch.
+                  fetch-depth: 0
             - uses: oven-sh/setup-bun@v2
               with:
                   bun-version-file: package.json
@@ -25,6 +28,13 @@ jobs:
                   HUGE_ICONS_TOKEN: ${{ secrets.HUGE_ICONS_TOKEN }}
                   MOTION_TOKEN: ${{ secrets.MOTION_TOKEN }}
             - run: bun run check
+              env:
+                  # Jev lint rules fail a CI run that has no decision-model credential.
+                  TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
+            - run: bun run integrity
+              if: github.event_name == 'pull_request'
+              env:
+                  ANTI_SLOP_BASE: origin/${{ github.base_ref }}
             - run: bun run test
             # The portfolio build reads published content. CI serves the compiled seed
             # document on loopback so the check never depends on the deployed backend.
