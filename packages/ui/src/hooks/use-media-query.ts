@@ -16,6 +16,7 @@ export function useMediaQuery(query: string) {
         const onChange = () => setMatches(mediaQueryList.matches);
         mediaQueryList.addEventListener("change", onChange);
         onChange();
+
         return () => mediaQueryList.removeEventListener("change", onChange);
     }, [query]);
 
