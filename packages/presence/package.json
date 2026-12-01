@@ -25,6 +25,7 @@
         "destroy": "alchemy destroy"
     },
     "devDependencies": {
+        "@alchemy.run/cloudflare": "catalog:",
         "@artisann-port/typescript-config": "workspace:*",
         "@cloudflare/workers-types": "catalog:",
         "@types/bun": "catalog:",
