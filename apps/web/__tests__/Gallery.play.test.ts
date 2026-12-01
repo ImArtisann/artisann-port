@@ -40,7 +40,12 @@ const makeHttp = (responses: Record<PhotoTag, Response[]>) => {
                     const response = script.length > 1 ? script.shift() : script[0];
 
                     return response === undefined || response === "fail"
-                        ? Effect.fail(new ApiError({ operation: "photos" }))
+                        ? Effect.fail(
+                              new ApiError({
+                                  operation: "photos",
+                                  cause: "the scripted photo read failed",
+                              }),
+                          )
                         : Effect.succeed(response);
                 }),
         }),
