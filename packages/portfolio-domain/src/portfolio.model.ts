@@ -21,6 +21,7 @@ export class Portfolio extends Domain.Model("Portfolio", {
     policies: [ContentPublicationConfirmation],
     streams: [PublicationReceipts],
 }) {}
+
 export const PortfolioHandlers = Layer.mergeAll(
     ContentPublicationLive,
     ContentPublicationConfirmationLive,

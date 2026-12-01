@@ -9,6 +9,7 @@ export class ContentAuthorityActivated extends Domain.Event("ContentAuthorityAct
     epoch: Schema.NonEmptyString,
     sequence: Revision,
 }) {}
+
 export class ActivateContent extends Domain.Command("ActivateContent", {
     target: SiteContentId,
     middleware: [PortfolioAuthority],

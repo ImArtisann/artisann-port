@@ -18,6 +18,7 @@ export const NoteReviewState = Schema.Struct({
     rejected: Schema.Boolean,
     deleted: Schema.Boolean,
 });
+
 export type NoteReviewState = typeof NoteReviewState.Type;
 
 /**
@@ -39,20 +40,25 @@ export class NoteReview extends Domain.Aggregate("NoteReview", {
     decide: {
         ConfirmNoteReviewQueued: Effect.fn("Portfolio.ConfirmNoteReviewQueued")(function* (state) {
             yield* requirePortfolioActor("notes");
+
             return state.queued ? [] : [new NoteReviewQueued()];
         }),
         ClaimNoteApproval: Effect.fn("Portfolio.ClaimNoteApproval")(
             function* (state, _command, context) {
                 yield* requirePortfolioActor("owner");
+
                 if (state.rejected)
                     return yield* new ReviewFinal({ id: context.id, decision: "rejected" });
+
                 if (state.deleted)
                     return yield* new ReviewFinal({ id: context.id, decision: "deleted" });
+
                 return state.approval === "none" ? [new NoteApprovalClaimed()] : [];
             },
         ),
         SettleNoteApproval: Effect.fn("Portfolio.SettleNoteApproval")(function* (state, command) {
             yield* requirePortfolioActor("owner");
+
             return state.approval === "claimed"
                 ? [new NoteApprovalSettled({ approved: command.approved })]
                 : [];
@@ -60,22 +66,28 @@ export class NoteReview extends Domain.Aggregate("NoteReview", {
         RecordNoteRejection: Effect.fn("Portfolio.RecordNoteRejection")(
             function* (state, _command, context) {
                 yield* requirePortfolioActor("owner");
+
                 if (state.rejected)
                     return yield* new ReviewFinal({ id: context.id, decision: "rejected" });
+
                 if (state.approval === "claimed") return yield* new NoteApprovalPending();
+
                 // Like the source writer, only a note that is still published refuses rejection.
                 if (state.approval === "approved" && !state.deleted)
                     return yield* new ReviewFinal({ id: context.id, decision: "approved" });
+
                 return [new NoteRejected()];
             },
         ),
         RecordNoteDeletion: Effect.fn("Portfolio.RecordNoteDeletion")(function* (state) {
             yield* requirePortfolioActor("owner");
+
             return state.deleted ? [] : [new NoteDeleted()];
         }),
         ImportNoteDecision: Effect.fn("Portfolio.ImportNoteDecision")(function* (state, command) {
             yield* requirePortfolioActor("migration");
             const recorded = command.decision === "rejected" ? state.rejected : state.deleted;
+
             return recorded ? [] : [new LegacyNoteDecisionImported({ decision: command.decision })];
         }),
     },

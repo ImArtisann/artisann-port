@@ -8,6 +8,7 @@ export class ContentPublished extends Domain.Event("ContentPublished", {
     content: SiteContent,
     revision: Revision,
 }) {}
+
 export class ConfirmContentPublication extends Domain.Command("ConfirmContentPublication", {
     target: SiteContentId,
     middleware: [PortfolioAuthority],
