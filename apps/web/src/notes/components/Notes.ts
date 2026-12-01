@@ -412,12 +412,10 @@ const Composer = NotesDef.fragment((h, state: NotesProviderShared, placement: No
     const countId = `${DIALOG_ID}-count`;
     const descriptionId = `${DIALOG_ID}-description`;
     const busy = state.submitState === "submitting";
-    const body = normalizeNoteText(state.body);
 
     const invalid =
-        body === null ||
-        body.length > NOTE_BODY_MAX ||
-        (normalizeNoteName(state.name)?.length ?? 0) > NOTE_NAME_MAX ||
+        !Option.exists(normalizeNoteText(state.body), (body) => body.length <= NOTE_BODY_MAX) ||
+        Option.exists(normalizeNoteName(state.name), (name) => name.length > NOTE_NAME_MAX) ||
         !state.verified;
 
     return (

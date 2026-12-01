@@ -70,7 +70,9 @@ const fakeHttp = (outcomes: Array<Outcome>, submitted: Array<NoteSubmission>) =>
 
                 return outcomes.shift() === "accept"
                     ? Effect.succeed({ status: "pending" as const, id: submission.id })
-                    : Effect.fail(new ApiError({ operation: "notes" }));
+                    : Effect.fail(
+                          new ApiError({ operation: "notes", cause: "the scripted note failed" }),
+                      );
             }),
     });
 

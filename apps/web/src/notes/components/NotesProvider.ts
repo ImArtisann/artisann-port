@@ -310,8 +310,8 @@ const editDraft = (model: NotesProviderModel, name: string, body: string): Notes
     if (model.submitState === "submitting") return model;
 
     const payload = JSON.stringify({
-        name: normalizeNoteName(name),
-        body: normalizeNoteText(body),
+        name: Option.getOrNull(normalizeNoteName(name)),
+        body: Option.getOrNull(normalizeNoteText(body)),
     });
 
     return {
@@ -393,7 +393,11 @@ const submittedNoteForm = NotesProviderDef.update("SubmittedNoteForm", ($) => {
     const name = normalizeNoteName(model.name);
     const body = normalizeNoteText(model.body);
 
-    if (body === null || body.length > NOTE_BODY_MAX || (name?.length ?? 0) > NOTE_NAME_MAX)
+    if (
+        Option.isNone(body) ||
+        body.value.length > NOTE_BODY_MAX ||
+        Option.exists(name, (value) => value.length > NOTE_NAME_MAX)
+    )
         return model;
 
     if (model.token === null)
@@ -401,13 +405,13 @@ const submittedNoteForm = NotesProviderDef.update("SubmittedNoteForm", ($) => {
             submitState: "failed",
             feedback: "Finish the verification first, then send your note.",
         });
-    const payload = JSON.stringify({ name, body });
+    const payload = JSON.stringify({ name: Option.getOrNull(name), body: body.value });
 
     return $.evolve({ submitState: "submitting", feedback: "", token: null }).run(
         PrepareSubmission.make({
             id: model.retry?.payload === payload ? model.retry.id : null,
-            name,
-            body,
+            name: Option.getOrNull(name),
+            body: body.value,
             token: model.token,
             payload,
         }),
