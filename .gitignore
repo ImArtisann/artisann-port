@@ -33,6 +33,8 @@ todos.json
 node_modules/
 .bun/
 dist/
+# Vendored prebuilt plugin (see tools/oxlint/oxlint-plugin-jev/UPSTREAM.md).
+!tools/oxlint/oxlint-plugin-jev/dist/
 out/
 build/
 .output/
