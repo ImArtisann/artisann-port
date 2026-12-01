@@ -11,11 +11,15 @@ import * as Stream from "effect/Stream";
  * page the saved position only when the browser reloaded or traversed history to it.
  */
 export const ScrollTarget = Schema.Literals(["Top", "Saved", "Initial"]);
+
 export type ScrollTarget = typeof ScrollTarget.Type;
 
 const STORAGE_KEY = "cats:scroll";
-const SavedPositions = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Number));
+
+const SavedPositions = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Finite));
+
 const decodePositions = Schema.decodeUnknownOption(SavedPositions);
+
 const encodePositions = Schema.encodeSync(SavedPositions);
 
 /**
@@ -42,13 +46,21 @@ const writePosition = (entry: string, top: number) => {
     }
 };
 
-const isTraversal = () => {
-    const [navigation] = performance.getEntriesByType("navigation");
-    return (
-        navigation instanceof PerformanceNavigationTiming &&
-        (navigation.type === "reload" || navigation.type === "back_forward")
-    );
-};
+const isNavigationTiming = (entry: PerformanceEntry): entry is PerformanceNavigationTiming =>
+    entry.entryType === "navigation";
+
+const isTraversal = () =>
+    performance
+        .getEntriesByType("navigation")
+        .some(
+            (entry) =>
+                isNavigationTiming(entry) &&
+                (entry.type === "reload" || entry.type === "back_forward"),
+        );
+
+/** Whether the page shows a new history entry, which starts at the top. */
+const isNewEntry = (target: ScrollTarget) =>
+    target === "Top" || (target === "Initial" && !isTraversal());
 
 export class ScrollMemory extends Context.Service<
     ScrollMemory,
@@ -58,43 +70,46 @@ export class ScrollMemory extends Context.Service<
         /** Scrolls the window on the next frame. */
         readonly restore: (target: ScrollTarget) => Effect.Effect<void>;
     }
->()("cats/ScrollMemory") {
-    static readonly layer = Layer.effect(
-        this,
-        Effect.gen(function* () {
-            const router = yield* Router.Router;
-            /** Whether the page shows a new history entry, which starts at the top. */
-            const isNewEntry = (target: ScrollTarget) =>
-                target === "Top" || (target === "Initial" && !isTraversal());
-            return {
-                track: Stream.callback<never>(() =>
-                    Effect.acquireRelease(
-                        Effect.sync(() => {
-                            history.scrollRestoration = "manual";
-                            const handler = () =>
-                                writePosition(String(router.location().index), window.scrollY);
-                            window.addEventListener("scroll", handler, { passive: true });
-                            return handler;
-                        }),
-                        (handler) =>
-                            Effect.sync(() => window.removeEventListener("scroll", handler)),
-                    ),
-                ),
-                restore: (target) =>
-                    Effect.suspend(() => {
-                        const entry = String(router.location().index);
-                        const fresh = isNewEntry(target);
-                        if (fresh) writePosition(entry, 0);
-                        const top = fresh ? 0 : (readPositions()[entry] ?? 0);
-                        return Effect.callback<void>((resume) => {
-                            const frame = requestAnimationFrame(() => {
-                                window.scrollTo({ left: 0, top, behavior: "instant" });
-                                resume(Effect.void);
-                            });
-                            return Effect.sync(() => cancelAnimationFrame(frame));
-                        });
+>()("cats/ScrollMemory", {
+    make: Effect.gen(function* () {
+        const router = yield* Router.Router;
+
+        return {
+            track: Stream.callback<never>(() =>
+                Effect.acquireRelease(
+                    Effect.sync(() => {
+                        history.scrollRestoration = "manual";
+
+                        const handler = () =>
+                            writePosition(String(router.location().index), window.scrollY);
+
+                        window.addEventListener("scroll", handler, { passive: true });
+
+                        return handler;
                     }),
-            };
-        }),
-    );
+                    (handler) => Effect.sync(() => window.removeEventListener("scroll", handler)),
+                ),
+            ),
+            restore: (target) =>
+                Effect.suspend(() => {
+                    const entry = String(router.location().index);
+                    const fresh = isNewEntry(target);
+
+                    if (fresh) writePosition(entry, 0);
+
+                    const top = fresh ? 0 : (readPositions()[entry] ?? 0);
+
+                    return Effect.callback<void>((resume) => {
+                        const frame = requestAnimationFrame(() => {
+                            window.scrollTo({ left: 0, top, behavior: "instant" });
+                            resume(Effect.void);
+                        });
+
+                        return Effect.sync(() => cancelAnimationFrame(frame));
+                    });
+                }).pipe(Effect.withSpan("ScrollMemory.restore")),
+        };
+    }),
+}) {
+    static readonly layer = Layer.effect(this, this.make);
 }

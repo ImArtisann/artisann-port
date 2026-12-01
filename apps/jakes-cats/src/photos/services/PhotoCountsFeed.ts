@@ -9,6 +9,21 @@ import * as Stream from "effect/Stream";
 import * as HttpClient from "effect/http/HttpClient";
 import * as Socket from "effect/socket/Socket";
 
+/** The Domain client of the public `PhotoCounts` view, over the app's `HttpClient`. */
+export type PhotoCountsClient = (
+    http: HttpClient.HttpClient,
+) => Layer.Layer<Layer.Success<typeof CatsApi.layerClient>>;
+
+/** The page's own origin; each live read opens its own socket there. */
+const browserClient: PhotoCountsClient = (http) =>
+    CatsApi.layerClient.pipe(
+        Layer.provide(Domain.protocolWebSocket(`${location.origin}/api/domain`)),
+        Layer.provide([
+            Layer.succeed(HttpClient.HttpClient, http),
+            Socket.layerWebSocketConstructorGlobal,
+        ]),
+    );
+
 /** Live heart counts from the public `PhotoCounts` Domain view. */
 export class PhotoCountsFeed extends Context.Service<
     PhotoCountsFeed,
@@ -18,46 +33,40 @@ export class PhotoCountsFeed extends Context.Service<
     }
 >()("cats/PhotoCountsFeed") {
     /**
-     * Builds `client` on the first watch and shares it for the life of the feed, so a render
+     * Builds the client on the first watch and shares it for the life of the feed, so a render
      * that never watches, such as the server's, never builds it.
      */
-    static readonly make = (client: Layer.Layer<Layer.Success<typeof CatsApi.layerClient>>) =>
-        Layer.effect(
-            this,
-            Effect.gen(function* () {
-                const scope = yield* Scope.Scope;
-                const shared = yield* Effect.cached(
-                    Effect.map(Layer.buildWithScope(client, scope), Context.get(CatsApi.Client)),
-                );
-                return {
-                    watch: (key) =>
-                        Stream.unwrap(
-                            Effect.map(shared, (counts) => counts.PhotoCounts.watch(key)),
-                        ).pipe(
-                            Stream.filterMap(({ state }) =>
-                                state === null || state === undefined
-                                    ? Result.failVoid
-                                    : Result.succeed(state.likes),
-                            ),
-                        ),
-                };
-            }),
-        );
+    static readonly make = (client: PhotoCountsClient) =>
+        Effect.gen(function* () {
+            const http = yield* HttpClient.HttpClient;
+            const scope = yield* Scope.Scope;
 
-    /** The page's own origin; each live read opens its own socket there. */
-    static readonly layer = Layer.unwrap(
-        Effect.map(Effect.service(HttpClient.HttpClient), (http) =>
-            PhotoCountsFeed.make(
-                Layer.suspend(() =>
-                    CatsApi.layerClient.pipe(
-                        Layer.provide(Domain.protocolWebSocket(`${location.origin}/api/domain`)),
-                        Layer.provide([
-                            Layer.succeed(HttpClient.HttpClient, http),
-                            Socket.layerWebSocketConstructorGlobal,
-                        ]),
+            const shared = yield* Effect.cached(
+                Effect.map(
+                    Layer.buildWithScope(
+                        Layer.suspend(() => client(http)),
+                        scope,
                     ),
+                    Context.get(CatsApi.Client),
                 ),
-            ),
-        ),
-    );
+            );
+
+            return PhotoCountsFeed.of({
+                watch: (key) =>
+                    Stream.unwrap(
+                        Effect.map(shared, (counts) => counts.PhotoCounts.watch(key)),
+                    ).pipe(
+                        Stream.filterMap(({ state }) =>
+                            state === null || state === undefined
+                                ? Result.failVoid
+                                : Result.succeed(state.likes),
+                        ),
+                    ),
+            });
+        });
+
+    static readonly layerWith = (client: PhotoCountsClient) =>
+        Layer.effect(this, this.make(client));
+
+    static readonly layer = Layer.effect(this, this.make(browserClient));
 }
