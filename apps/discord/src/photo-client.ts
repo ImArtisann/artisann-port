@@ -1,6 +1,7 @@
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import { collectPhotos, type Photo, type PhotoTag } from "@artisann-port/presence/photos";
 import {
     BotPortfolioClient,
@@ -37,7 +38,7 @@ export const BotPhotoClientLive: Layer.Layer<BotPhotoClient, never, BotPortfolio
                 return yield* boundedApiOperation(
                     "listPhotos",
                     collectPhotos<ApiStorageFailure, never>(tag, (cursor) =>
-                        clients.photoPage(tag, cursor),
+                        clients.photoPage(tag, Option.getOrUndefined(cursor)),
                     ),
                 );
             });

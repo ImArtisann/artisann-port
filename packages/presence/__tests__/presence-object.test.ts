@@ -1,4 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import { ApiUnavailable } from "../src/api-errors.ts";
 import { PRESENCE_SNAPSHOT_KEY, PRESENCE_STALE_AFTER_MS } from "../src/config.ts";
 import type { PresenceKvBinding } from "../src/store.ts";
@@ -11,6 +14,7 @@ import {
 } from "../src/presence-object.ts";
 
 const now = Date.parse("2026-09-08T03:00:00.000Z");
+
 const updatedAt = new Date(now).toISOString();
 
 const snapshot = (changes: Partial<PresenceSnapshot> = {}): PresenceSnapshot => ({
@@ -34,15 +38,20 @@ class MemoryStorage implements PresenceStorage {
     readonly alarms: Array<number | Date> = [];
     failGet = false;
     failPut = false;
-    beforeGet: ((key: string) => Promise<void>) | undefined;
+    beforeGet = Option.none<(key: string) => Promise<void>>();
 
-    async get<T>(key: string): Promise<T | undefined> {
+    async get<T>(key: string): Promise<Option.Option<T>> {
         if (this.failGet) throw new Error("storage read failed");
-        if (this.beforeGet) await this.beforeGet(key);
-        // SAFETY: this double stores only the values requested by the
-        // controller's typed storage operations; the native storage contract
-        // is generic and returns that same value type to each caller.
-        return this.values.get(key) as T | undefined;
+
+        if (Option.isSome(this.beforeGet)) await this.beforeGet.value(key);
+
+        return Option.map(
+            Option.fromUndefinedOr(this.values.get(key)),
+            // SAFETY: this double stores only the values requested by the
+            // controller's typed storage operations; the native storage contract
+            // is generic and returns that same value type to each caller.
+            (value) => value as T,
+        );
     }
 
     async put<T>(key: string, value: T): Promise<void> {
@@ -60,10 +69,12 @@ class MemoryKv implements PresenceKvBinding {
     failGet = false;
     getCalls = 0;
 
-    async get(key: string): Promise<string | null> {
+    async get(key: string): Promise<Option.Option<string>> {
         this.getCalls += 1;
+
         if (this.failGet) throw new Error("legacy read failed");
-        return this.values.get(key) ?? null;
+
+        return Option.fromUndefinedOr(this.values.get(key));
     }
 
     async put(key: string, value: string): Promise<void> {
@@ -95,7 +106,7 @@ const controller = (
     legacy: MemoryKv,
     peers: () => ReadonlyArray<PresenceSocket> = () => [],
     clock = now,
-) => new PresenceController(storage, legacy, peers, () => clock);
+) => new PresenceController(storage, legacy, peers, Effect.runPromise, () => clock);
 
 describe("PresenceController legacy bootstrap", () => {
     it("migrates a valid legacy snapshot before serving it", async () => {
@@ -209,23 +220,28 @@ describe("PresenceController publication and peers", () => {
 
         let releaseRead!: () => void;
         let enteredRead!: () => void;
+
         const readEntered = new Promise<void>((resolve) => {
             enteredRead = resolve;
         });
+
         const readReleased = new Promise<void>((resolve) => {
             releaseRead = resolve;
         });
-        storage.beforeGet = async () => {
+
+        storage.beforeGet = Option.some(async () => {
             enteredRead();
             await readReleased;
-        };
+        });
 
         const peer = new Peer();
         const instance = controller(storage, legacy, () => [peer]);
         let accepted = false;
+
         const connecting = instance.connect(peer, () => {
             accepted = true;
         });
+
         await readEntered;
         const publishing = instance.publishSnapshot(next);
         releaseRead();
@@ -258,12 +274,14 @@ describe("PresenceController liveness authority", () => {
         const storage = new MemoryStorage();
         const peer = new Peer();
         const value = snapshot();
+
         const instance = controller(
             storage,
             new MemoryKv(),
             () => [peer],
             now + PRESENCE_STALE_AFTER_MS + 1,
         );
+
         const result = await instance.publishSnapshot(value);
         expect(result.updatedAt).toBe(updatedAt);
         expect(peer.messages).toEqual([
@@ -309,6 +327,7 @@ describe("PresenceController liveness authority", () => {
         const legacy = new MemoryKv();
         storage.values.set(PRESENCE_SNAPSHOT_KEY, encode(value));
         const peer = new Peer();
+
         const instance = controller(
             storage,
             legacy,
@@ -333,7 +352,7 @@ describe("PresenceController liveness authority", () => {
         const fresh = controller(freshStorage, legacy, () => [], now);
         await fresh.alarm();
         expect(
-            freshStorage.alarms.map((alarm) => (alarm instanceof Date ? alarm.getTime() : alarm)),
+            freshStorage.alarms.map((alarm) => (Predicate.isDate(alarm) ? alarm.getTime() : alarm)),
         ).toEqual([now + PRESENCE_STALE_AFTER_MS + 1]);
     });
 
@@ -353,6 +372,7 @@ describe("PresenceController liveness authority", () => {
             status: "online",
             updatedAt: new Date(now + 60_000).toISOString(),
         });
+
         const clamped = await instance.publishSnapshot(future);
         expect(clamped.updatedAt).toBe(updatedAt);
         expect(peer.messages).toEqual([encode(clamped)]);

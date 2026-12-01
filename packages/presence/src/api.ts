@@ -4,4 +4,5 @@ export const Weather = Schema.Struct({
     temperature: Schema.Finite,
     unit: Schema.NonEmptyString,
 });
+
 export type Weather = typeof Weather.Type;

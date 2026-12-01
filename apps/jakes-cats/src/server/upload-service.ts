@@ -8,6 +8,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import type { ReadableStream as WorkersReadableStream } from "@cloudflare/workers-types";
@@ -173,7 +174,7 @@ export const UploadLive = Layer.effect(
             const created = yield* Effect.gen(function* () {
                 for (let attempt = 0; attempt < STORE_ATTEMPTS; attempt += 1) {
                     const id = yield* makePhotoId;
-                    const key = photoKey(tag, id);
+                    const key = Option.getOrNull(photoKey(tag, id));
                     if (key === null) return yield* new UploadError({ reason: "InvalidImage" });
                     // Keys can collide, so they cannot identify an upload: a shared ID would
                     // replay or conflict with the other upload instead of reporting Collision.

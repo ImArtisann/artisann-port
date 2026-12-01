@@ -6,6 +6,7 @@ import {
 } from "@artisann-port/portfolio-domain/content";
 import { CONTENT_KEY } from "./config.ts";
 import { kvDocumentStore, type PresenceKvBinding } from "./store.ts";
+
 /**
  * Read the site-content document through the Worker's KV binding.
  *
@@ -18,6 +19,8 @@ export const readContent = Effect.fn("Presence.readContent")(function* (
 ) {
     const store = kvDocumentStore(namespace, CONTENT_KEY);
     const document = yield* store.read;
+
     if (Option.isNone(document)) return DEFAULT_SITE_CONTENT;
+
     return yield* decodeContentDocument(document.value);
 });

@@ -14,6 +14,7 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
@@ -296,7 +297,7 @@ export const photoIdFromKey = (tag: PhotoTag, key: string): string | null => {
     const prefix = `${tag}/`;
     if (!key.startsWith(prefix) || !key.endsWith(".webp")) return null;
     const id = key.slice(prefix.length, key.length - ".webp".length);
-    return photoKey(tag, id) === key ? id : null;
+    return Option.contains(photoKey(tag, id), key) ? id : null;
 };
 
 // === Gallery rendering =======================================================
@@ -502,7 +503,7 @@ export const uploadPhotoFlow = Effect.fn("Photos.uploadFlow")(function* (
                 const bytes = yield* downloadAttachment(client, url);
                 const normalized = yield* normalizer.normalize(bytes);
                 const key = yield* photoClient.putPhoto(tag, interactionId, normalized.bytes);
-                const publicUrl = photoUrl(key, config.assetsHost);
+                const publicUrl = Option.getOrNull(photoUrl(key, config.assetsHost));
                 if (publicUrl === null) {
                     return yield* new AttachmentError({
                         message: "The configured assets host is invalid.",
@@ -654,7 +655,7 @@ export const handlePhotosComponent = Effect.gen(function* () {
                 return;
             }
             case "confirm": {
-                if (photoKey(tag, parsed.photoId) === null) {
+                if (Option.isNone(photoKey(tag, parsed.photoId))) {
                     yield* patchGallery(
                         reporter,
                         interaction,

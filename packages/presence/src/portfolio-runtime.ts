@@ -18,9 +18,13 @@ const NativeCapabilities = Layer.mergeAll(
     FetchHttpClient.layer,
     DomainCloudflare.layerDurableObjects(),
 );
+
 const ContentStorage = KvContentDocumentsLive.pipe(Layer.provideMerge(NativeCapabilities));
+
 const HostedPortfolio = Portfolio.layer(PortfolioHandlers).pipe(Layer.provideMerge(ContentStorage));
+
 const PhotoWorkflows = PhotoDomainLive.pipe(Layer.provideMerge(HostedPortfolio));
+
 export const PortfolioLive = Layer.mergeAll(
     CmsContentLive,
     PortfolioMigrationLive,
