@@ -4,19 +4,17 @@ import { Command, Component, UiSchema } from "@effect/ui";
 import { Html, HtmlServer } from "@effect/ui/html";
 import { HtmlLocator, HtmlPlay, TestMediaQueries } from "@effect/ui/html/testing";
 import { Locator, Story, TestHost } from "@effect/ui/testing";
-import { Deferred, Effect, Layer, Schema } from "effect";
+import { Deferred, Effect, Layer, Predicate, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { ApiError, PortfolioHttp } from "../src/lib/api-client.ts";
+import { Notes, PresentComposer, RenderChallenge } from "../src/notes/components/Notes.ts";
 import {
-    Notes,
     NotesProvider,
     NotesProviderMessage,
     NotesProviderProps,
-    RenderChallenge,
-    ShowComposer,
     SubmitNote,
-} from "../src/app/notes.ts";
-import { ApiError, PortfolioHttp } from "../src/lib/api-client.ts";
+} from "../src/notes/components/NotesProvider.ts";
 
 const LOCAL_NOTES_KEY = "artisann:visitor-notes";
 
@@ -27,8 +25,11 @@ const approved = (id: string, body: string): VisitorNote => ({
     submittedAt: "2026-09-09T00:00:00.000Z",
     approvedAt: "2026-09-10T00:00:00.000Z",
 });
+
 const noteA = approved("note-a", "First approved note");
+
 const noteB = approved("note-b", "Second approved note");
+
 const pending = {
     id: "local-1",
     name: "Me",
@@ -42,9 +43,9 @@ const props = (notes: ReadonlyArray<VisitorNote>): NotesProviderProps => ({
     composerEnabled: true,
 });
 
-const memoryStorage = (initial: string | null) => {
-    const values = new Map<string, string>();
-    if (initial !== null) values.set(LOCAL_NOTES_KEY, initial);
+const memoryStorage = (stored: Readonly<Record<string, string>> = {}) => {
+    const values = new Map(Object.entries(stored));
+
     return {
         values,
         getItem: (key: string) => values.get(key) ?? null,
@@ -52,6 +53,8 @@ const memoryStorage = (initial: string | null) => {
         removeItem: (key: string) => void values.delete(key),
     };
 };
+
+const withPending = { [LOCAL_NOTES_KEY]: JSON.stringify([pending]) };
 
 type Outcome = "fail" | "accept";
 
@@ -64,6 +67,7 @@ const fakeHttp = (outcomes: Array<Outcome>, submitted: Array<NoteSubmission>) =>
         submitNote: (submission) =>
             Effect.suspend(() => {
                 submitted.push(submission);
+
                 return outcomes.shift() === "accept"
                     ? Effect.succeed({ status: "pending" as const, id: submission.id })
                     : Effect.fail(new ApiError({ operation: "notes" }));
@@ -80,6 +84,7 @@ const gatedHttp = (gate: Deferred.Deferred<void>, submitted: Array<NoteSubmissio
         submitNote: (submission) =>
             Effect.suspend(() => {
                 submitted.push(submission);
+
                 return Deferred.await(gate).pipe(
                     Effect.as({ status: "pending" as const, id: submission.id }),
                 );
@@ -117,7 +122,9 @@ const RaceMessage = UiSchema.TaggedEnum({
     ClickedMeasureFirstNote: {},
     CompletedSignalApproved: { reach: Schema.Literals(["step", "measure"]) },
 });
+
 const RaceEvents = UiSchema.TaggedEnum({ Approved: {} });
+
 const SignalApproved = Command.make(
     "SignalApproved",
     { args: { reach: Schema.Literals(["step", "measure"]) } },
@@ -208,20 +215,26 @@ const withSubmit = SubmitNote.layer.pipe(Layer.provide(fakeHttp([], [])));
 
 const placementOf = (placement: "desktop" | "mobile") =>
     Locator.attr("aria-labelledby", `portfolio-notes-${placement}-heading`);
+
 const inPlacement = (placement: "desktop" | "mobile", text: string) =>
     Locator.inside(placementOf(placement), Locator.text(text, { exact: true }));
+
 const trigger = (placement: "desktop" | "mobile") =>
     Locator.attr("id", `portfolio-note-trigger-${placement}`);
+
 const dialog = Locator.attr("id", "portfolio-note-composer");
+
 const challenge = Locator.attr("class", "flex justify-center");
-// The composer's dialog is shown by its mount, which a Play records without running, so role
-// queries, which skip closed dialogs, cannot see inside it.
+
 const status = Locator.attr("role", "status");
+
 const post = Locator.attr("type", "submit");
+
 const next = Locator.inside(
     placementOf("desktop"),
     HtmlLocator.role("button", { name: "Next note" }),
 );
+
 const previous = Locator.inside(
     placementOf("desktop"),
     HtmlLocator.role("button", { name: "Previous note" }),
@@ -231,15 +244,18 @@ afterEach(() => vi.unstubAllGlobals());
 
 describe("Notes", () => {
     it("restores pending notes, merges live content into the browse order, and steps through it", () => {
-        const storage = memoryStorage(JSON.stringify([pending]));
+        const storage = memoryStorage(withPending);
         vi.stubGlobal("localStorage", storage);
+
         return Effect.runPromise(
             Effect.gen(function* () {
                 const play = yield* HtmlPlay.make(pageWith(), props([]));
+
                 for (const placement of ["desktop", "mobile"] as const) {
                     yield* play.expect(inPlacement(placement, "My pending note")).toExist();
                     yield* play.expect(inPlacement(placement, "— Me")).toExist();
                 }
+
                 yield* play.expect(next).toHaveAttribute("disabled");
 
                 // The owner approved the pending note and published another one.
@@ -266,8 +282,9 @@ describe("Notes", () => {
     });
 
     it("treats corrupt storage as no pending notes and rewrites it", () => {
-        const storage = memoryStorage("{not json");
+        const storage = memoryStorage({ [LOCAL_NOTES_KEY]: "{not json" });
         vi.stubGlobal("localStorage", storage);
+
         return Effect.runPromise(
             Effect.gen(function* () {
                 const play = yield* HtmlPlay.make(pageWith(), props([]));
@@ -299,6 +316,7 @@ describe("Notes", () => {
                 throw new Error("blocked");
             },
         });
+
         return Effect.runPromise(
             Effect.gen(function* () {
                 const play = yield* HtmlPlay.make(pageWith(), props([noteA]));
@@ -312,14 +330,16 @@ describe("Notes", () => {
         ["a measurement", "Approve and measure", "My pending note"],
     ] as const) {
         it(`forgets an approved pending note in storage when ${label} beats the content update`, () => {
-            const storage = memoryStorage(JSON.stringify([pending]));
+            const storage = memoryStorage(withPending);
             vi.stubGlobal("localStorage", storage);
+
             return Effect.runPromise(
                 Effect.gen(function* () {
                     const play = yield* HtmlPlay.make(
                         RacePage.pipe(Component.provide(withSubmit)),
                         props([]),
                     );
+
                     yield* play.expect(inPlacement("desktop", "My pending note")).toExist();
                     expect(JSON.parse(storage.values.get(LOCAL_NOTES_KEY) ?? "")).toHaveLength(1);
                     yield* play.click(button);
@@ -331,30 +351,35 @@ describe("Notes", () => {
     }
 
     it("leaves the selection to the load when a measurement arrives before local notes load", () => {
-        vi.stubGlobal("localStorage", memoryStorage(JSON.stringify([pending])));
+        vi.stubGlobal("localStorage", memoryStorage(withPending));
+
         return Effect.runPromise(
             Effect.gen(function* () {
                 const play = yield* HtmlPlay.make(
                     RacePage.pipe(Component.provide(withSubmit)),
                     props([noteA]),
                 );
+
                 yield* play.click("Measure the server-rendered note");
                 // A browser card measures itself as it mounts, which can be before the load. Replay
                 // the provider with the measurement moved ahead of the load: the replay recomputes
                 // that step, then stops where it no longer matches the recorded run.
                 const path = "/RacePage/NotesProvider[]";
                 const log = play.root.log();
+
                 const updateOf = (tag: string) =>
                     log.findIndex(
                         (entry) =>
-                            entry._tag === "Update" &&
+                            Predicate.isTagged(entry, "Update") &&
                             entry.path === path &&
                             Schema.is(NotesProviderMessage)(entry.message) &&
-                            entry.message._tag === tag,
+                            Predicate.isTagged(entry.message, tag),
                     );
+
                 const load = updateOf("CompletedLoadNotes");
                 const measure = updateOf("MeasuredNote");
                 expect(load).toBeLessThan(measure);
+
                 const reordered = log.flatMap((entry, index) =>
                     index === load
                         ? [log[measure] ?? entry, entry]
@@ -362,6 +387,7 @@ describe("Notes", () => {
                           ? []
                           : [entry],
                 );
+
                 const replay = Story.fromLog(NotesProvider, reordered, { path });
                 expect(replay.divergence?.message).toEqual(
                     NotesProviderMessage.MeasuredNote({
@@ -381,15 +407,16 @@ describe("Notes", () => {
         );
     });
 
-    it("opens the composer in the clicked placement and closes it from its close button", () => {
-        vi.stubGlobal("localStorage", memoryStorage(null));
+    it("opens the composer in the clicked placement and closes it from its close button and Escape", () => {
+        vi.stubGlobal("localStorage", memoryStorage());
+
         return Effect.runPromise(
             Effect.gen(function* () {
                 const play = yield* HtmlPlay.make(pageWith(), props([noteA]));
                 yield* play.expect(dialog).toBeAbsent();
                 yield* play.click(trigger("mobile"));
                 yield* play.expect(dialog).toHaveCount(1);
-                yield* play.expectMount(ShowComposer({ placement: "mobile", handover: null }));
+                yield* play.expectMount(PresentComposer({ placement: "mobile", handover: null }));
                 yield* play.expect(trigger("mobile")).toHaveAttribute("aria-expanded", "true");
                 yield* play.expect(trigger("desktop")).toHaveAttribute("aria-expanded", "false");
                 yield* play.click(Locator.attr("aria-label", "Close note dialog"));
@@ -397,13 +424,17 @@ describe("Notes", () => {
                 yield* play.expect(trigger("mobile")).toHaveAttribute("aria-expanded", "false");
                 yield* play.click(trigger("desktop"));
                 yield* play.expect(trigger("desktop")).toHaveAttribute("aria-expanded", "true");
-                yield* play.expectMount(ShowComposer({ placement: "desktop", handover: null }));
+                yield* play.expectMount(PresentComposer({ placement: "desktop", handover: null }));
+                yield* play.fire(dialog, "cancel", { cancelable: true });
+                yield* play.expect(dialog).toBeAbsent();
+                yield* play.expect(trigger("desktop")).toHaveAttribute("aria-expanded", "false");
             }).pipe(Effect.scoped, Effect.provide(host)),
         );
     });
 
     it("moves an open composer to the visible placement with its draft, focus and caret", () => {
-        vi.stubGlobal("localStorage", memoryStorage(null));
+        vi.stubGlobal("localStorage", memoryStorage());
+
         return Effect.runPromise(
             Effect.gen(function* () {
                 const body = HtmlLocator.label("Your note");
@@ -412,11 +443,11 @@ describe("Notes", () => {
                 yield* play.type(body, "Half written");
                 yield* play.fire(body, "focus", { focusVisible: true });
                 yield* play.fire(body, "selectionchange", { selectionStart: 4, selectionEnd: 9 });
-                yield* play.expectMount(ShowComposer({ placement: "mobile", handover: null }));
+                yield* play.expectMount(PresentComposer({ placement: "mobile", handover: null }));
 
                 yield* TestMediaQueries.set("(min-width: 64rem)", true);
                 yield* play.expectMount(
-                    ShowComposer({
+                    PresentComposer({
                         placement: "desktop",
                         handover: { field: "body", start: 4, end: 9 },
                     }),
@@ -428,14 +459,15 @@ describe("Notes", () => {
                 // A composer opened afresh starts without a field to restore.
                 yield* play.click(Locator.attr("aria-label", "Close note dialog"));
                 yield* play.click(trigger("desktop"));
-                yield* play.expectMount(ShowComposer({ placement: "desktop", handover: null }));
+                yield* play.expectMount(PresentComposer({ placement: "desktop", handover: null }));
             }).pipe(Effect.scoped, Effect.provide(Layer.merge(host, TestMediaQueries.layer))),
         );
     });
 
     it("ignores a token from a stale challenge and asks for verification first", () => {
-        vi.stubGlobal("localStorage", memoryStorage(null));
+        vi.stubGlobal("localStorage", memoryStorage());
         const submitted: Array<NoteSubmission> = [];
+
         return Effect.runPromise(
             Effect.gen(function* () {
                 const play = yield* HtmlPlay.make(pageWith(["accept"], submitted), props([]));
@@ -458,15 +490,17 @@ describe("Notes", () => {
     });
 
     it("retries a failed note with the same id, then shows and keeps the sent note", () => {
-        const storage = memoryStorage(null);
+        const storage = memoryStorage();
         vi.stubGlobal("localStorage", storage);
         const submitted: Array<NoteSubmission> = [];
+
         return Effect.runPromise(
             Effect.gen(function* () {
                 const play = yield* HtmlPlay.make(
                     pageWith(["fail", "accept"], submitted),
                     props([noteA]),
                 );
+
                 yield* play.click(trigger("desktop"));
                 yield* play.type(HtmlLocator.label("Name (optional)"), "  Al ");
                 yield* play.type(HtmlLocator.label("Your note"), "Hello there");
@@ -506,8 +540,9 @@ describe("Notes", () => {
     });
 
     it("gives an edited note a new submission id", () => {
-        vi.stubGlobal("localStorage", memoryStorage(null));
+        vi.stubGlobal("localStorage", memoryStorage());
         const submitted: Array<NoteSubmission> = [];
+
         return Effect.runPromise(
             Effect.gen(function* () {
                 const play = yield* HtmlPlay.make(pageWith(["fail", "fail"], submitted), props([]));
@@ -526,17 +561,20 @@ describe("Notes", () => {
     });
 
     it("sends one request for a note in flight, however the composer is reopened or moved", () => {
-        const storage = memoryStorage(null);
+        const storage = memoryStorage();
         vi.stubGlobal("localStorage", storage);
         const submitted: Array<NoteSubmission> = [];
+
         return Effect.runPromise(
             Effect.gen(function* () {
                 const gate = yield* Deferred.make<void>();
+
                 const page = Page.pipe(
                     Component.provide(
                         SubmitNote.layer.pipe(Layer.provide(gatedHttp(gate, submitted))),
                     ),
                 );
+
                 yield* TestMediaQueries.set("(min-width: 64rem)", true);
                 const play = yield* HtmlPlay.make(page, props([]));
                 const body = HtmlLocator.label("Your note");
@@ -554,7 +592,7 @@ describe("Notes", () => {
                 yield* play.submit(body);
 
                 yield* TestMediaQueries.set("(min-width: 64rem)", false);
-                yield* play.expectMount(ShowComposer({ placement: "mobile", handover: null }));
+                yield* play.expectMount(PresentComposer({ placement: "mobile", handover: null }));
                 yield* play.mounted(challenge, RenderChallenge, { generation: 4, token: "t3" });
                 yield* play.submit(body);
                 expect(submitted).toHaveLength(1);
@@ -577,7 +615,8 @@ describe("Notes", () => {
     });
 
     it("explains that posting is unavailable and renders no challenge when disabled", () => {
-        vi.stubGlobal("localStorage", memoryStorage(null));
+        vi.stubGlobal("localStorage", memoryStorage());
+
         return Effect.runPromise(
             Effect.gen(function* () {
                 const play = yield* HtmlPlay.make(pageWith(), {
@@ -585,6 +624,7 @@ describe("Notes", () => {
                     siteKey: "",
                     composerEnabled: true,
                 });
+
                 yield* play.click(trigger("desktop"));
                 yield* play.expect(Locator.text("Posting is not available yet.")).toExist();
                 yield* play.expect(challenge).toBeAbsent();
@@ -601,6 +641,7 @@ describe("Notes", () => {
         vi.stubGlobal("localStorage", {
             getItem: () => {
                 calls.getItem += 1;
+
                 return null;
             },
             setItem: () => {
@@ -610,9 +651,11 @@ describe("Notes", () => {
                 calls.removeItem += 1;
             },
         });
+
         const rendered = await Effect.runPromise(
             HtmlServer.renderToHtml(pageWith(), props([noteA, noteB])),
         );
+
         expect(calls).toEqual({ getItem: 0, setItem: 0, removeItem: 0 });
         expect(rendered.failures).toEqual([]);
         expect(rendered.html.match(/First approved note/gu)).toHaveLength(2);
