@@ -38,7 +38,7 @@ export default Alchemy.Stack(
             env: { CATS: backend },
             assets: { runWorkerFirst: ["/api/*"] },
         };
-        const website = yield* Cloudflare.Website.Foldkit(
+        const website = yield* Cloudflare.Website.Vite(
             "Website",
             stage === "prod"
                 ? { ...websiteProps, domain: { name: "jakes.cat", aliases: ["www.jakes.cat"] } }

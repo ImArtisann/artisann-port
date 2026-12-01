@@ -1,6 +1,4 @@
-declare module "virtual:foldkit/fetch" {
-    const pages: {
-        readonly fetch: (request: Request) => Promise<Response>;
-    };
-    export default pages;
+declare module "virtual:cats/client-assets" {
+    const assets: import("./ssr.ts").ClientAssets;
+    export default assets;
 }
