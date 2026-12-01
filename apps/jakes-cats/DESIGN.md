@@ -78,8 +78,9 @@ is `shrink-0` and each route fills the rest. Safe-area insets via
   (`size-7 rounded-md`) with `image-rendering: pixelated`, alone inside the home
   link. It is decorative (`alt=""`) because the link's `aria-label` carries the
   name — no icon-font, no inline SVG, no local copy.
-- Favicon: the same content-addressed URL, declared once in the root route
-  `links` as `rel="icon" type="image/webp"`. The old inline SVG heart is gone.
+- Favicon: the same content-addressed URL, declared once in the document head in
+  `src/ssr.ts` as `rel="icon" type="image/webp"`. The old inline SVG heart is
+  gone.
 - Footer copy: `A corner of artisann.dev` — the link opens the portfolio
   (`https://www.artisann.dev`) in a new tab with
   `target="_blank" rel="noreferrer"`.
@@ -139,10 +140,11 @@ Constants live in `src/components/deck-config.ts` (mirrors the portfolio deck).
 - Loading: skeleton card (`bg-card` pulse) in the stack frame.
 - Empty collection: plain text panel "No cats yet.", body "Jake is on it. Check
   back soon." — no icons.
-- Loader error: "Cats are napping" panel, body "Try again in a moment.", with a
-  "Try again" button that invalidates the route and reruns its loader.
-- Cached revisits wait for refreshed loader data before mounting. Optimistic
-  heart/comment state is not initialized from stale cached snapshots.
+- Load error: "Cats are napping" panel, body "Try again in a moment.", with a
+  "Try again" button that loads the page again.
+- Each page visit loads fresh data and shows the loading state until it arrives;
+  history keeps no cached page. A heart still in flight carries over to the
+  reloaded page, so the optimistic count does not drop.
 - End of deck: **there is no end.** Advancing past the last card wraps to the
   first; the loop is the state.
 - Heart rejected (rate limit or server): toast "Slow down, tiger." for rate
@@ -155,23 +157,22 @@ Constants live in `src/components/deck-config.ts` (mirrors the portfolio deck).
 ## Leaderboard (`/top`)
 
 - One `max-w-lg` column titled "Top cats", meta title "Top cats · Jake's Cats".
-- `getLeaderboard()` returns the most-hearted photos, ranked 1-based, hearts
+- `GET /api/top` returns the most-hearted photos, ranked 1-based, hearts
   descending then newest key first. Deleted photos are excluded before the
   20-entry limit.
 - One row per cat, the whole row a link to that cat's page: rank number (`w-6`,
   right-aligned, `tabular-nums`), 96px square thumbnail
   (`size-24 rounded-xl object-cover`), then `♥ n` as text.
 - Empty state: "No hearts yet — go swipe." with "go swipe" linking to `/`.
-- Loader error: fixed local copy and a "Try again" action that invalidates the
-  route and reruns the leaderboard loader.
+- Load error: fixed local copy and a "Try again" action that loads the
+  leaderboard again.
 
-## Photo page (`/photos/$id`)
+## Photo page (`/photos/:id`)
 
-- Loader is `getPhoto({ data: { id } })`; an unknown or unmanaged id throws
-  TanStack `notFound()`, rendering "That cat wandered off." with a link home.
-  Meta title "A cat · Jake's Cats", `og:image` and `twitter:image` set to the
-  photo URL, and `og:url` set to that photo's canonical
-  `https://jakes.cat/photos/<id>` URL.
+- The page loads `GET /api/photo/:id`. An unknown or unmanaged id answers 404
+  and renders "That cat wandered off." with a link home. Meta title "A cat ·
+  Jake's Cats", `og:image` and `twitter:image` set to the photo URL, and
+  `og:url` set to that photo's canonical `https://jakes.cat/photos/<id>` URL.
 - Anatomy, top to bottom: "Back to the deck" link; the photo at
   `max-w-md rounded-2xl`; a row with the heart-count chip and shared heart
   button (same optimistic, idempotent, disabled-when-hearted semantics as the

@@ -8,15 +8,15 @@ listening to, and a little about life in Dallas.
 ## Run the project locally
 
 Use Bun `1.4.2` and install from the repository root with `bun install`. The
-root catalog pins Effect `4.1.7`, Alchemy `2.0.0-beta.85`, Foldkit `0.170.0`,
-and `@foldkit/vite-plugin` `0.29.0`. Cloudflare and GitHub providers come from
-`@alchemy.run/cloudflare` and `@alchemy.run/github`. Domain uses
-`@alchemy.run/domain`. Do not copy APIs from a newer Alchemy release.
+root catalog pins Effect `4.1.7`, Alchemy `2.0.0-beta.85`, and Effect UI
+(`@effect/ui`) at a pkg.pr.new snapshot of one commit. Cloudflare and GitHub
+providers come from `@alchemy.run/cloudflare` and `@alchemy.run/github`. Domain
+uses `@alchemy.run/domain`. Do not copy APIs from a newer Alchemy release.
 
 The applications and shared packages have separate responsibilities.
 
-- `apps/web` is the Foldkit portfolio. The build renders its initial HTML.
-- `apps/jakes-cats` is the Foldkit Cats site. Its Worker renders each request
+- `apps/web` is the Effect UI portfolio. The build renders its initial HTML.
+- `apps/jakes-cats` is the Effect UI Cats site. Its Worker renders each request
   with the existing visitor cookie.
 - `apps/discord` is the owner-only bot, presence source, and website CMS.
 - `packages/portfolio-domain` contains the pure Portfolio model for content,
@@ -25,7 +25,7 @@ The applications and shared packages have separate responsibilities.
 - `packages/presence` contains the native Presence class host, PortfolioBackend,
   HTTP contracts, and storage adapters.
 - `packages/assets` owns the R2 asset tooling and generated manifest.
-- `packages/ui` retains shared React primitives. Neither Foldkit site uses
+- `packages/ui` retains shared React primitives. Neither Effect UI site uses
   React.
 
 Use `bun run dev:web` for the portfolio alone. Its Vite proxy defaults to
@@ -75,9 +75,9 @@ A preview is not permission to deploy.
 
 ## Update the domain list
 
-Edit `DOMAINS` in `apps/web/src/view.ts` to change **Domain list**. The section
-appears below **Personal records** in the desktop sidebar and mobile layout. The
-domain list is static and is not managed by the Discord CMS.
+Edit `DOMAINS` in `apps/web/src/app/portfolio.ts` to change **Domain list**. The
+section appears below **Personal records** in the desktop sidebar and mobile
+layout. The domain list is static and is not managed by the Discord CMS.
 
 ## jakes.cat
 
@@ -109,7 +109,7 @@ its host is `localhost`, `127.0.0.1`, or `[::1]`. Local D1 does not make those
 photo writes local. Use isolated storage and an isolated Portfolio owner before
 testing uploads or deletions.
 
-The `JakesCats` stack contains separate `CatsBackend` and Foldkit `Website`
+The `JakesCats` stack contains separate `CatsBackend` and Effect UI `Website`
 Workers. It keeps the `Likes` D1 resource and production database name
 `jakes-cats-likes`, with migrations in `apps/jakes-cats/migrations`. D1 retains
 the photo registry, source tables, migration journal, and Domain projections.
@@ -175,7 +175,7 @@ Cats uses `GET /api/deck`, `GET /api/top`, `GET /api/photo/:id`,
 `jc_visitor`. Invalid or missing managed photo IDs return `404`. Public
 responses never include visitor IDs.
 
-Both sites use Foldkit resources and Domain watches at `/api/domain`. Portfolio
+Both sites use Effect UI services and Domain watches at `/api/domain`. Portfolio
 selects `PublishedContent`, keyed `site-content`, with `{ content, revision }`.
 Cats selects `PhotoCounts`, keyed by managed photo key, with `{ likes }`.
 Neither endpoint exposes raw aggregate state or privileged commands. Contracts
@@ -383,7 +383,7 @@ Complete these release gates before production handoff.
    adapters and Cats D1 migrations. Confirm capture is installed before taking
    baselines. Source authority remains active during import.
 6. Deploy the portfolio with `bun run deploy:website --yes`. Cats' stack deploys
-   its Foldkit website and backend together. Deploy the HTTP-client bot
+   its Effect UI website and backend together. Deploy the HTTP-client bot
    separately through Coolify. Replace the old process with exactly one new
    process. Do not leave an old RPC bot running. Do not stop all writes for the
    import. Existing clients can receive brief retryable errors during release.
@@ -591,7 +591,7 @@ manual recovery. The ETag check does not remove this platform limit.
 
 ## Verify locally without production mutations
 
-Run checks from the root. The Foldkit portfolio uses `vp check`. It no longer
+Run checks from the root. `vp check` covers both Effect UI frontends; neither
 needs `astro check` or a separate TypeScript 6 requirement. These commands are
 verification instructions, not recorded pass results.
 
@@ -614,6 +614,6 @@ unique session and isolated mutation resources.
 
 Local checks do not establish live Discord access, Turnstile configuration,
 Cloudflare hibernation, deployed service bindings, or production convergence.
-Foldkit's experimental server rendering and hydration remain accepted risks. No
-local result authorizes deployment, production migration, or use of an exposed
-bot token.
+Effect UI is experimental; its server rendering and hydration remain accepted
+risks. No local result authorizes deployment, production migration, or use of an
+exposed bot token.
