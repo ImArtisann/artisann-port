@@ -4,6 +4,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Result from "effect/Result";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as HttpClient from "effect/http/HttpClient";
 import * as Socket from "effect/socket/Socket";
@@ -17,36 +18,46 @@ export class PhotoCountsFeed extends Context.Service<
     }
 >()("cats/PhotoCountsFeed") {
     /**
-     * Each watch opens its own socket on the page's origin, so building this Layer touches no
-     * browser global and the server render can build it without ever watching.
+     * Builds `client` on the first watch and shares it for the life of the feed, so a render
+     * that never watches, such as the server's, never builds it.
      */
-    static readonly layer = Layer.effect(
-        this,
-        Effect.gen(function* () {
-            const http = yield* HttpClient.HttpClient;
-            return {
-                watch: (key) =>
-                    Stream.unwrap(
-                        Effect.map(CatsApi.Client, (client) => client.PhotoCounts.watch(key)),
-                    ).pipe(
-                        Stream.filterMap(({ state }) =>
-                            state === null || state === undefined
-                                ? Result.failVoid
-                                : Result.succeed(state.likes),
-                        ),
-                        Stream.provide(
-                            CatsApi.layerClient.pipe(
-                                Layer.provide(
-                                    Domain.protocolWebSocket(`${location.origin}/api/domain`),
-                                ),
-                                Layer.provide([
-                                    Layer.succeed(HttpClient.HttpClient, http),
-                                    Socket.layerWebSocketConstructorGlobal,
-                                ]),
+    static readonly make = (client: Layer.Layer<Layer.Success<typeof CatsApi.layerClient>>) =>
+        Layer.effect(
+            this,
+            Effect.gen(function* () {
+                const scope = yield* Scope.Scope;
+                const shared = yield* Effect.cached(
+                    Effect.map(Layer.buildWithScope(client, scope), Context.get(CatsApi.Client)),
+                );
+                return {
+                    watch: (key) =>
+                        Stream.unwrap(
+                            Effect.map(shared, (counts) => counts.PhotoCounts.watch(key)),
+                        ).pipe(
+                            Stream.filterMap(({ state }) =>
+                                state === null || state === undefined
+                                    ? Result.failVoid
+                                    : Result.succeed(state.likes),
                             ),
                         ),
+                };
+            }),
+        );
+
+    /** The page's own origin; each live read opens its own socket there. */
+    static readonly layer = Layer.unwrap(
+        Effect.map(Effect.service(HttpClient.HttpClient), (http) =>
+            PhotoCountsFeed.make(
+                Layer.suspend(() =>
+                    CatsApi.layerClient.pipe(
+                        Layer.provide(Domain.protocolWebSocket(`${location.origin}/api/domain`)),
+                        Layer.provide([
+                            Layer.succeed(HttpClient.HttpClient, http),
+                            Socket.layerWebSocketConstructorGlobal,
+                        ]),
                     ),
-            };
-        }),
+                ),
+            ),
+        ),
     );
 }
