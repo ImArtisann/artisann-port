@@ -18,17 +18,14 @@
         "@alchemy.run/domain": "catalog:",
         "@effect/platform-browser": "catalog:",
         "@effect/ui": "catalog:",
-        "@effect/ui-kit": "catalog:",
         "alchemy": "catalog:",
         "effect": "catalog:",
-        "foldkit": "catalog:",
         "motion": "catalog:"
     },
     "devDependencies": {
         "@artisann-port/typescript-config": "workspace:*",
         "@cloudflare/workers-types": "catalog:",
         "@tailwindcss/vite": "catalog:",
-        "@foldkit/vite-plugin": "catalog:",
         "tailwindcss": "catalog:",
         "vite": "catalog:"
     }
