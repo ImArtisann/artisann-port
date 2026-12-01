@@ -12,16 +12,16 @@ and rollout. Read it before changing either backend or the bot.
 
 Bun workspace (`apps/*`, `packages/*`) with catalog-pinned dependencies.
 
-| Path                        | Role                                                                                             |
-| --------------------------- | ------------------------------------------------------------------------------------------------ |
-| `apps/web`                  | Foldkit portfolio, prerendered initial HTML, hydrated browser application, native backend proxy. |
-| `apps/discord`              | Private dfx bot, presence source, and authorized CMS client. Separately deployed by Coolify.     |
-| `apps/jakes-cats`           | Foldkit SSR website and separate `CatsBackend` Worker.                                           |
-| `packages/portfolio-domain` | Pure Portfolio content, note-decision, and shared photo-operation model.                         |
-| `packages/cats-domain`      | Pure Cats hearts and comments model.                                                             |
-| `packages/presence`         | Native Presence class host, separate `PortfolioBackend`, HTTP contracts, and adapters.           |
-| `packages/assets`           | R2 bucket, content-addressed image manifest, upload tooling.                                     |
-| `packages/ui`               | Retained React/shadcn primitives. Neither Foldkit frontend uses React.                           |
+| Path                        | Role                                                                                               |
+| --------------------------- | -------------------------------------------------------------------------------------------------- |
+| `apps/web`                  | Effect UI portfolio, prerendered initial HTML, hydrated browser application, native backend proxy. |
+| `apps/discord`              | Private dfx bot, presence source, and authorized CMS client. Separately deployed by Coolify.       |
+| `apps/jakes-cats`           | Foldkit SSR website and separate `CatsBackend` Worker.                                             |
+| `packages/portfolio-domain` | Pure Portfolio content, note-decision, and shared photo-operation model.                           |
+| `packages/cats-domain`      | Pure Cats hearts and comments model.                                                               |
+| `packages/presence`         | Native Presence class host, separate `PortfolioBackend`, HTTP contracts, and adapters.             |
+| `packages/assets`           | R2 bucket, content-addressed image manifest, upload tooling.                                       |
+| `packages/ui`               | Retained React/shadcn primitives. Neither Foldkit frontend uses React.                             |
 
 `bun run dev:web` defaults to the deployed API at
 `https://presence.artisann.dev`. It starts no local Portfolio storage emulator.
@@ -50,7 +50,7 @@ graph LR
   Backend --> Presence
   Backend -->|single photo owner| R2[(existing assets R2)]
   Portfolio -->|publication| KV[(existing PRESENCE_KV)]
-  Site[Foldkit portfolio] -->|same-origin HTTP and Domain watch| Backend
+  Site[Effect UI portfolio] -->|same-origin HTTP and Domain watch| Backend
   Site -->|WebSocket| Presence
   Backend -->|private payload and review buttons| Review[Discord review channel]
   Review --> Bot
@@ -173,20 +173,20 @@ stack-specific scripts for approved previews.
 
 ## Key directories
 
-| Path                              | Purpose                                                                                         |
-| --------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `apps/web/src`                    | Foldkit `main.ts`, `view.ts`, entries, prerendering, Worker proxy, and preserved UI components. |
-| `apps/web/src/lib`                | Typed HTTP client, native presence stream, build-time content, shuffle helpers.                 |
-| `apps/discord/src`                | Bot configuration, commands, CMS, notes, photos, presence, and HTTP clients.                    |
-| `apps/jakes-cats/src`             | Foldkit `App.ts`, views, entries, request renderer, API client, and browser-safe contracts.     |
-| `apps/jakes-cats/src/server`      | Effect services, HTTP routes, migration, storage projections, and backend Worker.               |
-| `packages/portfolio-domain/src`   | Pure Portfolio model, content schema, public API, content, notes, and photo operations.         |
-| `packages/cats-domain/src`        | Pure Cats model, public counts API, and privileged internal commands.                           |
-| `packages/presence/src`           | Browser-safe contracts, native class host, PortfolioBackend, services, and migration adapters.  |
-| `packages/assets`                 | Manifest, `images/`, and R2 upload scripts.                                                     |
-| `packages/ui`                     | Retained shadcn primitives and `cn`.                                                            |
-| `tools/oxlint/{effect,anti-slop}` | Local oxlint plugins. Do not lint this tree.                                                    |
-| `stacks`                          | Alchemy stacks outside the main deploy graph.                                                   |
+| Path                              | Purpose                                                                                                     |
+| --------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `apps/web/src`                    | Effect UI root and widgets in `app/`, browser `entry.ts`, Worker `ssr.ts`, prerendering, and backend proxy. |
+| `apps/web/src/lib`                | Typed HTTP client, native presence stream, build-time content, shuffle helpers.                             |
+| `apps/discord/src`                | Bot configuration, commands, CMS, notes, photos, presence, and HTTP clients.                                |
+| `apps/jakes-cats/src`             | Foldkit `App.ts`, views, entries, request renderer, API client, and browser-safe contracts.                 |
+| `apps/jakes-cats/src/server`      | Effect services, HTTP routes, migration, storage projections, and backend Worker.                           |
+| `packages/portfolio-domain/src`   | Pure Portfolio model, content schema, public API, content, notes, and photo operations.                     |
+| `packages/cats-domain/src`        | Pure Cats model, public counts API, and privileged internal commands.                                       |
+| `packages/presence/src`           | Browser-safe contracts, native class host, PortfolioBackend, services, and migration adapters.              |
+| `packages/assets`                 | Manifest, `images/`, and R2 upload scripts.                                                                 |
+| `packages/ui`                     | Retained shadcn primitives and `cn`.                                                                        |
+| `tools/oxlint/{effect,anti-slop}` | Local oxlint plugins. Do not lint this tree.                                                                |
+| `stacks`                          | Alchemy stacks outside the main deploy graph.                                                               |
 
 ## Development commands
 
@@ -210,7 +210,7 @@ Production commands require explicit separate approval.
 
 ```sh
 bun run deploy:presence --yes        # native host and PortfolioBackend, prod
-bun run deploy:website --yes         # Foldkit portfolio, prod
+bun run deploy:website --yes         # portfolio website, prod
 bun run deploy:cats --yes            # CatsBackend and Foldkit website, prod
 bun run deploy --yes                # the three stacks, not migration or bot
 bun run plan                        # root portfolio stack plan
@@ -349,13 +349,13 @@ composition root provides everything.
 ### Web UI
 
 Tailwind v4 utilities. Preserve `data-design-node` and `data-portfolio-section`
-in `apps/web/src/view.ts`. Keep a real static Turnstile script tag in
-`entry.server.ts` pointing to
+under `apps/web/src/app/`. Keep a real static Turnstile script tag in
+`apps/web/src/ssr.ts` pointing to
 `https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit`. Dynamic
 injection fails with "Could not find Turnscript tag." The composer requires both
 a public site key and `PUBLIC_NOTES_COMPOSER=enabled`.
 
-Traks analytics (<https://traks.dev/docs>) loads from `entry.server.ts`. Its
+Traks analytics (<https://traks.dev/docs>) loads from `apps/web/src/ssr.ts`. Its
 queue stub and `https://analytics-collect.artisann.dev/t.js` appear only when
 the build has `TRAKS_SITE_KEY`, which is public by design. CI reads it from
 Actions secrets. The key accepts the registered domain, subdomains, and
@@ -395,7 +395,7 @@ Authority and migration adapters include these files.
 Application composition starts in these files.
 
 - `apps/discord/src/main.ts` and its typed HTTP client layers.
-- `apps/web/src/main.ts`, `entry.ts`, `entry.server.ts`, `worker.ts`,
+- `apps/web/src/app/portfolio.ts`, `entry.ts`, `ssr.ts`, `worker.ts`,
   `lib/api-client.ts`, `lib/presence-client.ts`, `lib/site-content.ts`.
 - `apps/jakes-cats/src/App.ts`, `entry.ts`, `entry.server.ts`, `worker.ts`.
 
@@ -495,7 +495,8 @@ Tests live only in `__tests__/`.
   ownership and reconciliation, content migration, and schemas.
 - `apps/discord/__tests__/`: commands, CMS, notes, HTTP clients, presence, and
   configuration.
-- `apps/web/__tests__/`: native presence and real Foldkit server rendering.
+- `apps/web/__tests__/`: native presence, Effect UI server rendering, Plays, and
+  the Worker request path.
 - `apps/jakes-cats/__tests__/`: HTTP boundaries, upload authorization,
   moderation, hearts, comments, and online migration against the real Domain
   model.
@@ -513,8 +514,8 @@ Domain stories use the real model and public or privileged API appropriate to
 the boundary. Use deterministic storage and external-service fakes. Test
 acknowledged writes, replay, convergence, authorization, and failure recovery.
 Do not replace these tests with command echoes or module mocks. Web rendering
-tests use `foldkit/experimental/server`, not React or Atom SSR. No jsdom or
-Testing Library.
+tests use Effect UI's `HtmlServer`, `HtmlPlay`, and `TestHost`, not React or
+Atom SSR. No jsdom or Testing Library.
 
 No coverage thresholds. Pre-commit formats and lints only. CI: `check` → `test`
 → `build`.

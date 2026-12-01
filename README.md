@@ -15,7 +15,7 @@ and `@foldkit/vite-plugin` `0.29.0`. Cloudflare and GitHub providers come from
 
 The applications and shared packages have separate responsibilities.
 
-- `apps/web` is the Foldkit portfolio. The build renders its initial HTML.
+- `apps/web` is the Effect UI portfolio. The build renders its initial HTML.
 - `apps/jakes-cats` is the Foldkit Cats site. Its Worker renders each request
   with the existing visitor cookie.
 - `apps/discord` is the owner-only bot, presence source, and website CMS.
@@ -75,9 +75,9 @@ A preview is not permission to deploy.
 
 ## Update the domain list
 
-Edit `DOMAINS` in `apps/web/src/view.ts` to change **Domain list**. The section
-appears below **Personal records** in the desktop sidebar and mobile layout. The
-domain list is static and is not managed by the Discord CMS.
+Edit `DOMAINS` in `apps/web/src/app/portfolio.ts` to change **Domain list**. The
+section appears below **Personal records** in the desktop sidebar and mobile
+layout. The domain list is static and is not managed by the Discord CMS.
 
 ## jakes.cat
 
@@ -591,8 +591,8 @@ manual recovery. The ETag check does not remove this platform limit.
 
 ## Verify locally without production mutations
 
-Run checks from the root. The Foldkit portfolio uses `vp check`. It no longer
-needs `astro check` or a separate TypeScript 6 requirement. These commands are
+Run checks from the root. The portfolio uses `vp check`. It no longer needs
+`astro check` or a separate TypeScript 6 requirement. These commands are
 verification instructions, not recorded pass results.
 
 ```sh
