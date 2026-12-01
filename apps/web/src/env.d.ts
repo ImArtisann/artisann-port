@@ -9,7 +9,7 @@ interface ImportMetaEnv {
 interface ImportMeta {
     readonly env: ImportMetaEnv;
 }
-declare module "virtual:foldkit/fetch" {
-    const handler: { fetch(request: Request): Promise<Response> };
-    export default handler;
+declare module "virtual:portfolio/client-assets" {
+    const assets: import("./ssr.ts").ClientAssets;
+    export default assets;
 }

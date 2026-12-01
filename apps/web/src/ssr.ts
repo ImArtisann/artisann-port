@@ -1,15 +1,30 @@
-import * as Effect from "effect/Effect";
-import * as Server from "foldkit/experimental/server";
+import { DEFAULT_ASSETS_HOST } from "@artisann-port/assets/config";
+import { assetDimensions, assetHost, assetUrl, requireAssetPath } from "@artisann-port/assets/urls";
 import type { SiteContent } from "@artisann-port/portfolio-domain/content";
-import { Flags, init } from "./main.ts";
+import { HtmlServer } from "@effect/ui/html";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import { styles as noteStyles } from "./app/notes.ts";
+import { Portfolio, TITLE } from "./app/portfolio.ts";
+import { classifyDocumentRequest } from "./document-request.ts";
+import { NOTES_SETTINGS } from "./lib/notes-settings.ts";
 import { loadSiteContent } from "./lib/site-content.ts";
-import { view } from "./view.ts";
 
 export interface PortfolioFetcher {
     fetch(request: Request): Promise<Response>;
 }
 export interface PortfolioEnvironment {
     readonly PORTFOLIO: PortfolioFetcher;
+}
+
+/** The built client entry and the files the document links before it runs. */
+export interface ClientAssets {
+    readonly entryScript: string;
+    readonly stylesheets: ReadonlyArray<string>;
+    readonly modulePreloads: ReadonlyArray<string>;
+    /** Module scripts at the end of `<head>`: the Vite client in dev. */
+    readonly headScripts: ReadonlyArray<string>;
 }
 
 export const isPortfolioRequest = (request: Request): boolean => {
@@ -22,31 +37,141 @@ export const isPortfolioRequest = (request: Request): boolean => {
     );
 };
 
+const DESCRIPTION =
+    "Artisann — a developer and automation architect in Dallas. Projects, open source, and a little about me.";
+const IMAGE_ALT =
+    "Artisann — developer and automation architect in Dallas, with two pixel-art cats on a dark background.";
+const escape = (value: string) =>
+    value.replace(/[&<>"']/gu, (character) => {
+        switch (character) {
+            case "&":
+                return "&amp;";
+            case "<":
+                return "&lt;";
+            case ">":
+                return "&gt;";
+            case '"':
+                return "&quot;";
+            default:
+                return "&#39;";
+        }
+    });
+const socialAsset = requireAssetPath("opengraph/site.png");
+const socialHost = assetHost(import.meta.env.PUBLIC_ASSETS_HOST ?? "") || DEFAULT_ASSETS_HOST;
+const socialImage = assetUrl(socialAsset, `https://${socialHost}`);
+const dimensions = assetDimensions(socialAsset);
+const traksSiteKey = (import.meta.env.TRAKS_SITE_KEY ?? "").trim();
+/**
+ * The head the shell owns. The Turnstile script must stay a static tag, and the theme script
+ * applies the stored theme before the first paint.
+ */
+const HEAD = `
+<meta name="description" content="${escape(DESCRIPTION)}">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Artisann">
+<meta property="og:title" content="${escape(TITLE)}">
+<meta property="og:description" content="${escape(DESCRIPTION)}">
+<meta property="og:image" content="${escape(socialImage)}">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="${dimensions.width}">
+<meta property="og:image:height" content="${dimensions.height}">
+<meta property="og:image:alt" content="${escape(IMAGE_ALT)}">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="${escape(TITLE)}">
+<meta name="twitter:description" content="${escape(DESCRIPTION)}">
+<meta name="twitter:image" content="${escape(socialImage)}">
+<meta name="twitter:image:alt" content="${escape(IMAGE_ALT)}">
+<meta name="theme-color" content="#111214">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<script defer src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit"></script>
+${traksSiteKey === "" ? "" : `<script>window.traks=window.traks||function(){(window.traks.q=window.traks.q||[]).push(arguments)}</script><script defer data-site="${escape(traksSiteKey)}" src="https://analytics-collect.artisann.dev/t.js"></script>`}
+<script>try{const dark=localStorage.getItem("theme")!=="light";document.documentElement.classList.toggle("dark",dark);document.querySelector('meta[name="theme-color"]')?.setAttribute("content",dark?"#111214":"#F5F6F7")}catch{}</script>
+<style>${noteStyles}</style>`;
+
+/**
+ * The page around the app. `class="dark"` belongs to the shell: the theme script and the
+ * `ApplyTheme` Command change it, and the app's head never sets a class on `<html>`. The app
+ * renders straight into `<body>`; the state and entry scripts follow its markers.
+ */
+export const renderDocument = (rendered: HtmlServer.Rendered<unknown>, assets: ClientAssets) =>
+    [
+        "<!doctype html>",
+        `<html class="dark" ${rendered.htmlAttributes}>`,
+        `<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">${rendered.head}`,
+        HEAD,
+        ...assets.modulePreloads.map(
+            (href) => `<link rel="modulepreload" crossorigin href="${escape(href)}">`,
+        ),
+        ...assets.stylesheets.map(
+            (href) => `<link rel="stylesheet" crossorigin href="${escape(href)}">`,
+        ),
+        ...assets.headScripts.map((src) => `<script type="module" src="${escape(src)}"></script>`),
+        `</head><body${rendered.bodyAttributes === "" ? "" : ` ${rendered.bodyAttributes}`}>${rendered.html}`,
+        `<script type="application/json" id="state">${HtmlServer.serializeState(rendered.state)}</script>`,
+        `<script type="module" crossorigin src="${escape(assets.entryScript)}"></script>`,
+        "</body></html>",
+    ].join("\n");
+
 let initialContent: Promise<SiteContent> | undefined;
 
-export const handlePortfolioRequest = async (request: Request): Promise<Server.EntryResult> => {
-    if (new URL(request.url).pathname !== "/")
-        return Server.Responded(new Response("Not found", { status: 404 }));
-    if (request.method !== "GET" && request.method !== "HEAD")
-        return Server.Responded(
-            new Response("Method not allowed", { status: 405, headers: { allow: "GET, HEAD" } }),
-        );
-    initialContent ??= loadSiteContent();
-    const content = await initialContent;
-    const siteKey = import.meta.env.PUBLIC_TURNSTILE_SITE_KEY?.trim() ?? "";
-    const application = await Effect.runPromise(
-        Server.renderToString(
-            { Flags, init, view },
+/**
+ * The home page, with the content loaded once per isolate. The render waits for nothing, so the
+ * photos, GitHub, weather and presence show their loading state and the browser fetches them.
+ */
+const renderHome = (assets: ClientAssets) =>
+    Effect.gen(function* () {
+        const content = yield* Effect.promise(() => (initialContent ??= loadSiteContent()));
+        const now = yield* DateTime.now;
+        const rendered = yield* HtmlServer.renderToHtml(
+            Portfolio,
             {
-                flags: {
-                    content,
-                    siteKey,
-                    composerEnabled:
-                        siteKey !== "" && import.meta.env.PUBLIC_NOTES_COMPOSER === "enabled",
-                    year: new Date().getUTCFullYear(),
-                },
+                initialContent: content,
+                initialYear: DateTime.getPartUtc(now, "year"),
+                ...NOTES_SETTINGS,
             },
-        ),
-    );
-    return Server.Rendered(application);
+            { budget: 0, static: true },
+        ).pipe(Effect.provide(FetchHttpClient.layer));
+        if (rendered.model === undefined || rendered.failures.length > 0) {
+            yield* Effect.logError("The portfolio page failed to render", {
+                failures: rendered.failures.length,
+            });
+            return new Response("Internal server error", { status: 500 });
+        }
+        return new Response(renderDocument(rendered, assets), {
+            headers: { "content-type": "text/html; charset=utf-8" },
+        });
+    });
+
+/**
+ * The Worker's request path: the backend's paths go to `PORTFOLIO`, `/` renders the page, and
+ * every other path gets a 404. The build prerenders `/` through it, so the static asset serves
+ * the same document.
+ */
+export const handlePortfolioRequest = async (
+    request: Request,
+    env: PortfolioEnvironment,
+    assets: ClientAssets,
+): Promise<Response> => {
+    if (isPortfolioRequest(request)) return env.PORTFOLIO.fetch(request);
+    const url = new URL(request.url);
+    const readable = request.method === "GET" || request.method === "HEAD";
+    const document = readable ? classifyDocumentRequest(request, url) : undefined;
+    if (document?.page === false)
+        return new Response(null, {
+            status: 404,
+            headers: new Headers(document.vary === undefined ? {} : { vary: document.vary }),
+        });
+    const response =
+        url.pathname !== "/"
+            ? new Response("Not found", { status: 404 })
+            : !readable
+              ? new Response("Method not allowed", {
+                    status: 405,
+                    headers: { allow: "GET, HEAD" },
+                })
+              : await Effect.runPromise(renderHome(assets));
+    if (document?.vary !== undefined) response.headers.set("vary", document.vary);
+    return request.method === "HEAD"
+        ? new Response(null, { status: response.status, headers: response.headers })
+        : response;
 };

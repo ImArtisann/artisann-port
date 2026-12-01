@@ -1,9 +1,7 @@
-import pages from "virtual:foldkit/fetch";
-import { isPortfolioRequest, type PortfolioEnvironment } from "./ssr.ts";
-export { prerenderPaths, renderDocument, renderPage } from "./entry.server.ts";
+import assets from "virtual:portfolio/client-assets";
+import { handlePortfolioRequest, type PortfolioEnvironment } from "./ssr.ts";
 
 export default {
-    fetch(request: Request, env: PortfolioEnvironment): Promise<Response> {
-        return isPortfolioRequest(request) ? env.PORTFOLIO.fetch(request) : pages.fetch(request);
-    },
+    fetch: (request: Request, env: PortfolioEnvironment): Promise<Response> =>
+        handlePortfolioRequest(request, env, assets),
 };
