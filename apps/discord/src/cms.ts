@@ -725,12 +725,12 @@ const requiredUseLines = (
     const raw = textField(fields, field);
     if (raw === null) return Result.fail(`${label} is missing.`);
     const items = parseUseLines(raw);
-    if (items === null) {
+    if (Option.isNone(items)) {
         return Result.fail(
             `${label} needs 1 to ${MAX_USE_ITEMS} lines, each 60 characters or fewer.`,
         );
     }
-    return Result.succeed(items);
+    return Result.succeed(items.value);
 };
 
 /** The validated app fields of one modal submission. */
@@ -775,14 +775,14 @@ const parseAppFields = (fields: Map<string, ModalField>): Result.Result<AppField
     if (Result.isFailure(url)) return Result.fail(url.failure);
     const rawHosts = textField(fields, "ogImageHosts") ?? "";
     const ogImageHosts = parseOgImageHosts(rawHosts);
-    if (ogImageHosts === null) {
+    if (Option.isNone(ogImageHosts)) {
         return Result.fail("OG image hosts must be public DNS hostnames, one per line.");
     }
     return Result.succeed({
         name: name.success,
         description: description.success,
         url: url.success,
-        ogImageHosts,
+        ogImageHosts: ogImageHosts.value,
     });
 };
 

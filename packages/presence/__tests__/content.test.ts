@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { CONTENT_KEY } from "../src/config.ts";
 import {
@@ -285,20 +286,29 @@ describe("site content document decode", () => {
 
 describe("what I use modal text", () => {
     it("parses one label per line, dropping blank lines", () => {
-        expect(parseUseLines("JS / TS\n\nGo")).toEqual([{ label: "JS / TS" }, { label: "Go" }]);
+        expect(Option.getOrNull(parseUseLines("JS / TS\n\nGo"))).toEqual([
+            { label: "JS / TS" },
+            { label: "Go" },
+        ]);
     });
 
     it("round-trips through formatUseLines", async () => {
-        const items = parseUseLines("JS / TS\nGo")!;
-        expect(formatUseLines(items)).toBe("JS / TS\nGo");
-        expect(parseUseLines(formatUseLines(items))).toEqual(items);
+        const items = parseUseLines("JS / TS\nGo");
+        expect(Option.getOrNull(Option.map(items, formatUseLines))).toBe("JS / TS\nGo");
+        expect(
+            Option.getOrNull(
+                Option.flatMap(items, (parsed) => parseUseLines(formatUseLines(parsed))),
+            ),
+        ).toEqual(Option.getOrNull(items));
     });
 
-    it("returns null for a 61-character label or too many lines", async () => {
-        expect(parseUseLines("a".repeat(61))).toBeNull();
+    it("returns none for a 61-character label or too many lines", async () => {
+        expect(Option.isNone(parseUseLines("a".repeat(61)))).toBe(true);
         expect(
-            parseUseLines(Array.from({ length: 26 }, (_, i) => `Item ${i}`).join("\n")),
-        ).toBeNull();
+            Option.isNone(
+                parseUseLines(Array.from({ length: 26 }, (_, i) => `Item ${i}`).join("\n")),
+            ),
+        ).toBe(true);
     });
 });
 

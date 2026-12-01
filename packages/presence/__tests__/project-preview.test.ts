@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as HttpClient from "effect/http/HttpClient";
 import { DEFAULT_SITE_CONTENT, type DeployedApp } from "@artisann-port/portfolio-domain/content";
 import {
@@ -20,9 +21,11 @@ const app: DeployedApp = {
 describe("project OG authority", () => {
     it("normalizes optional approved hosts but refuses URLs, addresses and local names", () => {
         expect(
-            parseOgImageHosts(" Images.Example.COM \nimages.example.com\ncdn.example.com"),
+            Option.getOrNull(
+                parseOgImageHosts(" Images.Example.COM \nimages.example.com\ncdn.example.com"),
+            ),
         ).toEqual(["images.example.com", "cdn.example.com"]);
-        expect(parseOgImageHosts(" \n")).toEqual([]);
+        expect(Option.getOrNull(parseOgImageHosts(" \n"))).toEqual([]);
         for (const input of [
             "https://example.com",
             "example.com/path",
@@ -36,7 +39,7 @@ describe("project OG authority", () => {
             "host.local",
             "0x7f000001",
         ]) {
-            expect(parseOgImageHosts(input), input).toBeNull();
+            expect(Option.isNone(parseOgImageHosts(input)), input).toBe(true);
             expect(isPublicDnsHostname(input), input).toBe(false);
         }
     });
