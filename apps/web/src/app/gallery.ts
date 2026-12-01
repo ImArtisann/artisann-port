@@ -1,6 +1,6 @@
 import { Photo, PhotoTag } from "@artisann-port/presence/photos";
 import { ImageNotFound01Icon, ImagesIcon } from "@hugeicons-pro/core-solid-rounded";
-import { Command, Component, Mount, Query, Subscription, UiSchema } from "@effect/ui";
+import { Component, Mount, Query, Subscription, UiSchema } from "@effect/ui";
 import { Html, HtmlSubscription } from "@effect/ui/html";
 import { Effect, Queue, Random, Schema, Stream } from "effect";
 import { AsyncResult } from "effect/reactivity";
@@ -69,7 +69,7 @@ export type GalleryModel = typeof GalleryModel.Type;
 
 export const GalleryMessage = UiSchema.TaggedEnum({
     ReceivedPhotos: { keys: Schema.Array(Schema.String) },
-    CompletedShufflePhotos: { generation: Schema.Number, keys: Schema.Array(Schema.String) },
+    ShuffledPhotos: { generation: Schema.Number, keys: Schema.Array(Schema.String) },
     ChangedDocumentVisibility: { visible: Schema.Boolean },
     ChangedReducedMotion: { reduced: Schema.Boolean },
     ChangedVisibility: { visible: Schema.Boolean },
@@ -101,17 +101,6 @@ type SwipeMessage = Extract<
     GalleryMessage,
     { readonly _tag: "StartedPointer" | "MovedPointer" | "ReleasedPointer" | "CanceledPointer" }
 >;
-
-export const ShufflePhotos = Command.make(
-    "ShufflePhotos",
-    { args: { generation: Schema.Number, keys: Schema.Array(Schema.String) } },
-    ({ generation, keys }) =>
-        Random.shuffle(keys).pipe(
-            Effect.map((shuffled) =>
-                GalleryMessage.CompletedShufflePhotos({ generation, keys: shuffled }),
-            ),
-        ),
-);
 
 /**
  * Reports whether at least a tenth of the element is in the viewport, on mount, on every
@@ -294,16 +283,36 @@ const GalleryDef = Html.component({
 
 type PhotosResult = AsyncResult.AsyncResult<readonly Photo[], ApiError>;
 
+const NO_PHOTOS: readonly Photo[] = [];
+
 /** The latest photos, kept through a failed refresh, as the previous gallery kept them. */
 const photosOf = (result: PhotosResult): readonly Photo[] =>
     AsyncResult.isSuccess(result)
         ? result.value
         : AsyncResult.isFailure(result) && result.previousSuccess._tag === "Some"
           ? result.previousSuccess.value.value
-          : [];
+          : NO_PHOTOS;
 
-/** The deck's photos: `order` first, then any photo it doesn't know yet, as fetched. */
-const deckOf = (order: readonly string[], photos: readonly Photo[]): readonly Photo[] => {
+interface PhotoDeck {
+    readonly photos: readonly Photo[];
+    readonly keys: readonly string[];
+    readonly positions: ReadonlyMap<string, number>;
+}
+
+const decks = new WeakMap<readonly Photo[], WeakMap<readonly string[], PhotoDeck>>();
+
+/**
+ * The deck: `order` first, then any photo it doesn't know yet, as fetched. It is cached by
+ * both arrays, so animation frames and pointer moves, which change neither, reuse it.
+ */
+const deckOf = (order: readonly string[], photos: readonly Photo[]): PhotoDeck => {
+    let byOrder = decks.get(photos);
+    if (byOrder === undefined) {
+        byOrder = new WeakMap();
+        decks.set(photos, byOrder);
+    }
+    const cached = byOrder.get(order);
+    if (cached !== undefined) return cached;
     const byKey = new Map(photos.map((photo) => [photo.key, photo]));
     const known = new Set(order);
     const deck: Photo[] = [];
@@ -312,14 +321,21 @@ const deckOf = (order: readonly string[], photos: readonly Photo[]): readonly Ph
         if (photo !== undefined) deck.push(photo);
     }
     for (const photo of photos) if (!known.has(photo.key)) deck.push(photo);
-    return deck;
+    const keys = deck.map(({ key }) => key);
+    const built: PhotoDeck = {
+        photos: deck,
+        keys,
+        positions: new Map(keys.map((key, index) => [key, index])),
+    };
+    byOrder.set(order, built);
+    return built;
 };
 
-const positionOf = (keys: readonly string[], selectedKey: string | null): number =>
-    Math.max(
-        0,
-        keys.findIndex((key) => key === selectedKey),
-    );
+const deckFor = (model: GalleryModel, result: PhotosResult): PhotoDeck =>
+    deckOf(model.order, photosOf(result));
+
+const positionOf = (deck: PhotoDeck, selectedKey: string | null): number =>
+    (selectedKey === null ? undefined : deck.positions.get(selectedKey)) ?? 0;
 const centered = (model: GalleryModel): GalleryModel => ({
     ...model,
     phase: "idle",
@@ -328,10 +344,12 @@ const centered = (model: GalleryModel): GalleryModel => ({
     velocity: 0,
     peek: 1,
 });
-const advance = (model: GalleryModel, keys: readonly string[], delta: Direction): GalleryModel => ({
+const advance = (model: GalleryModel, deck: PhotoDeck, delta: Direction): GalleryModel => ({
     ...centered(model),
     selectedKey:
-        keys[(positionOf(keys, model.selectedKey) + delta + keys.length) % keys.length] ?? null,
+        deck.keys[
+            (positionOf(deck, model.selectedKey) + delta + deck.keys.length) % deck.keys.length
+        ] ?? null,
 });
 
 const reconcile = (model: GalleryModel, keys: readonly string[]): GalleryModel => {
@@ -369,11 +387,11 @@ const reconcile = (model: GalleryModel, keys: readonly string[]): GalleryModel =
 
 const beginExit = (
     model: GalleryModel,
-    keys: readonly string[],
+    deck: PhotoDeck,
     delta: Direction,
     byUser: boolean,
 ): GalleryModel => {
-    if (keys.length < 2 || model.shuffling || model.phase === "exiting") return model;
+    if (deck.keys.length < 2 || model.shuffling || model.phase === "exiting") return model;
     const next: GalleryModel = {
         ...model,
         gesture: null,
@@ -381,10 +399,11 @@ const beginExit = (
         exitDelta: delta,
         pauseNonce: model.pauseNonce + (byUser ? 1 : 0),
     };
-    return model.reducedMotion ? advance(next, keys, delta) : { ...next, phase: "exiting" };
+    return model.reducedMotion ? advance(next, deck, delta) : { ...next, phase: "exiting" };
 };
 
-const springFrame = (model: GalleryModel, keys: readonly string[], delta: number): GalleryModel => {
+/** One spring step. `deck` is read only when an exit completes and the next photo is chosen. */
+const springFrame = (model: GalleryModel, delta: number, deck: () => PhotoDeck): GalleryModel => {
     if (model.phase !== "snapping" && model.phase !== "exiting") return model;
     const exiting = model.phase === "exiting";
     const target = exiting ? -model.exitDelta * 400 : 0;
@@ -400,15 +419,15 @@ const springFrame = (model: GalleryModel, keys: readonly string[], delta: number
         x += velocity * step;
     }
     if (Math.abs(x - target) < 0.5 && Math.abs(velocity) < 5) {
-        return exiting ? advance(model, keys, model.exitDelta) : centered(model);
+        return exiting ? advance(model, deck(), model.exitDelta) : centered(model);
     }
     return { ...model, x, velocity };
 };
 
 /** Brings a deck in line with the document's visibility and the reduced-motion preference. */
-const settleEnvironment = (model: GalleryModel, keys: readonly string[]): GalleryModel => {
+const settleEnvironment = (model: GalleryModel, deck: () => PhotoDeck): GalleryModel => {
     if (model.reducedMotion && model.phase === "exiting")
-        return advance(model, keys, model.exitDelta);
+        return advance(model, deck(), model.exitDelta);
     if (model.reducedMotion && model.phase === "snapping") return centered(model);
     if (!model.documentVisible && model.gesture !== null) return centered(model);
     if (model.reducedMotion && model.x !== 0) return { ...model, x: 0, velocity: 0 };
@@ -424,9 +443,6 @@ const rotating = (model: GalleryModel, count: number): boolean =>
     !model.shuffling &&
     !model.hovered &&
     !model.focused;
-
-const deckKeys = (model: GalleryModel, result: PhotosResult): readonly string[] =>
-    deckOf(model.order, photosOf(result)).map(({ key }) => key);
 
 type GalleryH = Html.H<GalleryMessage>;
 
@@ -463,14 +479,9 @@ const Icon = (h: GalleryH, image: typeof ImagesIcon, size: number) =>
             }),
         );
 
-const Deck = (
-    h: GalleryH,
-    model: GalleryModel,
-    photos: readonly Photo[],
-    placement: GalleryPlacement,
-) => {
-    const keys = photos.map(({ key }) => key);
-    const position = positionOf(keys, model.selectedKey);
+const Cards = (h: GalleryH, model: GalleryModel, deck: PhotoDeck, placement: GalleryPlacement) => {
+    const photos = deck.photos;
+    const position = positionOf(deck, model.selectedKey);
     const canSwipe = photos.length > 1;
     const photoNoun = placement === "cats" ? "Cat photo" : "Life photo";
     return h.div.class("relative size-full min-h-0 rounded-xl").children(
@@ -571,15 +582,13 @@ const trackVisibility = TrackVisibility().pipe(
 const galleryView = GalleryDef.view((h, model) => {
     const placement = h.props.placement;
     const result = h.queries.photos;
-    const photos = deckOf(model.order, photosOf(result));
+    const deck = deckFor(model, result);
+    const photos = deck.photos;
     const unavailable = AsyncResult.isFailure(result);
     const cats = placement === "cats";
     const desktop = placement === "life-desktop";
     const count = photos.length;
-    const position = positionOf(
-        photos.map(({ key }) => key),
-        model.selectedKey,
-    );
+    const position = positionOf(deck, model.selectedKey);
     const current = photos[position];
     const alt = `${cats ? "Cat" : "Life"} photo ${position + 1} of ${count}`;
     const status = `${current === undefined ? "" : `${alt}. `}${unavailable ? "Photo updates are temporarily unavailable." : ""}`;
@@ -626,7 +635,7 @@ const galleryView = GalleryDef.view((h, model) => {
                               "aria-label": "Cat photo carousel, swipe to browse",
                           })
                           .class(`${frameClass} aspect-4/5 w-full shrink-0`),
-                  ).children(Deck(h, model, photos, placement));
+                  ).children(Cards(h, model, deck, placement));
         return h.div
             .id(rootId)
             .attr("data-slot", "card-content")
@@ -662,7 +671,7 @@ const galleryView = GalleryDef.view((h, model) => {
         .children(
             h.div
                 .class(`${frameClass} ${sidebarSize} w-full p-2.5`)
-                .children(Deck(h, model, photos, placement)),
+                .children(Cards(h, model, deck, placement)),
             liveStatus,
         );
 });
@@ -691,12 +700,14 @@ export const GalleryNoDeps = GalleryDef.make({
         ReceivedPhotos: ($, { keys }) => {
             const previous = $.model;
             const deck = reconcile(previous, keys);
-            if (keys.length > 0 && (previous.order.length === 0 || previous.shuffling)) {
-                const generation = previous.shuffleGeneration + 1;
-                return $.set({ ...deck, shuffling: true, shuffleGeneration: generation }).run(
-                    ShufflePhotos.make({ generation, keys }),
-                );
-            }
+            // The `shuffle` Subscription does the shuffle. It runs only in the browser, so a
+            // Model the server rendered with photos still shuffles once it hydrates.
+            if (keys.length > 0 && (previous.order.length === 0 || previous.shuffling))
+                return {
+                    ...deck,
+                    shuffling: true,
+                    shuffleGeneration: previous.shuffleGeneration + 1,
+                };
             if (keys.length === 0)
                 return {
                     ...deck,
@@ -705,7 +716,7 @@ export const GalleryNoDeps = GalleryDef.make({
                 };
             return deck;
         },
-        CompletedShufflePhotos: ($, { generation, keys }) =>
+        ShuffledPhotos: ($, { generation, keys }) =>
             !$.model.shuffling || generation !== $.model.shuffleGeneration
                 ? $.model
                 : {
@@ -715,14 +726,12 @@ export const GalleryNoDeps = GalleryDef.make({
                       shuffling: false,
                   },
         ChangedDocumentVisibility: ($, { visible }) =>
-            settleEnvironment(
-                { ...$.model, documentVisible: visible },
-                deckKeys($.model, $.queries.photos),
+            settleEnvironment({ ...$.model, documentVisible: visible }, () =>
+                deckFor($.model, $.queries.photos),
             ),
         ChangedReducedMotion: ($, { reduced }) =>
-            settleEnvironment(
-                { ...$.model, reducedMotion: reduced },
-                deckKeys($.model, $.queries.photos),
+            settleEnvironment({ ...$.model, reducedMotion: reduced }, () =>
+                deckFor($.model, $.queries.photos),
             ),
         ChangedVisibility: ($, { visible }) => {
             if ($.model.visible === visible) return $.model;
@@ -736,7 +745,7 @@ export const GalleryNoDeps = GalleryDef.make({
         StartedPointer: ($, { pointerId, x, y, at }) => {
             const model = $.model;
             if (
-                deckKeys(model, $.queries.photos).length < 2 ||
+                photosOf($.queries.photos).length < 2 ||
                 model.shuffling ||
                 model.phase === "exiting" ||
                 model.gesture !== null
@@ -799,7 +808,7 @@ export const GalleryNoDeps = GalleryDef.make({
                 const direction = Math.abs(offset) > 80 ? offset : velocity;
                 return beginExit(
                     next,
-                    deckKeys(model, $.queries.photos),
+                    deckFor(model, $.queries.photos),
                     direction > 0 ? -1 : 1,
                     true,
                 );
@@ -822,7 +831,7 @@ export const GalleryNoDeps = GalleryDef.make({
         PressedArrow: ($, { delta }) =>
             $.model.gesture !== null
                 ? $.model
-                : beginExit($.model, deckKeys($.model, $.queries.photos), delta, true),
+                : beginExit($.model, deckFor($.model, $.queries.photos), delta, true),
         AutoAdvanced: ($, { pauseNonce }) => {
             const model = $.model;
             if (
@@ -833,19 +842,20 @@ export const GalleryNoDeps = GalleryDef.make({
                 model.phase !== "idle"
             )
                 return model;
-            return beginExit(model, deckKeys(model, $.queries.photos), 1, false);
+            return beginExit(model, deckFor(model, $.queries.photos), 1, false);
         },
         TickedFrame: ($, { delta }) =>
             $.model.documentVisible
-                ? springFrame($.model, deckKeys($.model, $.queries.photos), delta)
+                ? springFrame($.model, delta, () => deckFor($.model, $.queries.photos))
                 : $.model,
         FailedImage: ($, { key }) =>
-            $.model.failedKeys.includes(key) || !deckKeys($.model, $.queries.photos).includes(key)
+            $.model.failedKeys.includes(key) ||
+            !deckFor($.model, $.queries.photos).positions.has(key)
                 ? $.model
                 : $.evolve({ failedKeys: [...$.model.failedKeys, key] }),
     },
     subscriptions: ({ model, queries }) => {
-        const count = deckOf(model.order, photosOf(queries.photos)).length;
+        const count = photosOf(queries.photos).length;
         return [
             HtmlSubscription.onVisibility((visible) =>
                 GalleryMessage.ChangedDocumentVisibility({ visible }),
@@ -857,6 +867,19 @@ export const GalleryNoDeps = GalleryDef.make({
                 !model.reducedMotion &&
                 (model.phase === "snapping" || model.phase === "exiting") &&
                 HtmlSubscription.onAnimationFrame((delta) => GalleryMessage.TickedFrame({ delta })),
+            model.shuffling &&
+                Subscription.make(
+                    "shuffle",
+                    [model.shuffleGeneration, ...model.order],
+                    ([generation, ...keys]) =>
+                        Stream.fromEffect(
+                            Random.shuffle(keys).pipe(
+                                Effect.map((shuffled) =>
+                                    GalleryMessage.ShuffledPhotos({ generation, keys: shuffled }),
+                                ),
+                            ),
+                        ),
+                ),
             rotating(model, count) &&
                 Subscription.make("rotation", model.pauseNonce, (pauseNonce) =>
                     Stream.fromEffect(
@@ -873,7 +896,8 @@ export const GalleryNoDeps = GalleryDef.make({
 /**
  * The photo gallery at one placement. Render one instance per placement, each under its own
  * key; instances under one provided `PortfolioHttp` share each tag's fetch and its one-minute
- * refresh, so both life placements cost one request. Photos load only where queries run: the
- * empty state is the server's markup unless the server render fetches them.
+ * refresh, so both life placements cost one request. Without photos the server renders the
+ * empty state. A server render that fetches photos shows them in fetched order, and each
+ * placement shuffles its deck in the browser after hydration.
  */
 export const Gallery = GalleryNoDeps.pipe(Component.provide(ListPhotos.layer));
