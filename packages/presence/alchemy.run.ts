@@ -17,6 +17,7 @@ export default Alchemy.Stack(
     Effect.gen(function* () {
         const stage = yield* Alchemy.Stage;
         const snapshots = yield* Snapshots;
+
         const native = yield* Cloudflare.Worker("Presence", {
             main: fileURLToPath(new URL("./src/worker.ts", import.meta.url)),
             env: {
@@ -27,6 +28,7 @@ export default Alchemy.Stack(
             domain: stage === "prod" ? PRESENCE_HOST : undefined,
             compatibility: { flags: ["nodejs_compat"] },
         });
+
         yield* native.bind("content-writer:do", {
             bindings: [
                 {
@@ -43,9 +45,11 @@ export default Alchemy.Stack(
         });
 
         const backend = yield* PortfolioBackend;
+
         const bucketName = yield* Config.NonEmptyString("ASSETS_BUCKET_NAME").pipe(
             Config.withDefault(DEFAULT_ASSETS_BUCKET_NAME),
         );
+
         yield* backend.bind("photos:r2", {
             bindings: [{ type: "r2_bucket", name: "PHOTOS", bucketName }],
         });

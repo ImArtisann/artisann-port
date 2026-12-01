@@ -7,6 +7,7 @@ export const ContributionLevel = Schema.Literals([
     "THIRD_QUARTILE",
     "FOURTH_QUARTILE",
 ]);
+
 const ContributionDay = Schema.Struct({
     date: Schema.String,
     weekday: Schema.Finite,
@@ -30,4 +31,5 @@ export const GithubSnapshot = Schema.Struct({
     updatedAt: Schema.String,
     stale: Schema.Boolean,
 });
+
 export type GithubSnapshot = typeof GithubSnapshot.Type;
