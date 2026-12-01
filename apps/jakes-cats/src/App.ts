@@ -11,21 +11,26 @@ import { catsHttp } from "./api.ts";
 import {
     currentPhoto,
     emptyPage,
+    Message,
     type Flags,
     type Model,
-    type Message,
     type Page,
 } from "./app-state.ts";
 import { MAX_COMMENTS_PER_PHOTO, photoIdFromKey, type DeckPhoto } from "./contracts.ts";
+import type { SwipeDirection } from "./components/deck-config.ts";
 import { exitCard } from "./components/deck-motion.ts";
+import { isInteractiveTarget } from "./components/dom.ts";
 import { failureMessage } from "./components/toast-message.ts";
 import { loadPage, pageFailure } from "./page.ts";
 import { restoreScroll, rememberScroll, readScroll, trackScroll } from "./scroll.ts";
 import { syncSocialMetadata } from "./metadata.ts";
+
 export { Flags, Model } from "./app-state.ts";
+
 export { view } from "./view.ts";
 
 type CatsResources = Effect.Services<typeof CatsApi.Client>;
+
 type AppUpdate = Update.Return<Model, Message, HttpClient.HttpClient>;
 
 export const init = (flags: Flags): AppUpdate => ({
@@ -56,6 +61,7 @@ const mapPhotos = (page: Page, f: (photo: DeckPhoto) => DeckPhoto): Page => ({
 
 const heart = (model: Model, photo: DeckPhoto): AppUpdate => {
     if (photo.hearted || model.pendingHearts[photo.key] !== undefined) return { model };
+
     return {
         model: {
             ...model,
@@ -74,18 +80,15 @@ const heart = (model: Model, photo: DeckPhoto): AppUpdate => {
                 name: "HeartPhoto",
                 effect: catsHttp.heart({ key: photo.key }).pipe(
                     Effect.match({
-                        onSuccess: (result): Message => ({
-                            _tag: "HeartSucceeded",
-                            key: result.key,
-                            likes: result.likes,
-                        }),
-                        onFailure: (error): Message => ({
-                            _tag: "HeartFailed",
-                            key: photo.key,
-                            message: failureMessage(error),
-                            uncertain: error.status === 0 || error.status >= 500,
-                            observedLikes: null,
-                        }),
+                        onSuccess: (result) =>
+                            Message.HeartSucceeded({ key: result.key, likes: result.likes }),
+                        onFailure: (error) =>
+                            Message.HeartFailed({
+                                key: photo.key,
+                                message: failureMessage(error),
+                                uncertain: error.status === 0 || error.status >= 500,
+                                observedLikes: null,
+                            }),
                     }),
                 ),
             },
@@ -98,31 +101,31 @@ const reconcileHeart = (
     key: string,
     message: string,
 ): Command.Command<Message, never, HttpClient.HttpClient> => {
-    const id = photoIdFromKey(key);
-    const unresolved: Message = {
-        _tag: "HeartFailed",
+    const unresolved = Message.HeartFailed({
         key,
         message,
         uncertain: false,
         observedLikes: null,
-    };
+    });
+
     return {
         name: "ReconcileHeart",
-        effect:
-            id === null
-                ? Effect.succeed(unresolved)
-                : catsHttp.photo(id).pipe(
-                      Effect.match({
-                          onSuccess: ({ photo }): Message => ({
-                              _tag: "HeartReconciled",
-                              key,
-                              hearted: photo.hearted,
-                              likes: photo.likes,
-                              message,
-                          }),
-                          onFailure: () => unresolved,
-                      }),
-                  ),
+        effect: Option.match(photoIdFromKey(key), {
+            onNone: () => Effect.succeed(unresolved),
+            onSome: (id) =>
+                catsHttp.photo(id).pipe(
+                    Effect.match({
+                        onSuccess: ({ photo }) =>
+                            Message.HeartReconciled({
+                                key,
+                                hearted: photo.hearted,
+                                likes: photo.likes,
+                                message,
+                            }),
+                        onFailure: () => unresolved,
+                    }),
+                ),
+        }),
     };
 };
 
@@ -135,88 +138,101 @@ const fetchPage = (
         const now = yield* Effect.clockWith((clock) =>
             Effect.succeed(clock.currentTimeMillisUnsafe()),
         );
+
         const page = yield* loadPage(path, now, { origin: "" }).pipe(
             Effect.catch(() => Effect.succeed(pageFailure(path, now))),
         );
-        return { _tag: "PageLoaded", generation, page } satisfies Message;
+
+        return Message.PageLoaded({ generation, page });
     }),
 });
 
-export const update = (model: Model, message: Message): AppUpdate => {
-    switch (message._tag) {
-        case "RequestedSwipe": {
+export const update = (model: Model, message: Message): AppUpdate =>
+    Message.match(message, {
+        RequestedSwipe: ({ direction }): AppUpdate => {
             const photo = currentPhoto(model);
+
             if (model.page.kind !== "Home" || model.busy || photo === undefined) return { model };
+
             return {
                 model: { ...model, busy: true },
                 commands: [
                     {
                         name: "ExitCard",
-                        effect: exitCard(message.direction, model.generation, model.index),
+                        effect: exitCard(direction, model.generation, model.index),
                     },
                 ],
             };
-        }
-        case "Swiped": {
+        },
+        Swiped: ({ direction, generation, turn }): AppUpdate => {
             if (
                 !model.busy ||
                 model.page.kind !== "Home" ||
-                message.generation !== model.generation ||
-                message.turn !== model.index
+                generation !== model.generation ||
+                turn !== model.index
             )
                 return { model };
             const photo = currentPhoto(model);
+
             if (photo === undefined) return { model: { ...model, busy: false } };
-            const result = message.direction === "right" ? heart(model, photo) : { model };
+            const result = direction === "right" ? heart(model, photo) : { model };
+
             return {
                 ...result,
                 model: { ...result.model, busy: false, index: model.index + 1 },
             };
-        }
-        case "Heart": {
+        },
+        Heart: (): AppUpdate => {
             const photo = currentPhoto(model);
+
             return photo === undefined ? { model } : heart(model, photo);
-        }
-        case "HeartSucceeded": {
-            const pending = model.pendingHearts[message.key];
+        },
+        HeartSucceeded: (succeeded): AppUpdate => {
+            const pending = model.pendingHearts[succeeded.key];
+
             if (pending === undefined || pending.settled) return { model };
             const pendingHearts = { ...model.pendingHearts };
-            const likes = Math.max(message.likes, pending.latest ?? 0);
+            const likes = Math.max(succeeded.likes, pending.latest ?? 0);
+
             if (model.page.phase === "Loading")
-                pendingHearts[message.key] = { ...pending, latest: likes, settled: true };
-            else delete pendingHearts[message.key];
+                pendingHearts[succeeded.key] = { ...pending, latest: likes, settled: true };
+            else delete pendingHearts[succeeded.key];
+
             return {
                 model: {
                     ...model,
                     pendingHearts,
                     announcement: `Hearted. ${likes} ${likes === 1 ? "heart" : "hearts"} so far.`,
                     page: mapPhotos(model.page, (photo) =>
-                        photo.key === message.key ? { ...photo, likes, hearted: true } : photo,
+                        photo.key === succeeded.key ? { ...photo, likes, hearted: true } : photo,
                     ),
                 },
             };
-        }
-        case "HeartFailed": {
-            const pending = model.pendingHearts[message.key];
+        },
+        HeartFailed: (failed): AppUpdate => {
+            const pending = model.pendingHearts[failed.key];
+
             if (pending === undefined) return { model };
+
             // The heart may already be stored: keep it pending until the read-back decides.
-            if (message.uncertain)
-                return { model, commands: [reconcileHeart(message.key, message.message)] };
+            if (failed.uncertain)
+                return { model, commands: [reconcileHeart(failed.key, failed.message)] };
             const pendingHearts = { ...model.pendingHearts };
-            delete pendingHearts[message.key];
+            delete pendingHearts[failed.key];
+
             return {
                 model: {
                     ...model,
                     pendingHearts,
-                    toast: message.message,
+                    toast: failed.message,
                     page: mapPhotos(model.page, (photo) =>
-                        photo.key === message.key
+                        photo.key === failed.key
                             ? {
                                   ...photo,
                                   // Hearts are append-only: keep the newest count observed.
                                   likes: Math.max(
                                       pending.latest ?? pending.before.likes,
-                                      message.observedLikes ?? 0,
+                                      failed.observedLikes ?? 0,
                                   ),
                                   hearted: false,
                               }
@@ -224,19 +240,25 @@ export const update = (model: Model, message: Message): AppUpdate => {
                     ),
                 },
             };
-        }
-        case "HeartReconciled":
-            return message.hearted
-                ? update(model, { _tag: "HeartSucceeded", key: message.key, likes: message.likes })
-                : update(model, {
-                      _tag: "HeartFailed",
-                      key: message.key,
-                      message: message.message,
-                      uncertain: false,
-                      observedLikes: message.likes,
-                  });
-        case "CountChanged": {
-            const pending = model.pendingHearts[message.key];
+        },
+        HeartReconciled: (reconciled): AppUpdate =>
+            reconciled.hearted
+                ? update(
+                      model,
+                      Message.HeartSucceeded({ key: reconciled.key, likes: reconciled.likes }),
+                  )
+                : update(
+                      model,
+                      Message.HeartFailed({
+                          key: reconciled.key,
+                          message: reconciled.message,
+                          uncertain: false,
+                          observedLikes: reconciled.likes,
+                      }),
+                  ),
+        CountChanged: (changed): AppUpdate => {
+            const pending = model.pendingHearts[changed.key];
+
             return {
                 model: {
                     ...model,
@@ -245,24 +267,25 @@ export const update = (model: Model, message: Message): AppUpdate => {
                             ? model.pendingHearts
                             : {
                                   ...model.pendingHearts,
-                                  [message.key]: { ...pending, latest: message.likes },
+                                  [changed.key]: { ...pending, latest: changed.likes },
                               },
                     // Hearts are append-only, so a late count can never lower the displayed one.
                     page: mapPhotos(model.page, (photo) =>
-                        photo.key === message.key
-                            ? { ...photo, likes: Math.max(photo.likes, message.likes) }
+                        photo.key === changed.key
+                            ? { ...photo, likes: Math.max(photo.likes, changed.likes) }
                             : photo,
                     ),
                 },
             };
-        }
-        case "DraftChanged":
-            return { model: { ...model, draft: message.body } };
-        case "PostComment": {
+        },
+        DraftChanged: ({ body }): AppUpdate => ({ model: { ...model, draft: body } }),
+        PostComment: (): AppUpdate => {
             const photo = model.page.detail?.photo;
+
             if (photo === undefined || model.sending || model.draft.trim().length === 0)
                 return { model };
             const submitted = model.draft;
+
             return {
                 model: { ...model, sending: true },
                 commands: [
@@ -270,73 +293,74 @@ export const update = (model: Model, message: Message): AppUpdate => {
                         name: "PostComment",
                         effect: catsHttp.comment({ key: photo.key, body: submitted.trim() }).pipe(
                             Effect.match({
-                                onSuccess: ({ comment }): Message => ({
-                                    _tag: "CommentSucceeded",
-                                    generation: model.generation,
-                                    submitted,
-                                    comment,
-                                }),
-                                onFailure: (error): Message => ({
-                                    _tag: "CommentFailed",
-                                    generation: model.generation,
-                                    message: failureMessage(error),
-                                }),
+                                onSuccess: ({ comment }) =>
+                                    Message.CommentSucceeded({
+                                        generation: model.generation,
+                                        submitted,
+                                        comment,
+                                    }),
+                                onFailure: (error) =>
+                                    Message.CommentFailed({
+                                        generation: model.generation,
+                                        message: failureMessage(error),
+                                    }),
                             }),
                         ),
                     },
                 ],
             };
-        }
-        case "CommentSucceeded": {
-            if (message.generation !== model.generation || model.page.detail === null)
+        },
+        CommentSucceeded: (succeeded): AppUpdate => {
+            if (succeeded.generation !== model.generation || model.page.detail === null)
                 return { model };
+
             return {
                 model: {
                     ...model,
                     sending: false,
-                    draft: model.draft === message.submitted ? "" : model.draft,
+                    draft: model.draft === succeeded.submitted ? "" : model.draft,
                     page: {
                         ...model.page,
                         detail: {
                             ...model.page.detail,
                             comments: [
-                                message.comment,
+                                succeeded.comment,
                                 ...model.page.detail.comments.filter(
-                                    (comment) => comment.id !== message.comment.id,
+                                    (comment) => comment.id !== succeeded.comment.id,
                                 ),
                             ].slice(0, MAX_COMMENTS_PER_PHOTO),
                         },
                     },
                 },
             };
-        }
-        case "CommentFailed":
-            return message.generation !== model.generation
+        },
+        CommentFailed: (failed): AppUpdate =>
+            failed.generation !== model.generation
                 ? { model }
-                : { model: { ...model, sending: false, toast: message.message } };
-        case "Retry":
-            return update(model, { _tag: "LoadPage", path: model.page.path, scroll: model.scroll });
-        case "Navigate":
-            return {
-                model,
-                commands: [
-                    {
-                        name: "Navigate",
-                        effect: (message.external
-                            ? Navigation.load(message.href)
-                            : rememberScroll.pipe(Effect.andThen(Navigation.pushUrl(message.href)))
-                        ).pipe(Effect.as<Message>({ _tag: "Noop" })),
-                    },
-                ],
-            };
-        case "LoadPage": {
+                : { model: { ...model, sending: false, toast: failed.message } },
+        Retry: (): AppUpdate =>
+            update(model, Message.LoadPage({ path: model.page.path, scroll: model.scroll })),
+        Navigate: ({ href, external }): AppUpdate => ({
+            model,
+            commands: [
+                {
+                    name: "Navigate",
+                    effect: (external
+                        ? Navigation.load(href)
+                        : rememberScroll.pipe(Effect.andThen(Navigation.pushUrl(href)))
+                    ).pipe(Effect.as(Message.Noop())),
+                },
+            ],
+        }),
+        LoadPage: ({ path, scroll }): AppUpdate => {
             const generation = model.generation + 1;
+
             return {
                 model: {
                     ...model,
                     generation,
-                    scroll: message.scroll,
-                    page: { ...emptyPage(message.path, model.page.now), phase: "Loading" },
+                    scroll,
+                    page: { ...emptyPage(path, model.page.now), phase: "Loading" },
                     index: 0,
                     busy: false,
                     draft: "",
@@ -344,13 +368,15 @@ export const update = (model: Model, message: Message): AppUpdate => {
                     toast: null,
                     failedImages: [],
                 },
-                commands: [fetchPage(message.path, generation)],
+                commands: [fetchPage(path, generation)],
             };
-        }
-        case "PageLoaded": {
-            if (message.generation !== model.generation) return { model };
-            const page = mapPhotos(message.page, (photo) => {
+        },
+        PageLoaded: (loaded): AppUpdate => {
+            if (loaded.generation !== model.generation) return { model };
+
+            const page = mapPhotos(loaded.page, (photo) => {
                 const pending = model.pendingHearts[photo.key];
+
                 return pending === undefined
                     ? photo
                     : {
@@ -363,9 +389,11 @@ export const update = (model: Model, message: Message): AppUpdate => {
                           ),
                       };
             });
+
             const pendingHearts = Object.fromEntries(
                 Object.entries(model.pendingHearts).filter(([, pending]) => !pending.settled),
             );
+
             return {
                 model: { ...model, page, pendingHearts },
                 commands: [
@@ -373,19 +401,23 @@ export const update = (model: Model, message: Message): AppUpdate => {
                     { name: "SyncSocialMetadata", effect: syncSocialMetadata(page) },
                 ],
             };
-        }
-        case "ImageFailed":
-            return { model: { ...model, failedImages: [...model.failedImages, message.key] } };
-        case "DismissToast":
-            return { model: { ...model, toast: null } };
-        case "Tick":
-            return { model: { ...model, page: { ...model.page, now: message.now } } };
-        case "Noop":
-            return { model };
-    }
+        },
+        ImageFailed: ({ key }): AppUpdate => ({
+            model: { ...model, failedImages: [...model.failedImages, key] },
+        }),
+        DismissToast: (): AppUpdate => ({ model: { ...model, toast: null } }),
+        Tick: ({ now }): AppUpdate => ({ model: { ...model, page: { ...model.page, now } } }),
+        Noop: (): AppUpdate => ({ model }),
+    });
+
+const keyDirection = (key: string): Option.Option<SwipeDirection> => {
+    if (key === "ArrowLeft") return Option.some("left");
+
+    return key === "ArrowRight" || key === "Enter" ? Option.some("right") : Option.none();
 };
 
 const Counts = DomainFoldkit.make(CatsApi);
+
 export const subscriptions = Subscription.make<Model, Message, CatsResources>()((entry) => ({
     counts: entry(
         { key: Schema.String, enabled: Schema.Boolean },
@@ -399,12 +431,13 @@ export const subscriptions = Subscription.make<Model, Message, CatsResources>()(
                     ? Stream.empty
                     : Counts.PhotoCounts.watch<Model, Message>({
                           key: () => key,
-                          toMessage: ({ state }): Message =>
-                              Option.isSome(state)
-                                  ? { _tag: "CountChanged", key, likes: state.value.likes }
-                                  : { _tag: "Noop" },
-                          onFailure: (): Message => ({ _tag: "Noop" }),
-                          onDefect: (): Message => ({ _tag: "Noop" }),
+                          toMessage: ({ state }) =>
+                              Option.match(state, {
+                                  onNone: () => Message.Noop(),
+                                  onSome: ({ likes }) => Message.CountChanged({ key, likes }),
+                              }),
+                          onFailure: () => Message.Noop(),
+                          onDefect: () => Message.Noop(),
                       }).dependenciesToStream({ key, isEnabled: true }),
         },
     ),
@@ -421,27 +454,21 @@ export const subscriptions = Subscription.make<Model, Message, CatsResources>()(
                               Effect.sync(() => {
                                   const handler = (event: KeyboardEvent) => {
                                       if (event.altKey || event.ctrlKey || event.metaKey) return;
-                                      if (
-                                          event.target instanceof Element &&
-                                          event.target.closest(
-                                              "button,a,input,textarea,select,[contenteditable]",
-                                          )
-                                      )
-                                          return;
-                                      const direction =
-                                          event.key === "ArrowLeft"
-                                              ? "left"
-                                              : event.key === "ArrowRight" || event.key === "Enter"
-                                                ? "right"
-                                                : null;
-                                      if (direction === null) return;
+
+                                      if (isInteractiveTarget(event.target)) return;
+
+                                      const direction = keyDirection(event.key);
+
+                                      if (Option.isNone(direction)) return;
                                       event.preventDefault();
-                                      Queue.offerUnsafe(queue, {
-                                          _tag: "RequestedSwipe",
-                                          direction,
-                                      });
+                                      Queue.offerUnsafe(
+                                          queue,
+                                          Message.RequestedSwipe({ direction: direction.value }),
+                                      );
                                   };
+
                                   document.addEventListener("keydown", handler);
+
                                   return handler;
                               }),
                               (handler) =>
@@ -461,9 +488,7 @@ export const subscriptions = Subscription.make<Model, Message, CatsResources>()(
                 message === null
                     ? Stream.empty
                     : Stream.fromEffect(
-                          Effect.sleep("3200 millis").pipe(
-                              Effect.as<Message>({ _tag: "DismissToast" }),
-                          ),
+                          Effect.sleep("3200 millis").pipe(Effect.as(Message.DismissToast())),
                       ),
         },
     ),
@@ -478,7 +503,7 @@ export const subscriptions = Subscription.make<Model, Message, CatsResources>()(
         Stream.tick("1 minute").pipe(
             Stream.mapEffect(() =>
                 Effect.clockWith((clock) =>
-                    Effect.succeed<Message>({ _tag: "Tick", now: clock.currentTimeMillisUnsafe() }),
+                    Effect.succeed(Message.Tick({ now: clock.currentTimeMillisUnsafe() })),
                 ),
             ),
         ),
@@ -486,14 +511,11 @@ export const subscriptions = Subscription.make<Model, Message, CatsResources>()(
 }));
 
 export const routing = {
-    onUrlRequest: (request: Navigation.UrlRequest): Message => {
-        return request._tag === "External"
-            ? { _tag: "Navigate", href: request.href, external: true }
-            : { _tag: "Navigate", href: Url.toString(request.url), external: false };
-    },
-    onUrlChange: (url: Url.Url): Message => ({
-        _tag: "LoadPage",
-        path: url.pathname,
-        scroll: readScroll(),
-    }),
+    onUrlRequest: (request: Navigation.UrlRequest): Message =>
+        Navigation.UrlRequest.match(request, {
+            External: ({ href }) => Message.Navigate({ href, external: true }),
+            Internal: ({ url }) => Message.Navigate({ href: Url.toString(url), external: false }),
+        }),
+    onUrlChange: (url: Url.Url): Message =>
+        Message.LoadPage({ path: url.pathname, scroll: readScroll() }),
 };

@@ -22,26 +22,13 @@ export interface CatsRenderedApplication extends Server.RenderedApplication {
     readonly social?: { readonly image: string; readonly alt: string };
 }
 
-/** The generated Foldkit Worker calls this boundary before document assembly. */
-export const handleCatsRequest = (
+const renderCatsPage = Effect.fn("CatsSsr.render")(function* (
     request: Request,
+    url: URL,
     env: CatsWorkerEnv,
-): Promise<Server.EntryResult> => {
-    const url = new URL(request.url);
-    if (url.pathname === "/api" || url.pathname.startsWith("/api/")) {
-        return env.CATS.fetch(request).then(Server.Responded);
-    }
-    if (request.method !== "GET" && request.method !== "HEAD") {
-        return Promise.resolve(
-            Server.Responded(
-                new Response("Method Not Allowed", {
-                    status: 405,
-                    headers: { allow: "GET, HEAD" },
-                }),
-            ),
-        );
-    }
+) {
     const cookies: string[] = [];
+
     const transport = Layer.succeed(
         HttpClient.HttpClient,
         HttpClient.make((request, _url, signal) =>
@@ -57,34 +44,64 @@ export const handleCatsRequest = (
             ),
         ),
     );
-    return Effect.runPromise(
-        Effect.gen(function* () {
-            const now = yield* Effect.clockWith((clock) =>
-                Effect.succeed(clock.currentTimeMillisUnsafe()),
-            );
-            const flags = yield* loadPage(url.pathname, now, {
-                origin: url.origin,
-                cookie: request.headers.get("cookie") ?? "",
-                onSetCookie: (cookie) => cookies.push(cookie),
-            }).pipe(Effect.catch(() => Effect.succeed(pageFailure(url.pathname, now))));
-            const application = yield* Server.renderToString({ Flags, init, view }, { flags });
-            const photo = flags.detail?.photo;
-            const rendered: CatsRenderedApplication = {
-                ...application,
-                social: {
-                    image: photo?.url ?? SITE_OG_IMAGE_URL,
-                    alt:
-                        photo === undefined
-                            ? "Pixel-art cats — Jake's Cats, created by artisann"
-                            : "A cat",
-                },
-            };
-            const headers = new Headers({ "cache-control": "private, no-store" });
-            for (const cookie of cookies) headers.append("set-cookie", cookie);
-            return Server.Rendered(rendered, {
-                status: flags.kind === "NotFound" ? 404 : flags.phase === "Failed" ? 503 : 200,
-                headers,
-            });
-        }).pipe(Effect.provide(transport)),
-    );
-};
+
+    return yield* Effect.gen(function* () {
+        const now = yield* Effect.clockWith((clock) =>
+            Effect.succeed(clock.currentTimeMillisUnsafe()),
+        );
+
+        const flags = yield* loadPage(url.pathname, now, {
+            origin: url.origin,
+            cookie: request.headers.get("cookie") ?? "",
+            onSetCookie: (cookie) => cookies.push(cookie),
+        }).pipe(Effect.catch(() => Effect.succeed(pageFailure(url.pathname, now))));
+
+        const application = yield* Server.renderToString({ Flags, init, view }, { flags });
+        const photo = flags.detail?.photo;
+
+        const rendered: CatsRenderedApplication = {
+            ...application,
+            social: {
+                image: photo?.url ?? SITE_OG_IMAGE_URL,
+                alt:
+                    photo === undefined
+                        ? "Pixel-art cats — Jake's Cats, created by artisann"
+                        : "A cat",
+            },
+        };
+
+        const headers = new Headers({ "cache-control": "private, no-store" });
+
+        for (const cookie of cookies) headers.append("set-cookie", cookie);
+
+        return Server.Rendered(rendered, {
+            status: flags.kind === "NotFound" ? 404 : flags.phase === "Failed" ? 503 : 200,
+            headers,
+        });
+    }).pipe(Effect.provide(transport));
+});
+
+/** The generated Foldkit Worker runs this through `renderPage` before document assembly. */
+export const handleCatsRequest = Effect.fn("CatsSsr.handleRequest")(function* (
+    request: Request,
+    env: CatsWorkerEnv,
+) {
+    const url = new URL(request.url);
+
+    if (url.pathname === "/api" || url.pathname.startsWith("/api/")) {
+        const response = yield* Effect.tryPromise(() => env.CATS.fetch(request));
+
+        return Server.Responded(response);
+    }
+
+    if (request.method !== "GET" && request.method !== "HEAD") {
+        return Server.Responded(
+            new Response("Method Not Allowed", {
+                status: 405,
+                headers: { allow: "GET, HEAD" },
+            }),
+        );
+    }
+
+    return yield* renderCatsPage(request, url, env);
+});

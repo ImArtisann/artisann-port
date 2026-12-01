@@ -28,6 +28,7 @@ export default defineConfig({
             },
             load(id) {
                 if (id !== "\0cats:native-dev") return;
+
                 return `
                     import { handleRequest } from "foldkit/experimental/server";
                     import { renderPage, renderDocument } from "/src/entry.server.ts";

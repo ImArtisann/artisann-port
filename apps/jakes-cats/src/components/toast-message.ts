@@ -2,6 +2,7 @@ import { isServerFailureMessage } from "../contracts.ts";
 
 /** Copy for a heart or a comment the server refused. */
 const RATE_LIMIT_TOAST = "Slow down, tiger.";
+
 const FAILURE_TOAST = "Cats are napping — try again.";
 
 const isRateLimited = (error: Error): boolean => /rate limit|429|too many/i.test(error.message);
@@ -17,5 +18,6 @@ const isRateLimited = (error: Error): boolean => /rate limit|429|too many/i.test
  */
 export function failureMessage(error: Error): string {
     if (isRateLimited(error)) return RATE_LIMIT_TOAST;
+
     return isServerFailureMessage(error.message) ? error.message : FAILURE_TOAST;
 }

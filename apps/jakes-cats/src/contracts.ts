@@ -2,6 +2,7 @@
  * Browser-safe contracts shared by the deck, the leaderboard, the photo page,
  * and permanent HTTP APIs. No env reads or Worker imports reach the client.
  */
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SchemaGetter from "effect/SchemaGetter";
 import { DEFAULT_ASSETS_HOST } from "@artisann-port/assets/config";
@@ -28,18 +29,19 @@ export const PhotoId = Schema.String.check(Schema.isPattern(/^[0-9]{17,20}$/u));
 
 export type PhotoId = typeof PhotoId.Type;
 
-/** The snowflake inside a managed `cats/<id>.webp` key, or `null`. */
-export function photoIdFromKey(key: string): string | null {
+/** The snowflake inside a managed `cats/<id>.webp` key; none for any other key. */
+export function photoIdFromKey(key: string): Option.Option<string> {
     const prefix = `${SITE_PHOTO_TAG}/`;
-    if (!key.startsWith(prefix) || !key.endsWith(".webp")) return null;
+
+    if (!key.startsWith(prefix) || !key.endsWith(".webp")) return Option.none();
     const id = key.slice(prefix.length, key.length - ".webp".length);
-    return photoKey(SITE_PHOTO_TAG, id) === key ? id : null;
+
+    return photoKey(SITE_PHOTO_TAG, id) === key ? Option.some(id) : Option.none();
 }
 
-/** Site path of one photo's page, or `null` for an unmanaged key. */
-export function photoPagePath(key: string): string | null {
-    const id = photoIdFromKey(key);
-    return id === null ? null : `/photos/${id}`;
+/** Site path of one photo's page; none for an unmanaged key. */
+export function photoPagePath(key: string): Option.Option<string> {
+    return Option.map(photoIdFromKey(key), (id) => `/photos/${id}`);
 }
 
 /** One card: a managed R2 photo, its heart count, and whether this visitor hearted it. */
