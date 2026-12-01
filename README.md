@@ -15,7 +15,8 @@ uses `@alchemy.run/domain`. Do not copy APIs from a newer Alchemy release.
 
 The applications and shared packages have separate responsibilities.
 
-- `apps/web` is the Effect UI portfolio. The build renders its initial HTML.
+- `apps/web` is the Effect UI portfolio. The build prerenders its initial HTML,
+  and the browser hydrates it.
 - `apps/jakes-cats` is the Effect UI Cats site. Its Worker renders each request
   with the existing visitor cookie, and the browser hydrates it.
 - `apps/discord` is the owner-only bot, presence source, and website CMS.
@@ -597,9 +598,9 @@ manual recovery. The ETag check does not remove this platform limit.
 
 ## Verify locally without production mutations
 
-Run checks from the root. `vp check` covers both Effect UI frontends; neither
-needs `astro check` or a separate TypeScript 6 requirement. These commands are
-verification instructions, not recorded pass results.
+Run checks from the root. `vp check` covers both Effect UI frontends with
+TypeScript 7 and `@effect/tsgo`. These commands are verification instructions,
+not recorded pass results.
 
 ```sh
 bun run test --run

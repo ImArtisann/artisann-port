@@ -78,9 +78,9 @@ is `shrink-0` and each route fills the rest. Safe-area insets via
   (`size-7 rounded-md`) with `image-rendering: pixelated`, alone inside the home
   link. It is decorative (`alt=""`) because the link's `aria-label` carries the
   name — no icon-font, no inline SVG, no local copy.
-- Favicon: the same content-addressed URL, declared once in the document head in
-  `src/ssr.ts` as `rel="icon" type="image/webp"`. The old inline SVG heart is
-  gone.
+- Favicon: the same content-addressed URL, declared once in the root component's
+  head in `src/App.ts` as `rel="icon" type="image/webp"`. The old inline SVG
+  heart is gone.
 - Footer copy: `A corner of artisann.dev` — the link opens the portfolio
   (`https://www.artisann.dev`) in a new tab with
   `target="_blank" rel="noreferrer"`.
@@ -113,14 +113,14 @@ is `shrink-0` and each route fills the rest. Safe-area insets via
 
 ## Motion
 
-Constants live in `src/components/deck-config.ts` (mirrors the portfolio deck).
+Constants live in `src/deck/swipe.ts` (mirrors the portfolio deck).
 
 - Drag: x only, `DRAG_ELASTIC = 0.7`, rotation `DRAG_ROTATE_DEG = 15` mapped
   over `DRAG_ROTATE_RANGE_PX = 200`.
 - Commit threshold: `SWIPE_OFFSET_PX = 80` **or** `SWIPE_VELOCITY_PX_S = 400`
   after at least `SWIPE_FLICK_MIN_PX = 30`; `commitDirection(offset, velocity)`
-  owns the decision (distance wins over velocity) and returns `null` to snap
-  back.
+  owns the decision (distance wins over velocity) and returns `Option.none()` to
+  snap back.
 - Exit: `EXIT_SPRING` stiffness 400 / damping 40, travels until the rotated card
   clears the viewport edge by `EXIT_MARGIN_PX = 24` (`exitTranslation`).
 - An exiting swipe owns the motion value: a later drag release cannot replace it
@@ -187,7 +187,7 @@ Constants live in `src/components/deck-config.ts` (mirrors the portfolio deck).
   the trimmed body is empty or a submit is in flight. Success prepends the
   returned comment and clears only the submitted draft. Edits made during the
   request are preserved; rejection toasts the message and retains the draft.
-- Relative time is a pure helper (`components/relative-time.ts`) using Effect
+- Relative time is a pure helper (`src/comments/relativeTime.ts`) using Effect
   DateTime.
 
 ## Accessibility
