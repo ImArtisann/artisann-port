@@ -1,3 +1,4 @@
+import { Glyph, type IconGlyph } from "#components/Icon";
 import { deckOf, keyAfter, positionOf, reconcileOrder, type PhotoDeck } from "#domain/PhotoDeck";
 import { ListPhotos } from "#queries/ListPhotos";
 import type { Photo, PhotoTag } from "@artisann-port/presence/photos";
@@ -409,41 +410,14 @@ const rotating = (model: GalleryModel, count: number): boolean =>
     !model.hovered &&
     !model.focused;
 
-const Icon = <M>(h: Html.H<M>, image: typeof ImagesIcon, size: number) =>
-    h.svg
-        .attrs({
-            viewBox: "0 0 24 24",
-            width: String(size),
-            height: String(size),
-
-            fill: "none",
-            "aria-hidden": "true",
-        })
-        .children(
-            ...image.map(([, attributes]) => {
-                const path = h.path.attrs(
-                    Object.fromEntries(
-                        Object.entries(attributes).flatMap(([name, value]) =>
-                            name === "key"
-                                ? []
-                                : [
-                                      [
-                                          name.replace(
-                                              /[A-Z]/gu,
-                                              (letter) => `-${letter.toLowerCase()}`,
-                                          ),
-                                          String(value),
-                                      ],
-                                  ],
-                        ),
-                    ),
-                );
-
-                const key = attributes["key"];
-
-                return key === undefined ? path : path.key(String(key));
-            }),
-        );
+const Icon = <M>(h: Html.H<M>, glyph: IconGlyph, size: number) =>
+    Glyph(h, glyph).attrs({
+        viewBox: "0 0 24 24",
+        width: String(size),
+        height: String(size),
+        fill: "none",
+        "aria-hidden": "true",
+    });
 
 const cards = GalleryDef.fragment((h, model: GalleryModel, deck: PhotoDeck) => {
     const photos = deck.photos;
