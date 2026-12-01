@@ -198,7 +198,7 @@ bun run dev:web                     # portfolio Vite; default proxy is live
 bun run dev:cats                    # Alchemy dev; photo resources can be live
 bun run dev                         # portfolio plus Discord; not safe verification
 bun run discord                     # bot using .env.discord
-bun run check                       # vp check; no Astro checker
+bun run check                       # vp check
 bun run lint                        # vp lint
 bun run integrity                   # fail on weakened checks vs the default branch
 bun run format                      # vp fmt
@@ -270,8 +270,9 @@ Rules that reject otherwise-reasonable code: `no-direct-fetch`,
 `no-silent-error-swallow`, `no-service-option`, `prefer-effect-match`,
 `prefer-option-from-nullable`.
 
-Do not add lint or type-check suppressions to hide errors. Foldkit updates and
-subscriptions use typed Effect commands and application resources.
+Do not add lint or type-check suppressions to hide errors. Effect UI updates run
+work through typed `Command` and `Query` services that the root component
+provides.
 
 ### Naming
 
@@ -410,6 +411,12 @@ Application composition starts in these files.
 ### Infrastructure
 
 - `package.json`, `vite.config.ts`, `lefthook.yaml`
+- `apps/web/vite.config.ts` builds the client, then the Worker, and prerenders
+  `/` through the built Worker. Standalone `vite` answers pages through the
+  Worker's handler; under `alchemy dev`, where
+  `ALCHEMY_CLOUDFLARE_VITE_INJECTED=1`, the Cloudflare plugin runs the Worker
+  instead. `vite preview` serves the prerendered `index.html` at `/`.
+  `apps/jakes-cats/vite.config.ts` builds the client, then the Worker.
 - `alchemy.run.ts`, `packages/presence/alchemy.run.ts`,
   `packages/assets/alchemy.run.ts`, `apps/jakes-cats/alchemy.run.ts`,
   `stacks/github.ts`
@@ -431,8 +438,8 @@ Application composition starts in these files.
 - `bun --no-env-file` is deliberate on `dev:web`, `discord`, and the Docker
   entrypoint. Root `.env` holds Cloudflare/GitHub credentials. The bot never
   reads the repo `.env`; it uses `.env.discord` or compose `env_file`.
-- Root TypeScript is `7.0.2` with `@effect/tsgo`. Foldkit removes the Astro
-  checker requirement. Do not retain a separate TS6 policy for `apps/web`.
+- Root TypeScript is `7.0.2` with `@effect/tsgo`. Do not add a separate
+  TypeScript 6 policy or checker for `apps/web`.
 - Alchemy core and the split Cloudflare, GitHub, and Domain packages use
   `2.0.0-beta.85`. The platform adapter is `@alchemy.run/cloudflare/Domain`, not
   a newer release's `@alchemy.run/domain/Cloudflare` path.
@@ -458,21 +465,20 @@ for non-interactive deploys. CI deploys after a successful `main` push
 
 ### Effect UI
 
-Both frontends use Effect UI (`@effect/ui`, `@effect/ui-kit`). Foldkit stays in
-the root catalog until a later change removes it.
+Both frontends use Effect UI (`@effect/ui`).
 
 - Read the framework guide at `node_modules/@effect/ui/AGENTS.md`. Its examples
   are under `node_modules/@effect/ui/ai-docs/src/10_ui/`. Prefer them to web
   docs.
-- Effect UI is not on npm. The root `catalog` pins both packages to a pkg.pr.new
+- Effect UI is not on npm. The root `catalog` pins `@effect/ui` to a pkg.pr.new
   snapshot of one `Effect-TS/ui` commit, such as
   `https://pkg.pr.new/Effect-TS/ui/@effect/ui@9a74c82`. Never use `@main`. To
-  bump, change both URLs to the same new short SHA, run `bun install`, and
-  commit `bun.lock`. Check the peer `effect` range first; keep the catalog's
-  `effect` and `@effect/platform-*` pins in lockstep with it.
-- Effect UI requires `strict` and `exactOptionalPropertyTypes`. Both app
-  tsconfigs set them. Pass no `undefined` to an optional property; leave the key
-  out.
+  bump, change the URL to a new short SHA, run `bun install`, and commit
+  `bun.lock`. Check the peer `effect` range first; keep the catalog's `effect`
+  and `@effect/platform-*` pins in lockstep with it.
+- Effect UI requires `strict` and `exactOptionalPropertyTypes`. The shared base
+  tsconfig sets `strict`, and both app tsconfigs set the other. Pass no
+  `undefined` to an optional property; leave the key out.
 - Every Effect UI API reports an `effecttsgo(experimental-api-usage)` warning.
   Warnings do not fail `bun run check`.
 - Do not add `@effect/vitest`. Under `vp test` it loads a second Vitest copy and
