@@ -677,12 +677,7 @@ export const PortfolioNoDeps = PortfolioDef.make({
         Subscription.make("content", contentReads),
         model.watchEnabled && Subscription.make("published", publishedUpdates),
     ],
-    head: () => [
-        Head.title(TITLE),
-        HtmlHead.lang("en"),
-        HtmlHead.link({ rel: "canonical", href: CANONICAL_URL }),
-        HtmlHead.meta({ property: "og:url", content: CANONICAL_URL }),
-    ],
+    head: () => [Head.title(TITLE), HtmlHead.lang("en")],
     view: portfolioView,
 });
 

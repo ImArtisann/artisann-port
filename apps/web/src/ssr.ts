@@ -6,7 +6,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { styles as noteStyles } from "./app/notes.ts";
-import { Portfolio, TITLE } from "./app/portfolio.ts";
+import { CANONICAL_URL, Portfolio, TITLE } from "./app/portfolio.ts";
 import { classifyDocumentRequest } from "./document-request.ts";
 import { NOTES_SETTINGS } from "./lib/notes-settings.ts";
 import { loadSiteContent } from "./lib/site-content.ts";
@@ -62,10 +62,12 @@ const socialImage = assetUrl(socialAsset, `https://${socialHost}`);
 const dimensions = assetDimensions(socialAsset);
 const traksSiteKey = (import.meta.env.TRAKS_SITE_KEY ?? "").trim();
 /**
- * The head the shell owns. The Turnstile script must stay a static tag, and the theme script
- * applies the stored theme before the first paint.
+ * The head the shell owns, right after the app's title as before. The Turnstile script must stay
+ * a static tag, and the theme script applies the stored theme before the first paint.
  */
 const HEAD = `
+<link rel="canonical" href="${escape(CANONICAL_URL)}">
+<meta property="og:url" content="${escape(CANONICAL_URL)}">
 <meta name="description" content="${escape(DESCRIPTION)}">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Artisann">
