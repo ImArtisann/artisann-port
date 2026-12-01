@@ -8,7 +8,7 @@ import { DEFAULT_SITE_CONTENT, SiteContent } from "@artisann-port/portfolio-doma
 import * as Schema from "effect/Schema";
 import { createServer } from "vite";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vite-plus/test";
-import { handlePortfolioRequest, type ClientAssets } from "../src/ssr.ts";
+import { handlePortfolioRequest, type ClientAssets, type DocumentSettings } from "../src/ssr.ts";
 
 const appRoot = fileURLToPath(new URL("..", import.meta.url));
 const ORIGIN = "https://www.artisann.dev";
@@ -18,6 +18,7 @@ const assets: ClientAssets = {
     modulePreloads: [],
     headScripts: [],
 };
+const settings: DocumentSettings = { traksSiteKey: "", assetsHost: "" };
 const DevAssetsModule = Schema.Struct({
     default: Schema.Struct({
         entryScript: Schema.String,
@@ -68,7 +69,7 @@ const send = (
         new Request(`${ORIGIN}${path}`, init),
         { PORTFOLIO: portfolio.binding },
         client,
-        "",
+        settings,
     );
 
 describe("the portfolio Worker", () => {
@@ -87,7 +88,7 @@ describe("the portfolio Worker", () => {
                 request,
                 { PORTFOLIO: portfolio.binding },
                 assets,
-                "",
+                settings,
             );
             expect(response.status).toBe(202);
             expect(response.headers.get("x-backend")).toBe("1");

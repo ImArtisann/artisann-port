@@ -25,7 +25,7 @@ import { PortfolioMessage, type PortfolioProps } from "../src/app/portfolio-stat
 import { AdoptImage } from "../src/app/widgets.ts";
 import { PortfolioHttp } from "../src/lib/api-client.ts";
 import { projectImageSource } from "../src/lib/project-image.ts";
-import { renderDocument, type ClientAssets } from "../src/ssr.ts";
+import { renderDocument, type ClientAssets, type DocumentSettings } from "../src/ssr.ts";
 
 const content: SiteContent = {
     ...DEFAULT_SITE_CONTENT,
@@ -98,6 +98,7 @@ const assets: ClientAssets = {
     modulePreloads: [],
     headScripts: [],
 };
+const DEFAULT_SETTINGS: DocumentSettings = { traksSiteKey: "", assetsHost: "" };
 
 /** The render the Worker and the prerender run: nothing is waited for. */
 const render = () =>
@@ -204,7 +205,7 @@ describe("build-rendered Effect UI portfolio", () => {
     });
 
     it("delivers canonical and social metadata, a static Turnstile tag, and stored theme before paint", async () => {
-        const document = renderDocument(await render(), assets, "");
+        const document = renderDocument(await render(), assets, DEFAULT_SETTINGS);
         expect(document.startsWith('<!doctype html>\n<html class="dark" lang="en"')).toBe(true);
         expect(document).toMatch(
             /<title[^>]*>Artisann \| Developer &amp; Automation Architect<\/title>/u,
@@ -219,9 +220,13 @@ describe("build-rendered Effect UI portfolio", () => {
             '<meta property="og:title" content="Artisann | Developer &amp; Automation Architect">',
         );
         expect(document).toContain('<meta name="twitter:card" content="summary_large_image">');
-        expect(document).toContain(
-            '<meta property="og:image" content="https://assets.artisann.dev/',
-        );
+        for (const image of ['<meta property="og:image"', '<meta name="twitter:image"'])
+            expect(document).toMatch(
+                new RegExp(
+                    `${image} content="https://assets\\.artisann\\.dev/opengraph/site\\.[0-9a-f]{16}\\.png">`,
+                    "u",
+                ),
+            );
         expect(document).toContain('<meta property="og:image:width" content="1200">');
         expect(document).toContain('<meta name="theme-color" content="#111214">');
         expect(document).toContain('<link rel="icon" href="/favicon.ico" sizes="any">');
@@ -243,8 +248,26 @@ describe("build-rendered Effect UI portfolio", () => {
         expect(document).not.toContain("window.traks");
     });
 
+    it("serves the social image from a configured assets host", async () => {
+        const document = renderDocument(await render(), assets, {
+            ...DEFAULT_SETTINGS,
+            assetsHost: "example.test",
+        });
+        for (const image of ['<meta property="og:image"', '<meta name="twitter:image"'])
+            expect(document).toMatch(
+                new RegExp(
+                    `${image} content="https://example\\.test/opengraph/site\\.[0-9a-f]{16}\\.png">`,
+                    "u",
+                ),
+            );
+        expect(document.slice(0, document.indexOf("</head>"))).not.toContain("assets.artisann.dev");
+    });
+
     it("adds Traks' queue stub and script only for a site key, escaping it", async () => {
-        const document = renderDocument(await render(), assets, 'key"<&');
+        const document = renderDocument(await render(), assets, {
+            ...DEFAULT_SETTINGS,
+            traksSiteKey: 'key"<&',
+        });
         const stub = document.indexOf(
             "<script>window.traks=window.traks||function(){(window.traks.q=window.traks.q||[]).push(arguments)}</script>",
         );

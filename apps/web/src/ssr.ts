@@ -27,6 +27,14 @@ export interface ClientAssets {
     readonly headScripts: ReadonlyArray<string>;
 }
 
+/** The build's settings for the document; the Worker reads them from `import.meta.env`. */
+export interface DocumentSettings {
+    /** Traks' public site key; empty leaves Traks out. */
+    readonly traksSiteKey: string;
+    /** `PUBLIC_ASSETS_HOST`, a host or an origin; empty means the default assets host. */
+    readonly assetsHost: string;
+}
+
 export const isPortfolioRequest = (request: Request): boolean => {
     const path = new URL(request.url).pathname;
     return (
@@ -57,14 +65,17 @@ const escape = (value: string) =>
         }
     });
 const socialAsset = requireAssetPath("opengraph/site.png");
-const socialHost = assetHost(import.meta.env.PUBLIC_ASSETS_HOST ?? "") || DEFAULT_ASSETS_HOST;
-const socialImage = assetUrl(socialAsset, `https://${socialHost}`);
 const dimensions = assetDimensions(socialAsset);
 /**
  * The head the shell owns, right after the app's title as before. The Turnstile script must stay
  * a static tag, and the theme script applies the stored theme before the first paint.
  */
-const HEAD_START = `
+const headStart = (assetsHost: string) => {
+    const socialImage = assetUrl(
+        socialAsset,
+        `https://${assetHost(assetsHost) || DEFAULT_ASSETS_HOST}`,
+    );
+    return `
 <link rel="canonical" href="${escape(CANONICAL_URL)}">
 <meta property="og:url" content="${escape(CANONICAL_URL)}">
 <meta name="description" content="${escape(DESCRIPTION)}">
@@ -85,6 +96,7 @@ const HEAD_START = `
 <meta name="theme-color" content="#111214">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <script defer src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit"></script>`;
+};
 const HEAD_END = `
 <script>try{const dark=localStorage.getItem("theme")!=="light";document.documentElement.classList.toggle("dark",dark);document.querySelector('meta[name="theme-color"]')?.setAttribute("content",dark?"#111214":"#F5F6F7")}catch{}</script>
 <style>${noteStyles}</style>`;
@@ -106,14 +118,14 @@ const traksScripts = (siteKey: string) =>
 export const renderDocument = (
     rendered: HtmlServer.Rendered<unknown>,
     assets: ClientAssets,
-    traksSiteKey: string,
+    settings: DocumentSettings,
 ) =>
     [
         "<!doctype html>",
         `<html class="dark" ${rendered.htmlAttributes}>`,
         `<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">${rendered.head}`,
-        HEAD_START,
-        ...traksScripts(traksSiteKey),
+        headStart(settings.assetsHost),
+        ...traksScripts(settings.traksSiteKey),
         HEAD_END,
         ...assets.modulePreloads.map(
             (href) => `<link rel="modulepreload" crossorigin href="${escape(href)}">`,
@@ -134,7 +146,7 @@ let initialContent: Promise<SiteContent> | undefined;
  * The home page, with the content loaded once per isolate. The render waits for nothing, so the
  * photos, GitHub, weather and presence show their loading state and the browser fetches them.
  */
-const renderHome = (assets: ClientAssets, traksSiteKey: string) =>
+const renderHome = (assets: ClientAssets, settings: DocumentSettings) =>
     Effect.gen(function* () {
         const content = yield* Effect.promise(() => (initialContent ??= loadSiteContent()));
         const now = yield* DateTime.now;
@@ -153,7 +165,7 @@ const renderHome = (assets: ClientAssets, traksSiteKey: string) =>
             });
             return new Response("Internal server error", { status: 500 });
         }
-        return new Response(renderDocument(rendered, assets, traksSiteKey), {
+        return new Response(renderDocument(rendered, assets, settings), {
             headers: { "content-type": "text/html; charset=utf-8" },
         });
     });
@@ -167,7 +179,7 @@ export const handlePortfolioRequest = async (
     request: Request,
     env: PortfolioEnvironment,
     assets: ClientAssets,
-    traksSiteKey: string,
+    settings: DocumentSettings,
 ): Promise<Response> => {
     if (isPortfolioRequest(request)) return env.PORTFOLIO.fetch(request);
     const url = new URL(request.url);
@@ -186,7 +198,7 @@ export const handlePortfolioRequest = async (
                     status: 405,
                     headers: { allow: "GET, HEAD" },
                 })
-              : await Effect.runPromise(renderHome(assets, traksSiteKey));
+              : await Effect.runPromise(renderHome(assets, settings));
     if (document?.vary !== undefined) response.headers.set("vary", document.vary);
     return request.method === "HEAD"
         ? new Response(null, { status: response.status, headers: response.headers })
