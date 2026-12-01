@@ -28,7 +28,7 @@ export default Alchemy.Stack(
             stack: "ArtisannPortfolioPresence",
             stage,
         });
-        const website = yield* Cloudflare.Website.Foldkit("Website", {
+        const websiteProps = {
             rootDir: "apps/web",
             memo: {
                 workspaces: [
@@ -39,8 +39,11 @@ export default Alchemy.Stack(
             },
             env: { PORTFOLIO: backend },
             assets: { runWorkerFirst: ["/api/*", "/presence", "/projects/*"] },
-            domain: stage === "prod" ? "www.artisann.dev" : undefined,
-        });
+        };
+        const website = yield* Cloudflare.Website.Vite(
+            "Website",
+            stage === "prod" ? { ...websiteProps, domain: "www.artisann.dev" } : websiteProps,
+        );
 
         if (zoneId) {
             yield* Cloudflare.DNS.Record("ApexRedirectDns", {
