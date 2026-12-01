@@ -52,13 +52,11 @@
         "@effect/ui-kit": "catalog:",
         "alchemy": "catalog:",
         "effect": "catalog:",
-        "foldkit": "catalog:",
         "motion": "catalog:",
       },
       "devDependencies": {
         "@artisann-port/typescript-config": "workspace:*",
         "@cloudflare/workers-types": "catalog:",
-        "@foldkit/vite-plugin": "catalog:",
         "@tailwindcss/vite": "catalog:",
         "tailwindcss": "catalog:",
         "vite": "catalog:",

@@ -1,14 +1,17 @@
+import { Router } from "@effect/ui";
+import { HtmlServer } from "@effect/ui/html";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
-import * as Server from "foldkit/experimental/server";
-import { Flags, init } from "./App.ts";
-import { view } from "./view.ts";
+import { App } from "./App.ts";
+import { SITE_MARK_URL } from "./contracts.ts";
 import { loadPage, pageFailure } from "./page.ts";
-import { SITE_OG_IMAGE_URL } from "./contracts.ts";
+import { CatsRoute } from "./routes.ts";
 
 export interface CatsBinding {
     readonly fetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
@@ -18,30 +21,79 @@ export interface CatsWorkerEnv {
     readonly CATS: CatsBinding;
 }
 
-export interface CatsRenderedApplication extends Server.RenderedApplication {
-    readonly social?: { readonly image: string; readonly alt: string };
+/** The built client entry and the files the document links before it runs. */
+export interface ClientAssets {
+    readonly entryScript: string;
+    readonly stylesheets: ReadonlyArray<string>;
+    readonly modulePreloads: ReadonlyArray<string>;
 }
 
-/** The generated Foldkit Worker calls this boundary before document assembly. */
+const DESCRIPTION = "Swipe through Jake's cat photos, heart the good ones, and leave a note.";
+
+const escapeAttribute = (value: string) =>
+    value.replace(/[&<>"']/gu, (character) => {
+        switch (character) {
+            case "&":
+                return "&amp;";
+            case "<":
+                return "&lt;";
+            case ">":
+                return "&gt;";
+            case '"':
+                return "&quot;";
+            default:
+                return "&#39;";
+        }
+    });
+
+/**
+ * The page around the app. The app renders straight into `<body>`, so `#cats-app` stays the
+ * body's first child; the state and entry scripts follow its markers.
+ */
+export const renderDocument = (rendered: HtmlServer.Rendered<unknown>, assets: ClientAssets) =>
+    [
+        "<!doctype html>",
+        `<html ${rendered.htmlAttributes}>`,
+        '<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">',
+        rendered.head,
+        `<meta name="description" content="${escapeAttribute(DESCRIPTION)}">`,
+        '<meta name="theme-color" content="#faf3ea" media="(prefers-color-scheme: light)">',
+        '<meta name="theme-color" content="#171310" media="(prefers-color-scheme: dark)">',
+        '<meta property="og:title" content="Jake\'s Cats">',
+        `<meta property="og:description" content="${escapeAttribute(DESCRIPTION)}">`,
+        '<meta property="og:type" content="website">',
+        '<meta name="twitter:card" content="summary_large_image">',
+        `<link rel="icon" type="image/webp" href="${escapeAttribute(SITE_MARK_URL)}">`,
+        ...assets.modulePreloads.map(
+            (href) => `<link rel="modulepreload" crossorigin href="${escapeAttribute(href)}">`,
+        ),
+        ...assets.stylesheets.map(
+            (href) => `<link rel="stylesheet" crossorigin href="${escapeAttribute(href)}">`,
+        ),
+        `</head><body${rendered.bodyAttributes === "" ? "" : ` ${rendered.bodyAttributes}`}>${rendered.html}`,
+        `<script type="application/json" id="state">${HtmlServer.serializeState(rendered.state)}</script>`,
+        `<script type="module" crossorigin src="${escapeAttribute(assets.entryScript)}"></script>`,
+        "</body></html>",
+    ].join("\n");
+
+/** The Worker's request path: `/api/*` goes to the backend, every page renders per request. */
 export const handleCatsRequest = (
     request: Request,
     env: CatsWorkerEnv,
-): Promise<Server.EntryResult> => {
+    assets: ClientAssets,
+): Promise<Response> => {
     const url = new URL(request.url);
-    if (url.pathname === "/api" || url.pathname.startsWith("/api/")) {
-        return env.CATS.fetch(request).then(Server.Responded);
-    }
+    if (url.pathname === "/api" || url.pathname.startsWith("/api/")) return env.CATS.fetch(request);
     if (request.method !== "GET" && request.method !== "HEAD") {
         return Promise.resolve(
-            Server.Responded(
-                new Response("Method Not Allowed", {
-                    status: 405,
-                    headers: { allow: "GET, HEAD" },
-                }),
-            ),
+            new Response("Method Not Allowed", { status: 405, headers: { allow: "GET, HEAD" } }),
         );
     }
-    const cookies: string[] = [];
+    const route = Option.match(CatsRoute.resolve(url.pathname), {
+        onNone: () => CatsRoute.NotFound({ params: { "*": url.pathname.slice(1) } }),
+        onSome: ({ route }) => route,
+    });
+    const cookies: Array<string> = [];
     const transport = Layer.succeed(
         HttpClient.HttpClient,
         HttpClient.make((request, _url, signal) =>
@@ -59,32 +111,41 @@ export const handleCatsRequest = (
     );
     return Effect.runPromise(
         Effect.gen(function* () {
-            const now = yield* Effect.clockWith((clock) =>
-                Effect.succeed(clock.currentTimeMillisUnsafe()),
-            );
-            const flags = yield* loadPage(url.pathname, now, {
+            const now = yield* Clock.currentTimeMillis;
+            const initialPage = yield* loadPage(route, now, {
                 origin: url.origin,
                 cookie: request.headers.get("cookie") ?? "",
                 onSetCookie: (cookie) => cookies.push(cookie),
-            }).pipe(Effect.catch(() => Effect.succeed(pageFailure(url.pathname, now))));
-            const application = yield* Server.renderToString({ Flags, init, view }, { flags });
-            const photo = flags.detail?.photo;
-            const rendered: CatsRenderedApplication = {
-                ...application,
-                social: {
-                    image: photo?.url ?? SITE_OG_IMAGE_URL,
-                    alt:
-                        photo === undefined
-                            ? "Pixel-art cats — Jake's Cats, created by artisann"
-                            : "A cat",
-                },
-            };
-            const headers = new Headers({ "cache-control": "private, no-store" });
-            for (const cookie of cookies) headers.append("set-cookie", cookie);
-            return Server.Rendered(rendered, {
-                status: flags.kind === "NotFound" ? 404 : flags.phase === "Failed" ? 503 : 200,
-                headers,
+            }).pipe(Effect.catch(() => Effect.succeed(pageFailure(route, now))));
+            const rendered = yield* HtmlServer.renderToHtml(
+                App,
+                { route, initialPage },
+                { includeProps: true },
+            );
+            const headers = new Headers({
+                "cache-control": "private, no-store",
+                "content-type": "text/html; charset=utf-8",
             });
-        }).pipe(Effect.provide(transport)),
+            for (const cookie of cookies) headers.append("set-cookie", cookie);
+            return new Response(
+                request.method === "HEAD" ? null : renderDocument(rendered, assets),
+                {
+                    status:
+                        initialPage.kind === "NotFound"
+                            ? 404
+                            : initialPage.phase === "Failed"
+                              ? 503
+                              : 200,
+                    headers,
+                },
+            );
+        }).pipe(
+            Effect.provide(
+                Layer.merge(
+                    Router.static({ routes: CatsRoute, url: CatsRoute.print(route) }),
+                    transport,
+                ),
+            ),
+        ),
     );
 };
