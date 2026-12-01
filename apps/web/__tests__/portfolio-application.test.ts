@@ -204,7 +204,7 @@ describe("build-rendered Effect UI portfolio", () => {
     });
 
     it("delivers canonical and social metadata, a static Turnstile tag, and stored theme before paint", async () => {
-        const document = renderDocument(await render(), assets);
+        const document = renderDocument(await render(), assets, "");
         expect(document.startsWith('<!doctype html>\n<html class="dark" lang="en"')).toBe(true);
         expect(document).toMatch(
             /<title[^>]*>Artisann \| Developer &amp; Automation Architect<\/title>/u,
@@ -240,6 +240,20 @@ describe("build-rendered Effect UI portfolio", () => {
             '<script type="module" crossorigin src="/assets/entry-fixture.js"></script>',
         );
         expect(document).not.toContain("analytics-collect.artisann.dev/t.js");
+        expect(document).not.toContain("window.traks");
+    });
+
+    it("adds Traks' queue stub and script only for a site key, escaping it", async () => {
+        const document = renderDocument(await render(), assets, 'key"<&');
+        const stub = document.indexOf(
+            "<script>window.traks=window.traks||function(){(window.traks.q=window.traks.q||[]).push(arguments)}</script>",
+        );
+        const script = document.indexOf(
+            '<script defer data-site="key&quot;&lt;&amp;" src="https://analytics-collect.artisann.dev/t.js"></script>',
+        );
+        expect(stub).toBeGreaterThan(-1);
+        expect(script).toBeGreaterThan(stub);
+        expect(script).toBeLessThan(document.indexOf("</head>"));
     });
 });
 

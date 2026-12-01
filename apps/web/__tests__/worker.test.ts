@@ -68,6 +68,7 @@ const send = (
         new Request(`${ORIGIN}${path}`, init),
         { PORTFOLIO: portfolio.binding },
         client,
+        "",
     );
 
 describe("the portfolio Worker", () => {
@@ -86,6 +87,7 @@ describe("the portfolio Worker", () => {
                 request,
                 { PORTFOLIO: portfolio.binding },
                 assets,
+                "",
             );
             expect(response.status).toBe(202);
             expect(response.headers.get("x-backend")).toBe("1");

@@ -60,12 +60,11 @@ const socialAsset = requireAssetPath("opengraph/site.png");
 const socialHost = assetHost(import.meta.env.PUBLIC_ASSETS_HOST ?? "") || DEFAULT_ASSETS_HOST;
 const socialImage = assetUrl(socialAsset, `https://${socialHost}`);
 const dimensions = assetDimensions(socialAsset);
-const traksSiteKey = (import.meta.env.TRAKS_SITE_KEY ?? "").trim();
 /**
  * The head the shell owns, right after the app's title as before. The Turnstile script must stay
  * a static tag, and the theme script applies the stored theme before the first paint.
  */
-const HEAD = `
+const HEAD_START = `
 <link rel="canonical" href="${escape(CANONICAL_URL)}">
 <meta property="og:url" content="${escape(CANONICAL_URL)}">
 <meta name="description" content="${escape(DESCRIPTION)}">
@@ -85,22 +84,37 @@ const HEAD = `
 <meta name="twitter:image:alt" content="${escape(IMAGE_ALT)}">
 <meta name="theme-color" content="#111214">
 <link rel="icon" href="/favicon.ico" sizes="any">
-<script defer src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit"></script>
-${traksSiteKey === "" ? "" : `<script>window.traks=window.traks||function(){(window.traks.q=window.traks.q||[]).push(arguments)}</script><script defer data-site="${escape(traksSiteKey)}" src="https://analytics-collect.artisann.dev/t.js"></script>`}
+<script defer src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit"></script>`;
+const HEAD_END = `
 <script>try{const dark=localStorage.getItem("theme")!=="light";document.documentElement.classList.toggle("dark",dark);document.querySelector('meta[name="theme-color"]')?.setAttribute("content",dark?"#111214":"#F5F6F7")}catch{}</script>
 <style>${noteStyles}</style>`;
+
+/** Traks' queue stub and script, only when the build has a site key. */
+const traksScripts = (siteKey: string) =>
+    siteKey === ""
+        ? []
+        : [
+              "<script>window.traks=window.traks||function(){(window.traks.q=window.traks.q||[]).push(arguments)}</script>",
+              `<script defer data-site="${escape(siteKey)}" src="https://analytics-collect.artisann.dev/t.js"></script>`,
+          ];
 
 /**
  * The page around the app. `class="dark"` belongs to the shell: the theme script and the
  * `ApplyTheme` Command change it, and the app's head never sets a class on `<html>`. The app
  * renders straight into `<body>`; the state and entry scripts follow its markers.
  */
-export const renderDocument = (rendered: HtmlServer.Rendered<unknown>, assets: ClientAssets) =>
+export const renderDocument = (
+    rendered: HtmlServer.Rendered<unknown>,
+    assets: ClientAssets,
+    traksSiteKey: string,
+) =>
     [
         "<!doctype html>",
         `<html class="dark" ${rendered.htmlAttributes}>`,
         `<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">${rendered.head}`,
-        HEAD,
+        HEAD_START,
+        ...traksScripts(traksSiteKey),
+        HEAD_END,
         ...assets.modulePreloads.map(
             (href) => `<link rel="modulepreload" crossorigin href="${escape(href)}">`,
         ),
@@ -120,7 +134,7 @@ let initialContent: Promise<SiteContent> | undefined;
  * The home page, with the content loaded once per isolate. The render waits for nothing, so the
  * photos, GitHub, weather and presence show their loading state and the browser fetches them.
  */
-const renderHome = (assets: ClientAssets) =>
+const renderHome = (assets: ClientAssets, traksSiteKey: string) =>
     Effect.gen(function* () {
         const content = yield* Effect.promise(() => (initialContent ??= loadSiteContent()));
         const now = yield* DateTime.now;
@@ -139,7 +153,7 @@ const renderHome = (assets: ClientAssets) =>
             });
             return new Response("Internal server error", { status: 500 });
         }
-        return new Response(renderDocument(rendered, assets), {
+        return new Response(renderDocument(rendered, assets, traksSiteKey), {
             headers: { "content-type": "text/html; charset=utf-8" },
         });
     });
@@ -153,6 +167,7 @@ export const handlePortfolioRequest = async (
     request: Request,
     env: PortfolioEnvironment,
     assets: ClientAssets,
+    traksSiteKey: string,
 ): Promise<Response> => {
     if (isPortfolioRequest(request)) return env.PORTFOLIO.fetch(request);
     const url = new URL(request.url);
@@ -171,7 +186,7 @@ export const handlePortfolioRequest = async (
                     status: 405,
                     headers: { allow: "GET, HEAD" },
                 })
-              : await Effect.runPromise(renderHome(assets));
+              : await Effect.runPromise(renderHome(assets, traksSiteKey));
     if (document?.vary !== undefined) response.headers.set("vary", document.vary);
     return request.method === "HEAD"
         ? new Response(null, { status: response.status, headers: response.headers })
