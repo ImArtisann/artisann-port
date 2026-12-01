@@ -1,5 +1,6 @@
 import type { Photo, PhotoTag } from "@artisann-port/presence/photos";
-import { Html } from "@effect/ui/html";
+import { Component, MessageLog, Subscription } from "@effect/ui";
+import { Html, HtmlServer } from "@effect/ui/html";
 import {
     HtmlLocator,
     HtmlPlay,
@@ -14,11 +15,14 @@ import {
     Gallery,
     GalleryMessage,
     GalleryNoDeps,
-    ShufflePhotos,
+    ListPhotos,
     TrackSwipe,
     TrackVisibility,
 } from "../src/app/gallery.ts";
 import { ApiError, PortfolioHttp } from "../src/lib/api-client.ts";
+
+const shuffleKey = (generation: number, keys: readonly string[]) =>
+    Subscription.keyOf("shuffle", [generation, ...keys]);
 
 const photo = (tag: PhotoTag, id: string): Photo => ({
     key: `${tag}/${id}.webp`,
@@ -55,7 +59,11 @@ const makeHttp = (responses: Record<PhotoTag, Response[]>) => {
                 }),
         }),
     );
-    return { calls, layer };
+    /** Answers every later read of `tag` with `response`. */
+    const respond = (tag: PhotoTag, response: Response) => {
+        responses[tag] = [response];
+    };
+    return { calls, layer, respond };
 };
 
 const play = <A, E>(
@@ -120,7 +128,7 @@ describe("Effect UI gallery", () => {
                 const timeline = TestHost.formatTimeline(p.root.log());
                 for (const placement of ["life-desktop", "life-mobile"] as const) {
                     expect(timeline).toContain(
-                        `/LifeGalleries/Gallery[${placement}] Update CompletedShufflePhotos`,
+                        `/LifeGalleries/Gallery[${placement}] Update ShuffledPhotos`,
                     );
                     yield* p.expect(Locator.inside(lifeGroup(placement), topImage(1))).toExist();
                 }
@@ -344,31 +352,145 @@ describe("Effect UI gallery", () => {
         );
     });
 
+    it("keeps the visitor's order and selection across refreshes", async () => {
+        const http = makeHttp({ life: [life], cats: [[]] });
+        await play(
+            Effect.gen(function* () {
+                yield* TestMediaQueries.set(REDUCED_MOTION, true);
+                const p = yield* HtmlPlay.make(Gallery, { placement: "life-desktop" });
+                const group = lifeGroup("life-desktop");
+                const shown = () =>
+                    Locator.get(p.root.container, Locator.inside(group, Locator.attr("alt", /\S/)))
+                        .attrs?.["src"];
+                const expectShown = (photo: Photo, position: number, count: number) =>
+                    Effect.gen(function* () {
+                        yield* p.expect(topImage(position, count)).toExist();
+                        expect(shown()).toBe(photo.url);
+                    });
+                // Learn the shuffled order by stepping once around the deck.
+                const shownPhoto = () => life.find(({ url }) => url === shown())!;
+                const first = shownPhoto();
+                yield* p.keydown(group, "ArrowRight");
+                const second = shownPhoto();
+                yield* p.keydown(group, "ArrowRight");
+                const third = shownPhoto();
+                yield* p.keydown(group, "ArrowRight");
+                yield* expectShown(first, 1, 3);
+                yield* p.keydown(group, "ArrowRight");
+                yield* expectShown(second, 2, 3);
+
+                // A reordered response with a new photo: the deck keeps its order and
+                // selection, and the new photo goes last.
+                http.respond("life", [third, second, extra, first]);
+                yield* TestClock.adjust("60 seconds");
+                yield* TestHost.settle;
+                yield* expectShown(second, 2, 4);
+                for (const [photo, position] of [
+                    [third, 3],
+                    [extra, 4],
+                    [first, 1],
+                    [second, 2],
+                ] as const) {
+                    yield* p.keydown(group, "ArrowRight");
+                    yield* expectShown(photo, position, 4);
+                }
+
+                // The shown photo was deleted: its first surviving successor takes its place.
+                http.respond("life", [extra, first, third]);
+                yield* TestClock.adjust("60 seconds");
+                yield* TestHost.settle;
+                yield* expectShown(third, 2, 3);
+            }),
+            http.layer,
+        );
+    });
+
+    it("waits a full period after a visitor's advance before advancing on its own", async () => {
+        const http = makeHttp({ life: [life], cats: [[]] });
+        await play(
+            Effect.gen(function* () {
+                const p = yield* HtmlPlay.make(Gallery, { placement: "life-desktop" });
+                const group = lifeGroup("life-desktop");
+                const elapse = (millis: number) =>
+                    Effect.gen(function* () {
+                        yield* TestClock.adjust(millis);
+                        yield* TestHost.settle;
+                        yield* settleFrames;
+                    });
+                yield* p.mounted(group, TrackVisibility, true);
+                yield* elapse(1_500);
+                yield* p.expect(topImage(1)).toExist();
+                yield* p.keydown(group, "ArrowRight");
+                yield* settleFrames;
+                yield* p.expect(topImage(2)).toExist();
+                // The original deadline passes 1s later, and nothing moves.
+                yield* elapse(1_000);
+                yield* elapse(1_499);
+                yield* p.expect(topImage(2)).toExist();
+                // 2.5s after the visitor's advance, rotation resumes.
+                yield* elapse(1);
+                yield* p.expect(topImage(3)).toExist();
+            }),
+            http.layer,
+        );
+    });
+
     it("ignores a shuffle that a newer fetch superseded", () =>
         Effect.runPromise(
             Effect.gen(function* () {
                 const s = yield* Story.make(GalleryNoDeps, { placement: "life-desktop" });
                 s.loaded("photos", life);
                 expect(s.model.shuffling).toBe(true);
+                expect(s.subscriptions).toContain(shuffleKey(1, lifeKeys));
                 s.loaded("photos", [...life, extra]);
                 expect(s.model.shuffleGeneration).toBe(2);
-                const stale = [...lifeKeys].reverse();
-                s.resolve(
-                    ShufflePhotos.make({ generation: 1, keys: lifeKeys }),
-                    GalleryMessage.CompletedShufflePhotos({ generation: 1, keys: stale }),
+                expect(s.subscriptions).toContain(shuffleKey(2, [...lifeKeys, extra.key]));
+                // A result the first shuffle sent before its Subscription closed.
+                s.send(
+                    GalleryMessage.ShuffledPhotos({
+                        generation: 1,
+                        keys: [...lifeKeys].reverse(),
+                    }),
                 );
                 expect(s.model.shuffling).toBe(true);
                 expect(s.model.order).toEqual([...lifeKeys, extra.key]);
                 const fresh = [extra.key, ...lifeKeys];
-                s.resolve(
-                    ShufflePhotos,
-                    GalleryMessage.CompletedShufflePhotos({ generation: 2, keys: fresh }),
-                );
+                s.send(GalleryMessage.ShuffledPhotos({ generation: 2, keys: fresh }));
                 expect(s.model).toMatchObject({
                     shuffling: false,
                     order: fresh,
                     selectedKey: extra.key,
                 });
+                expect(s.subscriptions.some((key) => key.startsWith("shuffle"))).toBe(false);
+            }).pipe(Effect.scoped),
+        ));
+
+    it("renders fetched photos on the server without a Command, and navigates once hydrated", () =>
+        Effect.runPromise(
+            Effect.gen(function* () {
+                const log = MessageLog.makeMemory();
+                const rendered = yield* HtmlServer.renderToHtml(
+                    GalleryNoDeps.pipe(
+                        Component.provide(ListPhotos.toLayer(() => Effect.succeed(life))),
+                    ),
+                    { placement: "life-desktop" },
+                ).pipe(Effect.provideService(MessageLog.MessageLog, log));
+                expect(rendered.failures).toEqual([]);
+                // The log saw the server's ReceivedPhotos update, and it dropped no Command.
+                expect(log.entries().some(({ _tag }) => _tag === "Update")).toBe(true);
+                expect(log.entries().filter(({ _tag }) => _tag === "CommandDropped")).toEqual([]);
+                expect(rendered.html).toContain('alt="Life photo 1 of 3"');
+                const server = rendered.model!;
+                expect(server).toMatchObject({ shuffling: true, shuffleGeneration: 1 });
+
+                // Hydration adopts the server's Model and result: no fetch and no onChange.
+                const s = yield* Story.make(GalleryNoDeps, { placement: "life-desktop" });
+                s.given(server, { photos: life });
+                expect(s.subscriptions).toContain(shuffleKey(1, lifeKeys));
+                const shuffled = [lifeKeys[2]!, lifeKeys[0]!, lifeKeys[1]!];
+                s.send(GalleryMessage.ShuffledPhotos({ generation: 1, keys: shuffled }));
+                s.send(GalleryMessage.PressedArrow({ delta: 1 }));
+                expect(s.model.selectedKey).toBe(shuffled[1]);
             }).pipe(Effect.scoped),
         ));
 });
