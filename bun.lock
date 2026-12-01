@@ -48,6 +48,8 @@
         "@artisann-port/cats-domain": "workspace:*",
         "@artisann-port/presence": "workspace:*",
         "@effect/platform-browser": "catalog:",
+        "@effect/ui": "catalog:",
+        "@effect/ui-kit": "catalog:",
         "alchemy": "catalog:",
         "effect": "catalog:",
         "foldkit": "catalog:",
@@ -70,6 +72,8 @@
         "@artisann-port/portfolio-domain": "workspace:*",
         "@artisann-port/presence": "workspace:*",
         "@effect/platform-browser": "catalog:",
+        "@effect/ui": "catalog:",
+        "@effect/ui-kit": "catalog:",
         "@fontsource-variable/geist": "catalog:",
         "@hugeicons-pro/core-solid-rounded": "catalog:",
         "cn": "catalog:",
@@ -174,6 +178,8 @@
     "@effect/platform-browser": "4.1.7",
     "@effect/platform-bun": "4.1.7",
     "@effect/platform-node": "4.1.7",
+    "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@9a74c82",
+    "@effect/ui-kit": "https://pkg.pr.new/Effect-TS/ui/@effect/ui-kit@9a74c82",
     "@foldkit/vite-plugin": "0.29.0",
     "@fontsource-variable/geist": "^5.3.0",
     "@hugeicons-pro/core-solid-rounded": "^4.3.4",
@@ -366,6 +372,10 @@
     "@effect/tsgo-win32-arm64": ["@effect/tsgo-win32-arm64@0.53.3", "", { "os": "win32", "cpu": "arm64" }, "sha512-1a/h9nukr/4z9ZjyAe4cCG2XtAH6jqmBmjRTVGpopwqTf3ulyoiXEM7+/eywws+2sgTUl0hcghrvv5ej5E3taA=="],
 
     "@effect/tsgo-win32-x64": ["@effect/tsgo-win32-x64@0.53.3", "", { "os": "win32", "cpu": "x64" }, "sha512-tmfVk95IObJm+D0sK1Z416uspK5focwlacZQDzPJK8mzM/Tboqxr4y0MfRuOIfXigxZo0wdH0noiJ0lmoZJXwg=="],
+
+    "@effect/ui": ["@effect/ui@https://pkg.pr.new/Effect-TS/ui/@effect/ui@9a74c82", { "peerDependencies": { "effect": "^4.1.4" } }, "sha512-NWpUOSgnBrGWucyyeeN10r/F8CuUrTZjkt6h518n++mvXsNNBkvVKx79VgTYmpD5DbsN2J5M42Yug7NpJtD5YA=="],
+
+    "@effect/ui-kit": ["@effect/ui-kit@https://pkg.pr.new/Effect-TS/ui/@effect/ui-kit@9a74c82", { "peerDependencies": { "@effect/ui": "^0.0.0", "effect": "^4.1.6" } }, "sha512-Kl8+x6zhnYh47dsz+74TpyFOIloYq073ssR+9yjTv8ZBW38c8VoyrxluT8YSejRK8Rb08HkDNsIum4HqFfqxSQ=="],
 
     "@emnapi/runtime": ["@emnapi/runtime@1.11.3", "", { "dependencies": { "tslib": "^2.4.0" } }, "sha512-Xz4Tpyki7XyrpbUK1jR1AhdAdaXyhhY4lZ3neLodmhpuWfy2PAQN5B46sAiU4liOXGLkHypn/qU+jvfWSCYYLA=="],
 
