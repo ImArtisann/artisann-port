@@ -448,6 +448,32 @@ for non-interactive deploys. CI deploys after a successful `main` push
 (`cloudflare-production` concurrency, skip superseded SHAs). There is no
 `workflow_dispatch`.
 
+### Effect UI
+
+Both frontends are moving from Foldkit to Effect UI (`@effect/ui`,
+`@effect/ui-kit`). Until each app is ported, Foldkit stays installed and in use.
+
+- Read the framework guide at `node_modules/@effect/ui/AGENTS.md`. Its examples
+  are under `node_modules/@effect/ui/ai-docs/src/10_ui/`. Prefer them to web
+  docs.
+- Effect UI is not on npm. The root `catalog` pins both packages to a pkg.pr.new
+  snapshot of one `Effect-TS/ui` commit, such as
+  `https://pkg.pr.new/Effect-TS/ui/@effect/ui@9a74c82`. Never use `@main`. To
+  bump, change both URLs to the same new short SHA, run `bun install`, and
+  commit `bun.lock`. Check the peer `effect` range first; keep the catalog's
+  `effect` and `@effect/platform-*` pins in lockstep with it.
+- Effect UI requires `strict` and `exactOptionalPropertyTypes`. Both app
+  tsconfigs set them. Pass no `undefined` to an optional property; leave the key
+  out.
+- Every Effect UI API reports an `effecttsgo(experimental-api-usage)` warning.
+  Warnings do not fail `bun run check`.
+- Do not add `@effect/vitest`. Under `vp test` it loads a second Vitest copy and
+  its suites fail to register. Write tests with `it` from `vite-plus/test` and
+  run each Effect with `Effect.runPromise`. Add `Effect.scoped` for `Story` and
+  `HtmlScene`. For a `HtmlPlay`, provide
+  `TestHost.layer().pipe(Layer.provideMerge(TestClock.layer()))`, then drive
+  time with `TestClock.adjust`. `TestClock` comes from `effect/testing`.
+
 ## Testing and QA
 
 Single runner: Vitest inside vite-plus. Import from `vite-plus/test`. Config is
