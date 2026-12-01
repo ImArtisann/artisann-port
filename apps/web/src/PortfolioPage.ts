@@ -8,7 +8,7 @@ import { type ContentReading, currentContent } from "#domain/Content";
 import { latestSuccess } from "#domain/LatestResult";
 import { GetSiteContent } from "#queries/GetSiteContent";
 import { WatchPublishedContent } from "#queries/WatchPublishedContent";
-import { Command, Component, Head, UiSchema } from "@effect/ui";
+import { Command, Component, UiSchema } from "@effect/ui";
 import { Html, HtmlHead } from "@effect/ui/html";
 import {
     ArrowUpRight01Icon,
@@ -42,8 +42,6 @@ import { MusicWidget } from "./widgets/components/MusicWidget.ts";
 import { ProjectCarousel } from "./widgets/components/ProjectCarousel.ts";
 import { StatusWidget } from "./widgets/components/StatusWidget.ts";
 import { WeatherWidget } from "./widgets/components/WeatherWidget.ts";
-
-const TITLE = "Artisann | Developer & Automation Architect";
 
 const DOMAINS = [
     "editor.so",
@@ -626,7 +624,8 @@ export const PortfolioPageNoDeps = PortfolioPageDef.make({
         CompletedReadTheme: ($, { theme }) => $.evolve({ theme }),
         CompletedApplyTheme: ($, { theme }) => $.evolve({ theme }),
     },
-    head: () => [Head.title(TITLE), HtmlHead.lang("en")],
+    // index.html owns the title, so it stays before the canonical link in the composed page.
+    head: () => [HtmlHead.lang("en")],
     view: portfolioPageView,
 });
 

@@ -121,9 +121,8 @@ describe("PortfolioPage on the server", () => {
             expect(rendered.html).toContain(loading);
         expect(rendered.state["~query"]).toEqual({});
         expect(networkAcquisitions).toBe(0);
-        expect(rendered.head).toMatch(
-            /<title[^>]*>Artisann \| Developer &amp; Automation Architect<\/title>/u,
-        );
+        // index.html owns the title.
+        expect(rendered.head).not.toContain("<title");
         expect(rendered.htmlAttributes).toContain('lang="en"');
     });
 
