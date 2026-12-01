@@ -5,6 +5,7 @@
  */
 import { describe, expect, it } from "vite-plus/test";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import { photoKey } from "@artisann-port/presence/photos";
 import { makePhotoId, parseManagedKey, syntheticPhotoId } from "../src/server/photo-id.ts";
 
@@ -21,7 +22,7 @@ describe("syntheticPhotoId", () => {
         for (const nowMs of TIMESTAMPS_MS) {
             for (const entropy of ENTROPIES) {
                 const id = syntheticPhotoId(nowMs, entropy);
-                expect(photoKey("cats", id)).toBe(`cats/${id}.webp`);
+                expect(photoKey("cats", id)).toEqual(Option.some(`cats/${id}.webp`));
                 expect(id.length).toBeLessThanOrEqual(20);
             }
         }
@@ -42,7 +43,7 @@ describe("syntheticPhotoId", () => {
 describe("makePhotoId", () => {
     it("mints a managed id from the live clock", async () => {
         const id = await Effect.runPromise(makePhotoId);
-        expect(photoKey("cats", id)).toBe(`cats/${id}.webp`);
+        expect(photoKey("cats", id)).toEqual(Option.some(`cats/${id}.webp`));
     });
 });
 

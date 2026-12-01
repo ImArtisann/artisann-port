@@ -203,7 +203,8 @@ const decisionJob = (input: DecisionJobInput) =>
         }
 
         const footerText = message.embeds[0]?.footer?.text ?? null;
-        const payload = footerText === null ? null : decodeNotePayload(footerText);
+        const payload =
+            footerText === null ? null : Option.getOrNull(decodeNotePayload(footerText));
         if (payload === null) {
             // The message cannot be interpreted: fail closed by removing the
             // controls so stale clicks stop, without touching any storage.
@@ -305,12 +306,14 @@ export const noteDecisionHandler = Ix.messageComponent(
             return ephemeralResponse(PRIVATE_BOT_MESSAGE);
         }
 
-        const parsed = parseNoteCustomId(data.custom_id);
+        const parsed = Option.getOrNull(parseNoteCustomId(data.custom_id));
         if (parsed === null || !isSubmissionId(parsed.id)) {
             return ephemeralResponse("That moderation request is not valid.");
         }
 
-        const webhook = parseDiscordWebhookUrl(Redacted.value(config.notesWebhookUrl));
+        const webhook = Option.getOrNull(
+            parseDiscordWebhookUrl(Redacted.value(config.notesWebhookUrl)),
+        );
         if (webhook === null || interaction.message === undefined) {
             return ephemeralResponse("Moderation is not configured correctly; check the bot logs.");
         }
@@ -342,7 +345,9 @@ export const verifyNotesWebhook: Effect.Effect<void, NotesWebhookError, BotConfi
     Effect.gen(function* () {
         const config: BotConfigService = yield* BotConfig;
         const rest: DiscordRestService = yield* DiscordREST;
-        const webhook = parseDiscordWebhookUrl(Redacted.value(config.notesWebhookUrl));
+        const webhook = Option.getOrNull(
+            parseDiscordWebhookUrl(Redacted.value(config.notesWebhookUrl)),
+        );
         if (webhook === null) {
             return yield* new NotesWebhookError({
                 field: "DISCORD_NOTES_WEBHOOK_URL",

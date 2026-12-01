@@ -11,6 +11,7 @@ import {
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
@@ -53,7 +54,7 @@ export const portfolioHttpLayer = (origin: string) =>
                 photos: Effect.fn("PortfolioHttp.photos")(function* (tag: PhotoTag) {
                     return yield* collectPhotos(tag, (cursor) => {
                         const params = new URLSearchParams({ tag });
-                        if (cursor !== undefined) params.set("cursor", cursor);
+                        if (Option.isSome(cursor)) params.set("cursor", cursor.value);
                         return read(PhotoPage, `/api/photos?${params}`);
                     }).pipe(Effect.mapError(() => new ApiError({ operation: "photos" })));
                 }),

@@ -8,6 +8,7 @@
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Random from "effect/Random";
 import * as Schema from "effect/Schema";
 import { collectPhotos, photoKey, photoUrl, readPhotos } from "@artisann-port/presence/photos";
@@ -142,7 +143,7 @@ export const DeckLive = Layer.effect(
         });
 
         const detail = Effect.fn("Deck.detail")(function* (id: string, visitorId: string) {
-            const key = photoKey(SITE_PHOTO_TAG, id);
+            const key = Option.getOrNull(photoKey(SITE_PHOTO_TAG, id));
             if (key === null) return yield* new PhotoNotFound({ id });
 
             const object = yield* Effect.tryPromise({
@@ -151,7 +152,7 @@ export const DeckLive = Layer.effect(
             });
             if (object === null) return yield* new PhotoNotFound({ id });
 
-            const url = photoUrl(key, config.assetsHost);
+            const url = Option.getOrNull(photoUrl(key, config.assetsHost));
             if (url === null) return yield* new DeckError({ operation: "photo.read" });
 
             const counts = yield* hearts

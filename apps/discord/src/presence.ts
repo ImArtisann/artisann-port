@@ -152,7 +152,7 @@ export const makePresenceWorker = Effect.fn("Presence.makeWorker")(function* (
             const observedAt = yield* DateTime.nowAsDate;
             yield* Ref.update(state, (current) => ({
                 ...current,
-                snapshot: mergePresence(current.snapshot, presence, observedAt),
+                snapshot: mergePresence(Option.fromNullOr(current.snapshot), presence, observedAt),
                 version: current.version + 1,
                 dirty: true,
                 // Any accepted observation retires the outstanding request, so a

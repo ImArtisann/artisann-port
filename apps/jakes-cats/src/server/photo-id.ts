@@ -7,6 +7,7 @@
  */
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Random from "effect/Random";
 import { PHOTO_TAGS, photoKey, type PhotoTag } from "@artisann-port/presence/photos";
 
@@ -56,7 +57,7 @@ export function parseManagedKey(key: string): ManagedPhotoKey | null {
         const prefix = `${tag}/`;
         if (!key.startsWith(prefix) || !key.endsWith(MANAGED_PHOTO_SUFFIX)) continue;
         const id = key.slice(prefix.length, key.length - MANAGED_PHOTO_SUFFIX.length);
-        if (photoKey(tag, id) === key) return { tag, id };
+        if (Option.contains(photoKey(tag, id), key)) return { tag, id };
     }
     return null;
 }

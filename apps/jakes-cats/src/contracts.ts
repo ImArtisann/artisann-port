@@ -2,6 +2,7 @@
  * Browser-safe contracts shared by the deck, the leaderboard, the photo page,
  * and permanent HTTP APIs. No env reads or Worker imports reach the client.
  */
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SchemaGetter from "effect/SchemaGetter";
 import { DEFAULT_ASSETS_HOST } from "@artisann-port/assets/config";
@@ -33,7 +34,7 @@ export function photoIdFromKey(key: string): string | null {
     const prefix = `${SITE_PHOTO_TAG}/`;
     if (!key.startsWith(prefix) || !key.endsWith(".webp")) return null;
     const id = key.slice(prefix.length, key.length - ".webp".length);
-    return photoKey(SITE_PHOTO_TAG, id) === key ? id : null;
+    return Option.contains(photoKey(SITE_PHOTO_TAG, id), key) ? id : null;
 }
 
 /** Site path of one photo's page, or `null` for an unmanaged key. */

@@ -354,7 +354,9 @@ const makeInteraction = (
         global_name: null,
     },
     data,
-    message: interactionMessage(encodeNotePayload(reviewPayload("pending")) ?? ""),
+    message: interactionMessage(
+        Option.getOrElse(encodeNotePayload(reviewPayload("pending")), () => ""),
+    ),
     app_permissions: "0",
     locale: INTERACTION_LOCALE,
     entitlements: [],
@@ -496,7 +498,9 @@ describe("note decision authorization", () => {
 describe("note decisions", () => {
     it("approves a pending note through the writer and finalizes the message", async () => {
         const state: TransportState = {
-            message: reviewMessageJson(encodeNotePayload(reviewPayload("pending")) ?? ""),
+            message: reviewMessageJson(
+                Option.getOrElse(encodeNotePayload(reviewPayload("pending")), () => ""),
+            ),
             webhook: null,
             patched: [],
             followups: [],
@@ -531,7 +535,9 @@ describe("note decisions", () => {
 
     it("re-approving an already-approved review finalizes without another write", async () => {
         const state: TransportState = {
-            message: reviewMessageJson(encodeNotePayload(reviewPayload("approved")) ?? ""),
+            message: reviewMessageJson(
+                Option.getOrElse(encodeNotePayload(reviewPayload("approved")), () => ""),
+            ),
             webhook: null,
             patched: [],
             followups: [],
@@ -552,7 +558,9 @@ describe("note decisions", () => {
 
     it("an uncertain or refused approval leaves the controls usable", async () => {
         const state: TransportState = {
-            message: reviewMessageJson(encodeNotePayload(reviewPayload("pending")) ?? ""),
+            message: reviewMessageJson(
+                Option.getOrElse(encodeNotePayload(reviewPayload("pending")), () => ""),
+            ),
             webhook: null,
             patched: [],
             followups: [],
@@ -575,7 +583,9 @@ describe("note decisions", () => {
 
     it("rejects a pending note and finalizes without any approval attempt", async () => {
         const state: TransportState = {
-            message: reviewMessageJson(encodeNotePayload(reviewPayload("pending")) ?? ""),
+            message: reviewMessageJson(
+                Option.getOrElse(encodeNotePayload(reviewPayload("pending")), () => ""),
+            ),
             webhook: null,
             patched: [],
             followups: [],
@@ -602,7 +612,9 @@ describe("note decisions", () => {
 
     it("a generic reject conflict keeps controls and sends a private error", async () => {
         const state: TransportState = {
-            message: reviewMessageJson(encodeNotePayload(reviewPayload("pending")) ?? ""),
+            message: reviewMessageJson(
+                Option.getOrElse(encodeNotePayload(reviewPayload("pending")), () => ""),
+            ),
             webhook: null,
             patched: [],
             followups: [],
@@ -631,7 +643,9 @@ describe("note decisions", () => {
 
     it("a writer already-approved outcome never displays Rejected", async () => {
         const state: TransportState = {
-            message: reviewMessageJson(encodeNotePayload(reviewPayload("pending")) ?? ""),
+            message: reviewMessageJson(
+                Option.getOrElse(encodeNotePayload(reviewPayload("pending")), () => ""),
+            ),
             webhook: null,
             patched: [],
             followups: [],
@@ -690,7 +704,9 @@ describe("note decisions", () => {
 
     it("a capacity refusal reports an ephemeral owner followup and keeps controls", async () => {
         const state: TransportState = {
-            message: reviewMessageJson(encodeNotePayload(reviewPayload("pending")) ?? ""),
+            message: reviewMessageJson(
+                Option.getOrElse(encodeNotePayload(reviewPayload("pending")), () => ""),
+            ),
             webhook: null,
             patched: [],
             followups: [],
@@ -767,7 +783,9 @@ describe("source message retrieval", () => {
 
     it("a message from another channel or application is left untouched", async () => {
         const forged = {
-            ...reviewMessageJson(encodeNotePayload(reviewPayload("pending")) ?? ""),
+            ...reviewMessageJson(
+                Option.getOrElse(encodeNotePayload(reviewPayload("pending")), () => ""),
+            ),
             channel_id: "999999999999999999",
         };
         const state: TransportState = {
@@ -820,7 +838,9 @@ describe("source message retrieval", () => {
     it("a button whose id does not match the message leaves the message alone", async () => {
         const otherId = "b".repeat(32);
         const state: TransportState = {
-            message: reviewMessageJson(encodeNotePayload(reviewPayload("pending")) ?? ""),
+            message: reviewMessageJson(
+                Option.getOrElse(encodeNotePayload(reviewPayload("pending")), () => ""),
+            ),
             webhook: null,
             patched: [],
             followups: [],
@@ -955,13 +975,13 @@ describe("review payload codec", () => {
             state: "pending" as const,
         };
         const footer = encodeNotePayload(payload);
-        expect(footer).not.toBeNull();
-        expect(decodeNotePayload(footer ?? "")).toEqual(payload);
+        expect(Option.isSome(footer)).toBe(true);
+        expect(Option.flatMap(footer, decodeNotePayload)).toEqual(Option.some(payload));
     });
 
     it("rejects junk footers as null", () => {
-        expect(decodeNotePayload("")).toBeNull();
-        expect(decodeNotePayload("note.v9:AAAA")).toBeNull();
-        expect(decodeNotePayload("note.v1:###")).toBeNull();
+        expect(decodeNotePayload("")).toEqual(Option.none());
+        expect(decodeNotePayload("note.v9:AAAA")).toEqual(Option.none());
+        expect(decodeNotePayload("note.v1:###")).toEqual(Option.none());
     });
 });
