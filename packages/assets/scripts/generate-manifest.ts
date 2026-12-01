@@ -7,6 +7,7 @@
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as Path from "effect/Path";
+import * as Predicate from "effect/Predicate";
 import { AssetError, collectAssets, type CollectedAsset } from "../src/sources.ts";
 
 const OUTPUT = Bun.fileURLToPath(new URL("../src/manifest.gen.ts", import.meta.url));
@@ -42,9 +43,11 @@ function manifestSource(assets: readonly CollectedAsset[]): string {
             "    },",
         ].join("\n"),
     );
+
     // An empty object stays on one line so the committed file is format-stable.
     const literal = entries.length === 0 ? "{}" : `{\n${entries.join("\n")}\n}`;
     const declaration = `export const ASSET_MANIFEST = ${literal} as const satisfies Readonly<Record<string, AssetEntry>>;`;
+
     return `${HEADER}\n${declaration}\n${FOOTER}`;
 }
 
@@ -53,15 +56,17 @@ const readCurrentManifest = Effect.gen(function* () {
         try: () => Bun.file(OUTPUT).exists(),
         catch: (cause) =>
             new AssetError({
-                message: cause instanceof Error ? cause.message : String(cause),
+                message: Predicate.isError(cause) ? cause.message : String(cause),
             }),
     });
+
     if (!exists) return undefined;
+
     return yield* Effect.tryPromise({
         try: () => Bun.file(OUTPUT).text(),
         catch: (cause) =>
             new AssetError({
-                message: cause instanceof Error ? cause.message : String(cause),
+                message: Predicate.isError(cause) ? cause.message : String(cause),
             }),
     });
 });
@@ -69,21 +74,26 @@ const readCurrentManifest = Effect.gen(function* () {
 const generate = Effect.gen(function* () {
     const assets = yield* collectAssets;
     const source = manifestSource(assets);
+
     if (process.argv.includes("--check")) {
         const current = yield* readCurrentManifest;
+
         if (current !== source) {
             return yield* new AssetError({
                 message: "Asset manifest is stale; run `bun run generate` in packages/assets.",
             });
         }
+
         yield* Console.log(`verified ${assets.length} asset(s)`);
+
         return;
     }
+
     yield* Effect.tryPromise({
         try: () => Bun.write(OUTPUT, source),
         catch: (cause) =>
             new AssetError({
-                message: cause instanceof Error ? cause.message : String(cause),
+                message: Predicate.isError(cause) ? cause.message : String(cause),
             }),
     });
     yield* Console.log(`generated src/manifest.gen.ts with ${assets.length} asset(s)`);
