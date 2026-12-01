@@ -20,7 +20,10 @@ const encodePositions = Schema.encodeSync(SavedPositions);
 
 /**
  * The Router rewrites `history.state` whenever it leaves an entry, so positions are kept in
- * session storage, keyed by the Router's history entry index, and survive a reload.
+ * session storage, keyed by the Router's history entry index, and survive a reload. That index
+ * names no single entry: a push after Back and a new document reuse it. So each entry writes
+ * its own position, 0 included, when a push or a new document creates it, before any stale
+ * position under its index can be restored.
  */
 const readPositions = (): Readonly<Record<string, number>> => {
     try {
@@ -31,12 +34,9 @@ const readPositions = (): Readonly<Record<string, number>> => {
     }
 };
 
-const writePosition = (entry: number, top: number) => {
+const writePosition = (entry: string, top: number) => {
     try {
-        sessionStorage.setItem(
-            STORAGE_KEY,
-            encodePositions({ ...readPositions(), [String(entry)]: top }),
-        );
+        sessionStorage.setItem(STORAGE_KEY, encodePositions({ ...readPositions(), [entry]: top }));
     } catch {
         // Blocked storage only costs the restored position.
     }
@@ -63,17 +63,16 @@ export class ScrollMemory extends Context.Service<
         this,
         Effect.gen(function* () {
             const router = yield* Router.Router;
-            const savedTop = (target: ScrollTarget) =>
-                target === "Top" || (target === "Initial" && !isTraversal())
-                    ? 0
-                    : (readPositions()[String(router.location().index)] ?? 0);
+            /** Whether the page shows a new history entry, which starts at the top. */
+            const isNewEntry = (target: ScrollTarget) =>
+                target === "Top" || (target === "Initial" && !isTraversal());
             return {
                 track: Stream.callback<never>(() =>
                     Effect.acquireRelease(
                         Effect.sync(() => {
                             history.scrollRestoration = "manual";
                             const handler = () =>
-                                writePosition(router.location().index, window.scrollY);
+                                writePosition(String(router.location().index), window.scrollY);
                             window.addEventListener("scroll", handler, { passive: true });
                             return handler;
                         }),
@@ -82,16 +81,18 @@ export class ScrollMemory extends Context.Service<
                     ),
                 ),
                 restore: (target) =>
-                    Effect.callback<void>((resume) => {
-                        const frame = requestAnimationFrame(() => {
-                            window.scrollTo({
-                                left: 0,
-                                top: savedTop(target),
-                                behavior: "instant",
+                    Effect.suspend(() => {
+                        const entry = String(router.location().index);
+                        const fresh = isNewEntry(target);
+                        if (fresh) writePosition(entry, 0);
+                        const top = fresh ? 0 : (readPositions()[entry] ?? 0);
+                        return Effect.callback<void>((resume) => {
+                            const frame = requestAnimationFrame(() => {
+                                window.scrollTo({ left: 0, top, behavior: "instant" });
+                                resume(Effect.void);
                             });
-                            resume(Effect.void);
+                            return Effect.sync(() => cancelAnimationFrame(frame));
                         });
-                        return Effect.sync(() => cancelAnimationFrame(frame));
                     }),
             };
         }),
