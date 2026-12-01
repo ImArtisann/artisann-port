@@ -1,3 +1,4 @@
+import { Glyph, type IconGlyph } from "#components/Icon";
 import { normalizeNoteName, normalizeNoteText } from "@artisann-port/portfolio-domain/content";
 import { NOTE_BODY_MAX, NOTE_NAME_MAX, TURNSTILE_ACTION } from "@artisann-port/presence/notes";
 import { Mount, UiSchema } from "@effect/ui";
@@ -371,32 +372,15 @@ const INPUT =
 const TEXTAREA =
     "flex min-h-16 w-full rounded-lg border border-transparent bg-muted p-3 text-base transition-colors outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 h-33 resize-none";
 
-type IconPaths = typeof PlusSignIcon;
-
-const Icon = <M>(h: Html.H<M>, paths: IconPaths, inline: boolean) =>
-    h.svg
-        .attrs({
-            viewBox: "0 0 24 24",
-            width: "24",
-            height: "24",
-            fill: "none",
-            "aria-hidden": "true",
-            "data-icon": inline ? "inline-start" : undefined,
-        })
-        .children(
-            ...paths.map(([, attributes]) =>
-                h.path.attrs(
-                    Object.fromEntries(
-                        Object.entries(attributes)
-                            .filter(([name]) => name !== "key")
-                            .map(([name, value]) => [
-                                name.replace(/[A-Z]/gu, (letter) => `-${letter.toLowerCase()}`),
-                                String(value),
-                            ]),
-                    ),
-                ),
-            ),
-        );
+const Icon = <M>(h: Html.H<M>, glyph: IconGlyph, inline: boolean) =>
+    Glyph(h, glyph).attrs({
+        viewBox: "0 0 24 24",
+        width: "24",
+        height: "24",
+        fill: "none",
+        "aria-hidden": "true",
+        "data-icon": inline ? "inline-start" : undefined,
+    });
 
 const NotesDef = Html.component({
     name: "Notes",
@@ -606,7 +590,7 @@ const Composer = NotesDef.fragment((h, state: NotesProviderShared, placement: No
 });
 
 const CarouselButton = NotesDef.fragment(
-    (h, count: number, label: string, icon: IconPaths, message: NotesMessage) =>
+    (h, count: number, label: string, icon: IconGlyph, message: NotesMessage) =>
         h.button
             .attr("type", "button")
             .class(`${BUTTON} ${GHOST} ${CAROUSEL}`)

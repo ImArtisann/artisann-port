@@ -1,0 +1,146 @@
+import { Card } from "#components/Card";
+import { CARD_CONTENT } from "#components/Classes";
+import { Icon } from "#components/Icon";
+import { LivePresence, presenceOf } from "#queries/LivePresence";
+import { Component, UiSchema } from "@effect/ui";
+import { Html } from "@effect/ui/html";
+import { ArrowUpRight01Icon, MusicNote02Icon } from "@hugeicons-pro/core-solid-rounded";
+import * as Schema from "effect/Schema";
+
+/** Built once: segmenters are expensive and views run on every render. */
+const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+const MAX_TITLE_GRAPHEMES = 40;
+
+export const MusicWidgetModel = Schema.Struct({ failedArtwork: Schema.Array(Schema.String) });
+
+export type MusicWidgetModel = typeof MusicWidgetModel.Type;
+
+export const MusicWidgetMessage = UiSchema.TaggedEnum({ FailedArtwork: { src: Schema.String } });
+
+export type MusicWidgetMessage = typeof MusicWidgetMessage.Type;
+
+const truncated = (title: string) => {
+    const segments = [...GRAPHEMES.segment(title)];
+
+    if (segments.length <= MAX_TITLE_GRAPHEMES) return title;
+
+    const kept = segments
+        .slice(0, MAX_TITLE_GRAPHEMES)
+        .map((part) => part.segment)
+        .join("")
+        .trimEnd();
+
+    return `${kept}…`;
+};
+
+/** The heading over a known song: retained after it stopped, paused, or playing. */
+const songHeading = (retained: boolean, paused: boolean) => {
+    if (retained) return "Last played";
+
+    return paused ? "Paused" : "Listening";
+};
+
+/** The title while no song is known. */
+const idleTitle = (settled: boolean, failed: boolean) => {
+    if (!settled) return "Checking playback";
+
+    return failed ? "Playback unavailable" : "Between songs";
+};
+
+export const MusicWidgetNoDeps = Html.component({
+    name: "MusicWidget",
+    model: MusicWidgetModel,
+    message: MusicWidgetMessage,
+    queries: { presence: { query: LivePresence, args: () => ({}) } },
+}).make({
+    init: () => ({ failedArtwork: [] }),
+    update: {
+        FailedArtwork: ($, { src }) =>
+            $.model.failedArtwork.includes(src)
+                ? $.model
+                : $.evolve({ failedArtwork: (failed) => [...failed, src] }),
+    },
+    view: (h, model) => {
+        const { snapshot, failed, settled } = presenceOf(h.queries.presence);
+        const song = snapshot?.song ?? null;
+
+        const retained =
+            song !== null &&
+            (failed || snapshot?.stale === true || snapshot?.playback === "last-played");
+
+        const artwork = song?.artworkUrl ?? null;
+
+        const heading =
+            song === null ? "Listening" : songHeading(retained, snapshot?.playback === "paused");
+
+        const title = song === null ? idleTitle(settled, failed) : truncated(song.title);
+
+        return Card(
+            h,
+            "@container/music min-h-[135px] justify-center py-3 [--card-spacing:--spacing(5)]",
+        )
+            .attrs({ role: "region", "aria-labelledby": "music-heading" })
+            .children(
+                h.div
+                    .class(
+                        `${CARD_CONTENT} flex flex-col items-start gap-3 @xs/music:flex-row @xs/music:items-center @xs/music:gap-4`,
+                    )
+                    .children(
+                        artwork !== null && !model.failedArtwork.includes(artwork)
+                            ? h.img
+                                  .attrs({
+                                      src: artwork,
+                                      alt: `Album art for ${song?.title} by ${song?.artist}`,
+                                      width: "72",
+                                      height: "72",
+                                      loading: "lazy",
+                                      decoding: "async",
+                                      draggable: "false",
+                                  })
+                                  .on("error", MusicWidgetMessage.FailedArtwork({ src: artwork }))
+                                  .class(
+                                      "size-18 flex-none rounded-xl bg-muted object-cover",
+                                      retained && "opacity-70",
+                                  )
+                            : h.div
+                                  .class(
+                                      "flex size-18 flex-none items-center justify-center rounded-xl border border-dashed border-border text-muted-foreground",
+                                      retained && "opacity-70",
+                                  )
+                                  .children(Icon(h, MusicNote02Icon, 28)),
+                        h.div.class("flex w-full min-w-0 flex-1 flex-col gap-0").children(
+                            h.h2
+                                .id("music-heading")
+                                .class("text-caption text-muted-foreground")
+                                .children(heading),
+                            h.div.class("flex flex-col gap-0.5").children(
+                                h.p
+                                    .class("text-[1.125rem]/[1.4625rem] font-semibold break-words")
+                                    .attr("title", song?.title ?? title)
+                                    .children(title),
+                                song !== null &&
+                                    h.p
+                                        .class("text-caption break-words text-muted-foreground")
+                                        .children(song.artist),
+                            ),
+                            h.a
+                                .attrs({
+                                    href: song?.url ?? "https://music.youtube.com/",
+                                    "aria-label":
+                                        song === null
+                                            ? "Open YouTube Music"
+                                            : `Open ${song.title} in YouTube Music`,
+                                })
+                                .class(
+                                    "flex h-11 items-center gap-2 text-caption font-medium text-primary",
+                                )
+                                .children("YouTube Music", Icon(h, ArrowUpRight01Icon, 16)),
+                        ),
+                    ),
+            );
+    },
+});
+
+/** The song playing now, or the last one played, from the live presence. */
+export const MusicWidget = MusicWidgetNoDeps.pipe(Component.provide(LivePresence.layer));

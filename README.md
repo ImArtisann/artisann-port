@@ -15,7 +15,7 @@ and `@foldkit/vite-plugin` `0.29.0`. Cloudflare and GitHub providers come from
 
 The applications and shared packages have separate responsibilities.
 
-- `apps/web` is the Foldkit portfolio. The build renders its initial HTML.
+- `apps/web` is the Effect UI portfolio. The build renders its initial HTML.
 - `apps/jakes-cats` is the Effect UI Cats site. Its Worker renders each request
   with the existing visitor cookie, and the browser hydrates it.
 - `apps/discord` is the owner-only bot, presence source, and website CMS.
@@ -79,9 +79,9 @@ A preview is not permission to deploy.
 
 ## Update the domain list
 
-Edit `DOMAINS` in `apps/web/src/view.ts` to change **Domain list**. The section
-appears below **Personal records** in the desktop sidebar and mobile layout. The
-domain list is static and is not managed by the Discord CMS.
+Edit `DOMAINS` in `apps/web/src/PortfolioPage.ts` to change **Domain list**. The
+section appears below **Personal records** in the desktop sidebar and mobile
+layout. The domain list is static and is not managed by the Discord CMS.
 
 ## jakes.cat
 
@@ -180,7 +180,7 @@ Cats uses `GET /api/deck`, `GET /api/top`, `GET /api/photo/:id`,
 `jc_visitor`. Invalid or missing managed photo IDs return `404`. Public
 responses never include visitor IDs.
 
-The portfolio uses Foldkit resources and Cats uses Effect UI Subscriptions, both
+The portfolio uses Effect UI Queries and Cats uses Effect UI Subscriptions, both
 for Domain watches at `/api/domain`. Portfolio selects `PublishedContent`, keyed
 `site-content`, with `{ content, revision }`. Cats selects `PhotoCounts`, keyed
 by managed photo key, with `{ likes }`. Neither endpoint exposes raw aggregate
@@ -597,8 +597,8 @@ manual recovery. The ETag check does not remove this platform limit.
 
 ## Verify locally without production mutations
 
-Run checks from the root. The Foldkit portfolio uses `vp check`. It no longer
-needs `astro check` or a separate TypeScript 6 requirement. These commands are
+Run checks from the root. The portfolio uses `vp check`. It no longer needs
+`astro check` or a separate TypeScript 6 requirement. These commands are
 verification instructions, not recorded pass results.
 
 ```sh
@@ -620,6 +620,6 @@ unique session and isolated mutation resources.
 
 Local checks do not establish live Discord access, Turnstile configuration,
 Cloudflare hibernation, deployed service bindings, or production convergence.
-Foldkit's experimental server rendering and hydration remain accepted risks. No
-local result authorizes deployment, production migration, or use of an exposed
-bot token.
+Effect UI's experimental server rendering and hydration remain accepted risks.
+No local result authorizes deployment, production migration, or use of an
+exposed bot token.
