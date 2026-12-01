@@ -1,4 +1,5 @@
 import { SiteContent } from "@artisann-port/portfolio-domain/content";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 export const ProjectKind = Schema.Literals(["apps", "openSource"]);
@@ -35,6 +36,19 @@ export const currentContent = (
             (current, { content }) => (isOlderContent(current, content) ? current : content),
             initial,
         );
+
+/**
+ * One read of a polled source: content older than the newest it delivered so far is replaced by
+ * that newest, so a lagging read can't take back content the page already showed.
+ */
+export const keepNewestContent = (
+    newest: Option.Option<SiteContent>,
+    next: SiteContent,
+): readonly [SiteContent, Option.Option<SiteContent>] =>
+    Option.match(newest, {
+        onNone: () => [next, Option.some(next)],
+        onSome: (kept) => (isOlderContent(kept, next) ? [kept, newest] : [next, Option.some(next)]),
+    });
 
 /** No revision has been seen yet. */
 export const NO_REVISION = -1;

@@ -137,6 +137,38 @@ describe("PortfolioPage", () => {
         );
     });
 
+    it("keeps fresh content when a later content poll returns an older document", async () => {
+        stubBrowser();
+
+        const responses = [
+            withBench("2026-11-12T04:00:00.000Z", 340),
+            withBench("2026-11-12T02:00:00.000Z", 333),
+        ];
+
+        let reads = 0;
+
+        const read = Effect.suspend(() => {
+            const response = responses[Math.min(reads, responses.length - 1)];
+
+            reads += 1;
+
+            return response === undefined ? Effect.never : Effect.succeed(response);
+        });
+
+        await play(
+            Effect.gen(function* () {
+                const p = yield* HtmlPlay.make(testPage(silent, read), props);
+
+                yield* p.expect(bench(340)).toExist();
+                yield* TestClock.adjust("60 seconds");
+                yield* TestHost.settle;
+                expect(reads).toBe(2);
+                yield* p.expect(bench(340)).toExist();
+                yield* p.expect(bench(333)).toBeAbsent();
+            }),
+        );
+    });
+
     it("shows published content and reopens a failed watch after 5 seconds", async () => {
         stubBrowser();
         const opens: Array<number> = [];
