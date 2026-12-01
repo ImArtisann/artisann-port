@@ -9,13 +9,14 @@
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import {
     MAX_COMMENT_LENGTH,
     SITE_PHOTO_TAG,
     type CommentResult,
     type LikeResult,
-} from "../contracts.ts";
+} from "#domain/Contracts";
 import type { VisitorRateLimitBinding } from "../env.ts";
 import { spamProblem } from "./comment-filter.ts";
 import { PhotosBinding } from "./deck-service.ts";
@@ -33,6 +34,7 @@ export class HeartError extends Schema.TaggedError<HeartError>()("Heart.Error", 
         "CommentTooLong",
         "Filtered",
     ]),
+    cause: Schema.optional(Schema.Defect()),
 }) {}
 
 /** Cloudflare's simple edge rate limiter (60 requests / 60 seconds per key). */
@@ -56,90 +58,109 @@ export interface HeartOperations {
     ) => Effect.Effect<CommentResult, HeartError>;
 }
 
+/** Adapter checks finish before the active authority receives a mutation. */
 export class HeartService extends Context.Service<HeartService, HeartOperations>()(
     "Heart.Service",
-) {}
+    {
+        make: Effect.gen(function* () {
+            const photos = yield* PhotosBinding;
+            const hearts = yield* HeartsService;
+            const rateLimit = yield* RateLimitBinding;
+            const moderation = yield* ModerationService;
 
-/** Adapter checks finish before the active authority receives a mutation. */
-export const HeartLive = Layer.effect(
-    HeartService,
-    Effect.gen(function* () {
-        const photos = yield* PhotosBinding;
-        const hearts = yield* HeartsService;
-        const rateLimit = yield* RateLimitBinding;
-        const moderation = yield* ModerationService;
+            /** Both actions start here: a refused client never reaches storage. */
+            const enforceRateLimit = Effect.fn("Heart.rateLimit")(function* (clientKey: string) {
+                const verdict = yield* Effect.tryPromise({
+                    try: () => rateLimit.limit({ key: clientKey }),
+                    catch: () => new HeartError({ reason: "Unavailable" }),
+                });
 
-        /** Both actions start here: a refused client never reaches storage. */
-        const enforceRateLimit = Effect.fn("Heart.rateLimit")(function* (clientKey: string) {
-            const verdict = yield* Effect.tryPromise({
-                try: () => rateLimit.limit({ key: clientKey }),
-                catch: () => new HeartError({ reason: "Unavailable" }),
+                if (!verdict.success) return yield* new HeartError({ reason: "RateLimited" });
             });
-            if (!verdict.success) return yield* new HeartError({ reason: "RateLimited" });
-        });
 
-        /** The key must be a managed cat photo, and the object must exist. */
-        const requireLiveCatPhoto = Effect.fn("Heart.requirePhoto")(function* (key: string) {
-            const managed = parseManagedKey(key);
-            if (managed === null || managed.tag !== SITE_PHOTO_TAG) {
-                return yield* new HeartError({ reason: "InvalidKey" });
-            }
+            /** The key must be a managed cat photo, and the object must exist. */
+            const requireLiveCatPhoto = Effect.fn("Heart.requirePhoto")(function* (key: string) {
+                const managed = parseManagedKey(key);
 
-            const object = yield* Effect.tryPromise({
-                try: () => photos.head(key),
-                catch: () => new HeartError({ reason: "Unavailable" }),
+                if (!Option.exists(managed, (photo) => photo.tag === SITE_PHOTO_TAG)) {
+                    return yield* new HeartError({ reason: "InvalidKey" });
+                }
+
+                const object = yield* Effect.tryPromise({
+                    try: () => photos.head(key),
+                    catch: () => new HeartError({ reason: "Unavailable" }),
+                });
+
+                if (object === null) return yield* new HeartError({ reason: "NotFound" });
             });
-            if (object === null) return yield* new HeartError({ reason: "NotFound" });
-        });
 
-        const heart = Effect.fn("Heart.heart")(function* (
-            key: string,
-            visitorId: string,
-            clientKey: string,
-        ) {
-            yield* enforceRateLimit(clientKey);
-            yield* requireLiveCatPhoto(key);
+            const heart = Effect.fn("Heart.heart")(function* (
+                key: string,
+                visitorId: string,
+                clientKey: string,
+            ) {
+                yield* enforceRateLimit(clientKey);
+                yield* requireLiveCatPhoto(key);
 
-            const count = yield* hearts
-                .heart(key, visitorId)
-                .pipe(Effect.mapError(() => new HeartError({ reason: "Unavailable" })));
+                const count = yield* hearts
+                    .heart(key, visitorId)
+                    .pipe(
+                        Effect.mapError(
+                            (error) => new HeartError({ reason: "Unavailable", cause: error }),
+                        ),
+                    );
 
-            const outcome: LikeResult = { key, likes: count, hearted: true };
-            return outcome;
-        });
+                const outcome: LikeResult = { key, likes: count, hearted: true };
 
-        const comment = Effect.fn("Heart.comment")(function* (
-            key: string,
-            visitorId: string,
-            clientKey: string,
-            body: string,
-        ) {
-            yield* enforceRateLimit(clientKey);
+                return outcome;
+            });
 
-            const trimmed = body.trim();
-            if (trimmed.length === 0) return yield* new HeartError({ reason: "EmptyComment" });
-            if (trimmed.length > MAX_COMMENT_LENGTH) {
-                return yield* new HeartError({ reason: "CommentTooLong" });
-            }
+            const comment = Effect.fn("Heart.comment")(function* (
+                key: string,
+                visitorId: string,
+                clientKey: string,
+                body: string,
+            ) {
+                yield* enforceRateLimit(clientKey);
 
-            if (spamProblem(trimmed) !== null) {
-                return yield* new HeartError({ reason: "Filtered" });
-            }
+                const trimmed = body.trim();
 
-            yield* requireLiveCatPhoto(key);
+                if (trimmed.length === 0) return yield* new HeartError({ reason: "EmptyComment" });
 
-            const profane = yield* moderation
-                .isProfane(trimmed)
-                .pipe(Effect.mapError(() => new HeartError({ reason: "Unavailable" })));
-            if (profane) return yield* new HeartError({ reason: "Filtered" });
+                if (trimmed.length > MAX_COMMENT_LENGTH) {
+                    return yield* new HeartError({ reason: "CommentTooLong" });
+                }
 
-            const created = yield* hearts
-                .addComment(key, visitorId, trimmed)
-                .pipe(Effect.mapError(() => new HeartError({ reason: "Unavailable" })));
+                if (Option.isSome(spamProblem(trimmed))) {
+                    return yield* new HeartError({ reason: "Filtered" });
+                }
 
-            return { comment: created } satisfies CommentResult;
-        });
+                yield* requireLiveCatPhoto(key);
 
-        return { heart, comment };
-    }),
-);
+                const profane = yield* moderation
+                    .isProfane(trimmed)
+                    .pipe(
+                        Effect.mapError(
+                            (error) => new HeartError({ reason: "Unavailable", cause: error }),
+                        ),
+                    );
+
+                if (profane) return yield* new HeartError({ reason: "Filtered" });
+
+                const created = yield* hearts
+                    .addComment(key, visitorId, trimmed)
+                    .pipe(
+                        Effect.mapError(
+                            (error) => new HeartError({ reason: "Unavailable", cause: error }),
+                        ),
+                    );
+
+                return { comment: created } satisfies CommentResult;
+            });
+
+            return { heart, comment };
+        }),
+    },
+) {
+    static readonly layer = Layer.effect(this, this.make);
+}

@@ -15,18 +15,25 @@ import { isPublicDnsHostname } from "./project-hosts.ts";
 
 /** Cap for editable list sections; matches Discord's select-menu option limit. */
 export const MAX_APPS = 25;
+
 export const MAX_OPEN_SOURCE = 25;
+
 export const MAX_SOCIALS = 25;
+
 export const MAX_EXPERIENCE = 25;
+
 export const MAX_FACTS = 25;
+
 /** Cap for "What I use" entries — also the modal text-line budget. */
 export const MAX_USE_ITEMS = 25;
+
 /**
  * Cap for approved visitor notes. A separate payload budget, not a
  * select-menu constraint: at capacity the submission stays pending, and a
  * published note is never silently evicted.
  */
 export const MAX_NOTES = 100;
+
 /** Visitor note body limit, shared by the composer, Worker and bot. */
 export const MAX_NOTE_BODY = 120;
 
@@ -43,11 +50,13 @@ const MAX_URL_LENGTH = 200;
 
 function parsesAsHttps(value: string): boolean {
     let parsed: URL;
+
     try {
         parsed = new URL(value);
     } catch {
         return false;
     }
+
     return (
         parsed.protocol === "https:" &&
         parsed.username === "" &&
@@ -59,6 +68,7 @@ function parsesAsHttps(value: string): boolean {
 function parsesAsMailto(value: string): boolean {
     if (!value.startsWith("mailto:")) return false;
     const address = value.slice("mailto:".length);
+
     return address !== "" && !/\s/u.test(address);
 }
 
@@ -251,14 +261,15 @@ export const IsoTimestamp = Schema.String.check(
 
 export type IsoTimestamp = Schema.Schema.Type<typeof IsoTimestamp>;
 
-/** Trim free text; blank input becomes `null` (an anonymous note). */
-export function normalizeNoteText(value: string): string | null {
+/** Trim free text; blank input becomes `Option.none()` (an anonymous note). */
+export function normalizeNoteText(value: string): Option.Option<string> {
     const trimmed = value.trim();
-    return trimmed === "" ? null : trimmed;
+
+    return trimmed === "" ? Option.none() : Option.some(trimmed);
 }
 
 /** Same normalization as {@link normalizeNoteText}; a distinct name for clarity. */
-export function normalizeNoteName(value: string): string | null {
+export function normalizeNoteName(value: string): Option.Option<string> {
     return normalizeNoteText(value);
 }
 
@@ -355,6 +366,7 @@ const decodeLegacyContent = Schema.decodeUnknownEffect(
 );
 
 const BLOCKY_URL = "https://www.blocky.so";
+
 const BLOCKY_OG_IMAGE_HOSTS = ["assets.blocky.so", "www.blocky.so", "blocky.so"] as const;
 
 /**
@@ -366,6 +378,7 @@ export const decodeContentDocument = Effect.fn("Presence.decodeContentDocument")
     document: string,
 ) {
     const legacy = yield* decodeLegacyContent(document);
+
     const apps: DeployedApp[] = legacy.apps.map((app) => ({
         id: app.id,
         name: app.name,
@@ -471,22 +484,25 @@ export const DEFAULT_SITE_CONTENT: SiteContent = {
 
 /**
  * Parse the modal's multi-line "What I use" text into entries. Each non-blank
- * line is one label. Returns `null` — never a partial list — when the input
- * exceeds the section cap or any label exceeds 60 characters.
+ * line is one label. Returns `Option.none()` — never a partial list — when the
+ * input exceeds the section cap or any label exceeds 60 characters.
  */
-export function parseUseLines(text: string): UseItem[] | null {
+export function parseUseLines(text: string): Option.Option<UseItem[]> {
     const lines = text
         .split("\n")
         .map((line) => line.trim())
         .filter((line) => line !== "");
-    if (lines.length === 0 || lines.length > MAX_USE_ITEMS) return null;
+
+    if (lines.length === 0 || lines.length > MAX_USE_ITEMS) return Option.none();
 
     const items: UseItem[] = [];
+
     for (const line of lines) {
-        if (line.length > 60) return null;
+        if (line.length > 60) return Option.none();
         items.push({ label: line });
     }
-    return items;
+
+    return Option.some(items);
 }
 
 /** The inverse of {@link parseUseLines}: the modal text representation. */

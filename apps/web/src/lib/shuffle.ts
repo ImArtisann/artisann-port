@@ -5,12 +5,16 @@ export function reconcileOrder<T>(
     keyOf: (item: T) => string,
 ): readonly T[] {
     const nextByKey = new Map(next.map((item) => [keyOf(item), item]));
+
     const kept = prior.flatMap((item) => {
         const current = nextByKey.get(keyOf(item));
+
         return current === undefined ? [] : [current];
     });
+
     const priorKeys = new Set(prior.map(keyOf));
     const added = next.filter((item) => !priorKeys.has(keyOf(item)));
+
     if (
         added.length === 0 &&
         kept.length === prior.length &&
@@ -18,5 +22,6 @@ export function reconcileOrder<T>(
     ) {
         return prior;
     }
+
     return [...kept, ...added];
 }

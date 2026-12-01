@@ -7,6 +7,7 @@ export class ContentProjectionSucceeded extends Domain.Event("ContentProjectionS
     content: SiteContent,
     revision: Revision,
 }) {}
+
 export class PublicationReceipts extends Domain.Stream("PublicationReceipts", {
     key: SiteContentAggregate,
     entries: [ContentProjectionSucceeded],

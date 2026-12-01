@@ -10,6 +10,8 @@ const BEARER_PREFIX = "Bearer ";
 /** Whether `request` carries exactly the writer token. */
 export function isAuthorized(request: Request, token: Redacted.Redacted<string>): boolean {
     const secret = Redacted.value(token);
+
     if (secret.length === 0) return false;
+
     return request.headers.get("authorization") === `${BEARER_PREFIX}${secret}`;
 }

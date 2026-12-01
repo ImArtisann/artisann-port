@@ -7,6 +7,7 @@ import {
     MusicNote02Icon,
     SunCloud02Icon,
 } from "@hugeicons-pro/core-solid-rounded";
+import * as Option from "effect/Option";
 import type { Html, HtmlBuilder } from "foldkit/html";
 import { projectImageSource } from "../lib/project-image.ts";
 import { AdoptImage, Message, type Model } from "../main.ts";
@@ -19,6 +20,7 @@ const CALENDAR_DATE = new Intl.DateTimeFormat("en-US", {
     year: "numeric",
     timeZone: "UTC",
 });
+
 const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 export function projectCarousel(
@@ -28,11 +30,14 @@ export function projectCarousel(
 ): Html {
     const projects = model.content[kind];
     const selectedId = kind === "apps" ? model.appId : model.openSourceId;
+
     const index = Math.max(
         0,
         projects.findIndex((project) => project.id === selectedId),
     );
+
     const project = projects[index];
+
     if (project === undefined)
         return h.div(
             [h.Class(CARD_CONTENT)],
@@ -45,8 +50,10 @@ export function projectCarousel(
         );
     const url = new URL(project.url);
     const src = projectImageSource(project);
-    const failed = src === null || model.failedImages.includes(src);
-    const loading = src !== null && !model.loadedImages.includes(src);
+    const image = Option.filter(src, (value) => !model.failedImages.includes(value));
+    const failed = Option.isNone(image);
+    const loading = Option.exists(src, (value) => !model.loadedImages.includes(value));
+
     const placeholder = h.div(
         [
             h.Class(
@@ -68,12 +75,16 @@ export function projectCarousel(
             ),
         ],
     );
+
     const path = url.pathname.replace(/^\/+|\/+$/gu, "");
+
     const label =
         url.hostname === "github.com" && path.length > 0
             ? path
             : url.hostname.replace(/^www\./u, "");
+
     const direction = kind === "apps" ? model.appDirection : model.openSourceDirection;
+
     return h.div(
         [h.Class(`${CARD_CONTENT} flex min-h-0 flex-col gap-3 lg:flex-1`)],
         [
@@ -91,22 +102,28 @@ export function projectCarousel(
                             h.Style({ "--slide-from": `${direction * 20}px` }),
                         ],
                         [
-                            src === null || failed
-                                ? placeholder
-                                : h.img([
-                                      h.Src(src),
-                                      h.Alt(`${project.name} Open Graph preview`),
-                                      h.Width("1200"),
-                                      h.Height("630"),
-                                      h.Loading("lazy"),
-                                      h.Decoding("async"),
-                                      h.Class(
-                                          `size-full object-cover transition-opacity duration-200 ease-out ${loading ? "opacity-0" : ""}`,
-                                      ),
-                                      h.OnMount(AdoptImage({ src })),
-                                      h.OnLoad(Message.SettledImage({ src, failed: false })),
-                                      h.OnError(Message.SettledImage({ src, failed: true })),
-                                  ]),
+                            Option.match(image, {
+                                onNone: () => placeholder,
+                                onSome: (value) =>
+                                    h.img([
+                                        h.Src(value),
+                                        h.Alt(`${project.name} Open Graph preview`),
+                                        h.Width("1200"),
+                                        h.Height("630"),
+                                        h.Loading("lazy"),
+                                        h.Decoding("async"),
+                                        h.Class(
+                                            `size-full object-cover transition-opacity duration-200 ease-out ${loading ? "opacity-0" : ""}`,
+                                        ),
+                                        h.OnMount(AdoptImage({ src: value })),
+                                        h.OnLoad(
+                                            Message.SettledImage({ src: value, failed: false }),
+                                        ),
+                                        h.OnError(
+                                            Message.SettledImage({ src: value, failed: true }),
+                                        ),
+                                    ]),
+                            }),
                             !failed && loading ? placeholder : null,
                         ],
                     ),
@@ -188,22 +205,26 @@ export function projectCarousel(
 export function musicWidget(model: Model, h: HtmlBuilder<Message>): Html {
     const { snapshot, failed, settled } = model.presence;
     const song = snapshot?.song ?? null;
+
     const retained =
         song !== null && (failed || snapshot?.stale || snapshot?.playback === "last-played");
+
     const artwork = song?.artworkUrl ?? null;
-    const heading =
-        song === null
-            ? "Listening"
-            : retained
-              ? "Last played"
-              : snapshot?.playback === "paused"
-                ? "Paused"
-                : "Listening";
+
+    // `retained` already implies a song, so a paused playback only matters for a live song.
+    const heading = retained
+        ? "Last played"
+        : song !== null && snapshot?.playback === "paused"
+          ? "Paused"
+          : "Listening";
+
     let title =
         song?.title ??
         (!settled ? "Checking playback" : failed ? "Playback unavailable" : "Between songs");
+
     if (song !== null) {
         const segments = [...GRAPHEMES.segment(title)];
+
         if (segments.length > 40)
             title = `${segments
                 .slice(0, 40)
@@ -211,6 +232,7 @@ export function musicWidget(model: Model, h: HtmlBuilder<Message>): Html {
                 .join("")
                 .trimEnd()}…`;
     }
+
     return card(
         h,
         [h.Role("region"), h.Attribute("aria-labelledby", "music-heading")],
@@ -305,19 +327,24 @@ export function statusWidget(model: Model, h: HtmlBuilder<Message>): Html {
     const { snapshot, failed, settled } = model.presence;
     const available = snapshot !== null && !failed && !snapshot.stale && snapshot.status !== null;
     const labels = { online: "Online", idle: "Idle", dnd: "Do not disturb", offline: "Offline" };
+
     const label =
         available && snapshot.status !== null
             ? labels[snapshot.status]
             : !settled
               ? "Connecting"
               : "Status unavailable";
-    const dot = !available
-        ? "bg-muted-foreground/40"
-        : snapshot.status === "online"
-          ? "bg-foreground"
-          : snapshot.status === "dnd"
-            ? "bg-destructive"
-            : "bg-muted-foreground";
+
+    const dots = {
+        online: "bg-foreground",
+        idle: "bg-muted-foreground",
+        dnd: "bg-destructive",
+        offline: "bg-muted-foreground",
+    };
+
+    const dot =
+        available && snapshot.status !== null ? dots[snapshot.status] : "bg-muted-foreground/40";
+
     return card(
         h,
         [h.Role("region"), h.Attribute("aria-labelledby", "status-heading")],
@@ -356,6 +383,7 @@ export function statusWidget(model: Model, h: HtmlBuilder<Message>): Html {
 
 export function weatherWidget(model: Model, h: HtmlBuilder<Message>): Html {
     const reading = model.weather;
+
     const status =
         reading === null
             ? model.weatherSettled
@@ -364,6 +392,7 @@ export function weatherWidget(model: Model, h: HtmlBuilder<Message>): Html {
             : model.weatherFailed
               ? "Last reading, refresh failed"
               : null;
+
     return card(
         h,
         [h.Role("region"), h.Attribute("aria-labelledby", "weather-heading")],
@@ -403,6 +432,7 @@ export function weatherWidget(model: Model, h: HtmlBuilder<Message>): Html {
 }
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
 const LEVEL_COLORS = {
     NONE: "bg-muted",
     FIRST_QUARTILE: "bg-foreground/20",
@@ -410,23 +440,29 @@ const LEVEL_COLORS = {
     THIRD_QUARTILE: "bg-foreground/65",
     FOURTH_QUARTILE: "bg-foreground",
 };
+
 const CELL = "h-2.25 rounded-[2px] lg:h-3.5 lg:rounded-full";
 
 export function githubWidget(model: Model, h: HtmlBuilder<Message>): Html {
     const snapshot = model.github;
     const weeks = snapshot?.calendar.weeks ?? [];
+
     const july =
         snapshot === null
             ? -1
             : weeks.findIndex((week) => week.firstDay >= `${snapshot.year}-07-01`);
+
     const halves = july === -1 ? [weeks, []] : [weeks.slice(0, july), weeks.slice(july)];
     const today = snapshot?.updatedAt.slice(0, 10) ?? "";
+
     const monthRow = (months: readonly string[], className = "") =>
         h.div(
             [h.Class(`flex justify-between text-caption text-muted-foreground ${className}`)],
             months.map((month) => h.span([], [month])),
         );
+
     const total = snapshot?.calendar.totalContributions.toLocaleString("en-US");
+
     return card(
         h,
         [h.Role("region"), h.AriaLabel("GitHub activity")],
@@ -489,11 +525,14 @@ export function githubWidget(model: Model, h: HtmlBuilder<Message>): Html {
                                           const day = week.contributionDays.find(
                                               (candidate) => candidate.weekday === weekday,
                                           );
+
                                           if (day === undefined) return h.span([h.Class(CELL)]);
                                           const future = day.date > today;
+
                                           const date = CALENDAR_DATE.format(
                                               new Date(`${day.date}T12:00:00Z`),
                                           );
+
                                           return h.span([
                                               h.Class(
                                                   `${CELL} ${future ? "bg-muted/40" : LEVEL_COLORS[day.contributionLevel]}`,

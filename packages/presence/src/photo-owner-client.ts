@@ -23,6 +23,7 @@ export interface PhotoOwnerConfigValue {
     readonly origin: string;
     readonly token: Redacted.Redacted<string>;
 }
+
 export class PhotoOwnerConfig extends Context.Service<PhotoOwnerConfig, PhotoOwnerConfigValue>()(
     "PhotoOwner.Config",
 ) {}
@@ -32,6 +33,7 @@ const UploadInput = Schema.Struct({
     tag: PhotoCollection,
     operationId: PhotoOperationId,
 });
+
 const DeleteInput = Schema.Struct({
     key: ManagedPhotoKey,
     operationId: PhotoOperationId,
@@ -42,9 +44,20 @@ const DeleteInput = Schema.Struct({
 export interface PhotoOwnerUploadInput extends Schema.Schema.Type<typeof UploadInput> {
     readonly bytes: Uint8Array;
 }
+
 export type PhotoOwnerDeletionInput = typeof DeleteInput.Type;
+
 export type PhotoOwnerUploadReceipt = typeof UploadReceipt.Type;
+
 export type PhotoOwnerDeletionReceipt = typeof DeleteReceipt.Type;
+
+const uncertain = () => new PhotoMutationError({ reason: "Uncertain", outcome: "unknown" });
+
+const LOOPBACK_HOSTS = {
+    localhost: true,
+    "127.0.0.1": true,
+    "[::1]": true,
+} as const;
 
 export class PhotoOwnerClient extends Context.Service<
     PhotoOwnerClient,
@@ -56,24 +69,16 @@ export class PhotoOwnerClient extends Context.Service<
             input: PhotoOwnerDeletionInput,
         ) => Effect.Effect<PhotoOwnerDeletionReceipt, PhotoMutationError>;
     }
->()("PhotoOwner.Client") {}
-
-const uncertain = () => new PhotoMutationError({ reason: "Uncertain", outcome: "unknown" });
-const LOOPBACK_HOSTS = {
-    localhost: true,
-    "127.0.0.1": true,
-    "[::1]": true,
-} as const;
-
-export const PhotoOwnerClientLive = Layer.effect(
-    PhotoOwnerClient,
-    Effect.gen(function* () {
+>()("PhotoOwner.Client", {
+    make: Effect.gen(function* () {
         const config = yield* PhotoOwnerConfig;
         const client = yield* HttpClient.HttpClient;
+
         const base = yield* Effect.try({
             try: () => new URL(config.origin),
             catch: () => new PhotoMutationError({ reason: "Unavailable", outcome: "not-applied" }),
         });
+
         if (
             // The writer token rides on every request; plaintext is acceptable only on loopback.
             !(
@@ -89,28 +94,38 @@ export const PhotoOwnerClientLive = Layer.effect(
         ) {
             return yield* new PhotoMutationError({ reason: "Unavailable", outcome: "not-applied" });
         }
+
         const endpoint = new URL("/api/writer/photos", base).href;
+
         const execute = Effect.fn("PhotoOwner.request")(function* (
             request: HttpClientRequest.HttpClientRequest,
         ) {
             const response = yield* client.execute(request).pipe(Effect.mapError(uncertain));
+
             if (response.status === 401 || response.status === 403) {
                 return yield* new PhotoMutationError({
                     reason: "Unauthorized",
                     outcome: "not-applied",
                 });
             }
+
             if (response.status < 200 || response.status >= 300) {
                 const failure = yield* HttpClientResponse.schemaBodyJson(PhotoMutationError)(
                     response,
                 ).pipe(Effect.mapError(uncertain));
+
                 return yield* failure;
             }
+
             return response;
         });
+
         const upload = Effect.fn("PhotoOwner.upload")(
             function* (input: PhotoOwnerUploadInput) {
                 yield* Schema.decodeUnknownEffect(UploadInput)(input).pipe(
+                    Effect.tapError((error) =>
+                        Effect.logWarning("PhotoOwner.upload failed", error._tag),
+                    ),
                     Effect.mapError(
                         () =>
                             new PhotoMutationError({
@@ -119,6 +134,7 @@ export const PhotoOwnerClientLive = Layer.effect(
                             }),
                     ),
                 );
+
                 const request = HttpClientRequest.post(endpoint).pipe(
                     HttpClientRequest.setUrlParams({ key: input.key, tag: input.tag }),
                     HttpClientRequest.bearerToken(config.token),
@@ -128,10 +144,13 @@ export const PhotoOwnerClientLive = Layer.effect(
                     HttpClientRequest.setHeader("if-none-match", "*"),
                     HttpClientRequest.bodyUint8Array(input.bytes, "image/webp"),
                 );
+
                 const response = yield* execute(request);
+
                 const receipt = yield* HttpClientResponse.schemaBodyJson(UploadReceipt)(
                     response,
                 ).pipe(Effect.mapError(uncertain));
+
                 if (
                     receipt.key !== input.key ||
                     receipt.tag !== input.tag ||
@@ -139,6 +158,7 @@ export const PhotoOwnerClientLive = Layer.effect(
                     new URL(receipt.url).pathname !== `/${input.key}`
                 )
                     return yield* uncertain();
+
                 return receipt;
             },
             Effect.timeoutOrElse({
@@ -146,9 +166,13 @@ export const PhotoOwnerClientLive = Layer.effect(
                 orElse: () => Effect.fail(uncertain()),
             }),
         );
+
         const deletePhoto = Effect.fn("PhotoOwner.delete")(
             function* (input: PhotoOwnerDeletionInput) {
                 yield* Schema.decodeUnknownEffect(DeleteInput)(input).pipe(
+                    Effect.tapError((error) =>
+                        Effect.logWarning("PhotoOwner.delete failed", error._tag),
+                    ),
                     Effect.mapError(
                         () =>
                             new PhotoMutationError({
@@ -157,27 +181,36 @@ export const PhotoOwnerClientLive = Layer.effect(
                             }),
                     ),
                 );
-                let request = HttpClientRequest.delete(endpoint).pipe(
+
+                const request = HttpClientRequest.delete(endpoint).pipe(
                     HttpClientRequest.setUrlParam("key", input.key),
                     HttpClientRequest.bearerToken(config.token),
                     HttpClientRequest.acceptJson,
                     HttpClientRequest.setHeader("x-photo-operation-id", input.operationId),
                     HttpClientRequest.setHeader("x-photo-writer", "cats"),
+                    (request) =>
+                        input.expectedEtag === undefined
+                            ? request
+                            : HttpClientRequest.setHeader(request, "if-match", input.expectedEtag),
+                    (request) =>
+                        input.expectedUploadOperationId === undefined
+                            ? request
+                            : HttpClientRequest.setHeader(
+                                  request,
+                                  "x-photo-expected-operation-id",
+                                  input.expectedUploadOperationId,
+                              ),
                 );
-                if (input.expectedEtag !== undefined)
-                    request = HttpClientRequest.setHeader(request, "if-match", input.expectedEtag);
-                if (input.expectedUploadOperationId !== undefined)
-                    request = HttpClientRequest.setHeader(
-                        request,
-                        "x-photo-expected-operation-id",
-                        input.expectedUploadOperationId,
-                    );
+
                 const response = yield* execute(request);
+
                 const receipt = yield* HttpClientResponse.schemaBodyJson(DeleteReceipt)(
                     response,
                 ).pipe(Effect.mapError(uncertain));
+
                 if (receipt.key !== input.key || receipt.operationId !== input.operationId)
                     return yield* uncertain();
+
                 return receipt;
             },
             Effect.timeoutOrElse({
@@ -185,6 +218,11 @@ export const PhotoOwnerClientLive = Layer.effect(
                 orElse: () => Effect.fail(uncertain()),
             }),
         );
-        return PhotoOwnerClient.of({ upload, delete: deletePhoto });
+
+        return { upload, delete: deletePhoto };
     }),
-);
+}) {
+    static readonly layer = Layer.effect(this, this.make);
+}
+
+export const PhotoOwnerClientLive = PhotoOwnerClient.layer;

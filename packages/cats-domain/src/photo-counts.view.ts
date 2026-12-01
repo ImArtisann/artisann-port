@@ -1,7 +1,9 @@
 import * as Domain from "@alchemy.run/domain";
 import * as Schema from "effect/Schema";
 import { Photo } from "./photo.aggregate.ts";
+
 export class PhotoCountChanged extends Domain.Event("PhotoCountChanged", { likes: Schema.Int }) {}
+
 export class PhotoCounts extends Domain.View("PhotoCounts", {
     from: [Photo],
     key: Photo,

@@ -15,16 +15,14 @@ const CurrentTemperature = Schema.Struct({
     current_units: Schema.Struct({ temperature_2m: Schema.NonEmptyString }),
 });
 
+/** Fixed Open-Meteo provider; no caller-controlled URL or coordinates. */
 export class WeatherService extends Context.Service<
     WeatherService,
     { readonly get: Effect.Effect<Weather, ApiUnavailable> }
->()("Weather.Service") {}
-
-/** Fixed Open-Meteo provider; no caller-controlled URL or coordinates. */
-export const WeatherLive = Layer.effect(
-    WeatherService,
-    Effect.gen(function* () {
+>()("Weather.Service", {
+    make: Effect.gen(function* () {
         const client = yield* HttpClient.HttpClient;
+
         const get = client.get(WEATHER_URL, { headers: { accept: "application/json" } }).pipe(
             Effect.flatMap(HttpClientResponse.filterStatusOk),
             Effect.flatMap(HttpClientResponse.schemaBodyJson(CurrentTemperature)),
@@ -35,9 +33,15 @@ export const WeatherLive = Layer.effect(
                 temperature: response.current.temperature_2m,
                 unit: response.current_units.temperature_2m,
             })),
+            Effect.tapError((error) => Effect.logWarning("WeatherService.get failed", error._tag)),
             Effect.mapError(() => new ApiUnavailable({ operation: "weather.get" })),
             Effect.withSpan("WeatherService.get"),
         );
-        return WeatherService.of({ get });
+
+        return { get };
     }),
-);
+}) {
+    static readonly layer = Layer.effect(this, this.make);
+}
+
+export const WeatherLive = WeatherService.layer;

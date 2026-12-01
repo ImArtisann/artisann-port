@@ -1,8 +1,10 @@
-import { describe, expect, it } from "vite-plus/test";
+import { assert, describe, expect, it } from "vite-plus/test";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 import { MemoryRateLimitStoreLive, RateLimiterLive } from "dfx/RateLimit";
 import { ApiUnavailable, ContentWriteError } from "@artisann-port/presence/api-errors";
@@ -13,15 +15,11 @@ import type {
     ContentWriterState,
 } from "@artisann-port/presence/content-writer";
 import { BotPortfolioClient, ContentValidationError } from "../src/portfolio-client.ts";
-import {
-    BotContentClient,
-    BotContentClientLive,
-    type NoteApproval,
-} from "../src/content-client.ts";
+import { BotContentClient, type NoteApproval } from "../src/content-client.ts";
 
 const approval: NoteApproval = {
     id: "a".repeat(32),
-    name: "RPC fixture",
+    name: Option.some("RPC fixture"),
     body: "An approved fixture note.",
     submittedAt: "2026-09-08T00:00:00.000Z",
 };
@@ -50,15 +48,18 @@ interface ClientBehavior {
 
 const makeClientCase = (behavior: ClientBehavior): ClientCase => {
     const calls: Array<Call> = [];
+
     const client = Layer.succeed(
         BotPortfolioClient,
         BotPortfolioClient.of({
             contentState: Effect.suspend(() => {
                 calls.push("content.state");
+
                 return behavior.state();
             }),
             applyContent: (action) => {
                 calls.push({ tag: "content.apply", action });
+
                 return behavior.apply(action);
             },
             presence: Effect.die("Unexpected presence read"),
@@ -68,12 +69,14 @@ const makeClientCase = (behavior: ClientBehavior): ClientCase => {
             deletePhoto: () => Effect.die("Unexpected photo deletion"),
         }),
     );
+
     const dependencies = Layer.mergeAll(
         client,
         RateLimiterLive.pipe(Layer.provide(MemoryRateLimitStoreLive)),
     );
+
     return {
-        layer: BotContentClientLive.pipe(Layer.provide(dependencies)),
+        layer: BotContentClient.layer.pipe(Layer.provide(dependencies)),
         calls,
     };
 };
@@ -97,13 +100,16 @@ describe("BotContentClient publication decisions", () => {
                 state: () => Effect.succeed(state()),
                 apply: () => Effect.succeed({ outcome, state: state(2) }),
             });
+
             const result = await runValue(
                 rpc,
                 Effect.gen(function* () {
                     const client = yield* BotContentClient;
+
                     return yield* client.deleteNote(approval.id);
                 }),
             );
+
             expect(result).toBe(outcome);
         },
     );
@@ -115,18 +121,23 @@ describe("BotContentClient publication decisions", () => {
                 state: () => Effect.succeed(state()),
                 apply: () => Effect.succeed({ outcome, state: state(2, 1) }),
             });
+
             const result = await runValue(
                 rpc,
                 Effect.result(
                     Effect.gen(function* () {
                         const client = yield* BotContentClient;
+
                         return yield* client.deleteNote(approval.id);
                     }),
                 ),
             );
-            expect(result).toMatchObject({
-                _tag: "Failure",
-                failure: { operation: "deleteNote", status: 503, reason: "Unavailable" },
+
+            assert(Result.isFailure(result));
+            expect(result.failure).toMatchObject({
+                operation: "deleteNote",
+                status: 503,
+                reason: "Unavailable",
             });
         },
     );
@@ -136,91 +147,110 @@ describe("BotContentClient publication decisions", () => {
             state: () => Effect.succeed(state()),
             apply: () => Effect.succeed(updated(2)),
         });
+
         const result = await runValue(
             rpc,
             Effect.result(
                 Effect.gen(function* () {
                     const client = yield* BotContentClient;
+
                     return yield* client.deleteNote(approval.id);
                 }),
             ),
         );
-        expect(result).toMatchObject({
-            _tag: "Failure",
-            failure: { operation: "deleteNote", status: 503, reason: "Unavailable" },
+
+        assert(Result.isFailure(result));
+        expect(result.failure).toMatchObject({
+            operation: "deleteNote",
+            status: 503,
+            reason: "Unavailable",
         });
     });
 
     it("retries only a typed CAS conflict and then returns the confirmed projection", async () => {
         let applyCount = 0;
+
         const rpc = makeClientCase({
             state: () => Effect.succeed(state(1)),
             apply: () => {
                 applyCount += 1;
+
                 if (applyCount === 1)
                     return Effect.fail(new ContentWriteError({ kind: "conflict" }));
+
                 return Effect.succeed(updated(2));
             },
         });
+
         const content = await runValue(
             rpc,
             Effect.gen(function* () {
                 const client = yield* BotContentClient;
+
                 return yield* client.updateContent((current) => Result.succeed(current));
             }),
         );
+
         expect(content).toEqual(DEFAULT_SITE_CONTENT);
         expect(applyCount).toBe(2);
     });
 
     it("does not retry a non-conflict content error", async () => {
         let applyCount = 0;
+
         const rpc = makeClientCase({
             state: () => Effect.succeed(state()),
             apply: () => {
                 applyCount += 1;
+
                 return Effect.fail(new ContentWriteError({ kind: "unavailable" }));
             },
         });
+
         const result = await Effect.runPromise(
             Effect.result(
                 run(
                     rpc,
                     Effect.gen(function* () {
                         const client = yield* BotContentClient;
+
                         return yield* client.updateContent((current) => Result.succeed(current));
                     }),
                 ),
             ),
         );
+
         expect(Result.isFailure(result)).toBe(true);
         expect(applyCount).toBe(1);
     });
 
     it("fails an update when the writer has not confirmed KV publication", async () => {
         let applyCount = 0;
+
         const rpc = makeClientCase({
             state: () => Effect.succeed(state()),
             apply: () => {
                 applyCount += 1;
+
                 return Effect.succeed(updated(2, 1));
             },
         });
+
         const result = await Effect.runPromise(
             Effect.result(
                 run(
                     rpc,
                     Effect.gen(function* () {
                         const client = yield* BotContentClient;
+
                         return yield* client.updateContent((current) => Result.succeed(current));
                     }),
                 ),
             ),
         );
-        expect(result).toMatchObject({
-            _tag: "Failure",
-            failure: { operation: "updateContent", status: 503 },
-        });
+
+        assert(Result.isFailure(result));
+        expect(result.failure).toMatchObject({ operation: "updateContent", status: 503 });
         expect(applyCount).toBe(1);
     });
 
@@ -231,21 +261,22 @@ describe("BotContentClient publication decisions", () => {
                 return Effect.fail(new ApiUnavailable({ operation: "content.apply" }));
             },
         });
+
         const result = await Effect.runPromise(
             Effect.result(
                 run(
                     rpc,
                     Effect.gen(function* () {
                         const client = yield* BotContentClient;
+
                         return yield* client.approveNote(approval);
                     }),
                 ),
             ),
         );
-        expect(result).toMatchObject({
-            _tag: "Failure",
-            failure: { operation: "approveNote", reason: "Unavailable" },
-        });
+
+        assert(Result.isFailure(result));
+        expect(result.failure).toMatchObject({ operation: "approveNote", reason: "Unavailable" });
         expect(rpc.calls.filter((call) => call !== "content.state")).toHaveLength(1);
     });
 
@@ -254,6 +285,7 @@ describe("BotContentClient publication decisions", () => {
             state: () => Effect.never,
             apply: () => Effect.never,
         });
+
         const result = await Effect.runPromise(
             Effect.gen(function* () {
                 const pending = yield* Effect.result(
@@ -261,17 +293,23 @@ describe("BotContentClient publication decisions", () => {
                         rpc,
                         Effect.gen(function* () {
                             const client = yield* BotContentClient;
+
                             return yield* client.loadContent;
                         }),
                     ),
                 ).pipe(Effect.forkChild);
+
                 yield* TestClock.adjust("16 seconds");
+
                 return yield* Fiber.join(pending);
             }).pipe(Effect.provide(TestClock.layer())),
         );
-        expect(result).toMatchObject({
-            _tag: "Failure",
-            failure: { operation: "loadContent", status: null, reason: "Timeout" },
+
+        assert(Result.isFailure(result));
+        expect(result.failure).toMatchObject({
+            operation: "loadContent",
+            status: null,
+            reason: "Timeout",
         });
     });
 
@@ -280,12 +318,14 @@ describe("BotContentClient publication decisions", () => {
             state: () => Effect.succeed(state()),
             apply: () => Effect.die("unexpected mutation"),
         });
+
         const result = await Effect.runPromise(
             Effect.result(
                 run(
                     rpc,
                     Effect.gen(function* () {
                         const client = yield* BotContentClient;
+
                         return yield* client.updateContent(() =>
                             Result.fail(new ContentValidationError({ message: "invalid" })),
                         );
@@ -293,34 +333,39 @@ describe("BotContentClient publication decisions", () => {
                 ),
             ),
         );
-        expect(result).toMatchObject({
-            _tag: "Failure",
-            failure: { _tag: "Discord.ContentValidationError", message: "invalid" },
-        });
+
+        assert(Result.isFailure(result));
+        assert(Schema.is(ContentValidationError)(result.failure));
+        expect(result.failure.message).toBe("invalid");
         expect(rpc.calls.filter((call) => call !== "content.state")).toHaveLength(0);
     });
 
     it("deletes a note and returns deleted outcome on success", async () => {
         const testNoteId = "b".repeat(32);
+
         const rpc = makeClientCase({
             state: () => Effect.succeed(state(1, 1)),
             apply: (action) => {
                 expect(action).toEqual({ action: "delete", id: testNoteId });
+
                 return Effect.succeed({
                     outcome: "deleted",
                     state: state(2, 2),
                 });
             },
         });
+
         const result = await Effect.runPromise(
             run(
                 rpc,
                 Effect.gen(function* () {
                     const client = yield* BotContentClient;
+
                     return yield* client.deleteNote(testNoteId);
                 }),
             ),
         );
+
         expect(result).toBe("deleted");
         expect(rpc.calls).toContainEqual({
             tag: "content.apply",
@@ -330,25 +375,30 @@ describe("BotContentClient publication decisions", () => {
 
     it("returns not-found outcome when note does not exist", async () => {
         const testNoteId = "c".repeat(32);
+
         const rpc = makeClientCase({
             state: () => Effect.succeed(state(1, 1)),
             apply: (action) => {
                 expect(action).toEqual({ action: "delete", id: testNoteId });
+
                 return Effect.succeed({
                     outcome: "not-found",
                     state: state(1, 1),
                 });
             },
         });
+
         const result = await Effect.runPromise(
             run(
                 rpc,
                 Effect.gen(function* () {
                     const client = yield* BotContentClient;
+
                     return yield* client.deleteNote(testNoteId);
                 }),
             ),
         );
+
         expect(result).toBe("not-found");
     });
 });

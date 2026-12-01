@@ -58,8 +58,8 @@ export class NotesConfig extends Context.Service<NotesConfig, NotesConfigService
 ) {}
 
 export interface NotesSubmissionContext {
-    readonly origin: string | null;
-    readonly ip: string | null;
+    readonly origin: Option.Option<string>;
+    readonly ip: Option.Option<string>;
 }
 
 export interface NotesServiceContract {
@@ -68,10 +68,6 @@ export interface NotesServiceContract {
         context: NotesSubmissionContext,
     ) => Effect.Effect<NoteSubmissionAccepted, NoteSubmissionError>;
 }
-
-export class NotesService extends Context.Service<NotesService, NotesServiceContract>()(
-    "@artisann-port/presence/NotesService",
-) {}
 
 const TurnstileMetadata = Schema.Struct({
     result_with_testing_key: Schema.optionalKey(Schema.Boolean),
@@ -83,19 +79,24 @@ const TurnstileResponse = Schema.Struct({
     action: Schema.optionalKey(Schema.String),
     metadata: Schema.optionalKey(TurnstileMetadata),
 });
+
 const decodeTurnstileResponseDocument = Schema.decodeUnknownEffect(
     Schema.fromJsonString(TurnstileResponse),
     { onExcessProperty: "ignore" },
 );
+
 const ExecutedMessage = Schema.Struct({
     id: Schema.String.check(Schema.isPattern(/^[0-9]{17,20}$/u)),
     channel_id: Schema.String.check(Schema.isPattern(/^[0-9]{17,20}$/u)),
 });
+
 const decodeExecutedMessageDocument = Schema.decodeUnknownEffect(
     Schema.fromJsonString(ExecutedMessage),
     { onExcessProperty: "ignore" },
 );
+
 const SITEVERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
+
 const DUMMY_SECRET_KEY = "1x0000000000000000000000000000000AA";
 
 interface TurnstileRequestBody {
@@ -107,87 +108,20 @@ interface TurnstileRequestBody {
 function turnstileRequestBody(
     secret: string,
     token: string,
-    remoteIp: string | null,
+    remoteIp: Option.Option<string>,
 ): TurnstileRequestBody {
-    return remoteIp === null
-        ? { secret, response: token }
-        : { secret, response: token, remoteip: remoteIp };
+    return Option.match(remoteIp, {
+        onNone: () => ({ secret, response: token }),
+        onSome: (remoteip) => ({ secret, response: token, remoteip }),
+    });
 }
-
-const verifyTurnstile = Effect.fn("Notes.verifyTurnstile")(function* (
-    token: string,
-    remoteIp: string | null,
-    secret: string,
-    origin: string,
-    websiteOrigin: string,
-) {
-    const hostname = yield* Effect.try({
-        try: () => new URL(origin).hostname,
-        catch: () => "bad-website-origin" as const,
-    });
-    const client = yield* HttpClient.HttpClient;
-    // Development-only shortcut, gated on this deployment's own configuration:
-    // a caller cannot reach it by claiming a localhost Origin in production.
-    const local = isLocalOrigin(websiteOrigin) && isLocalOrigin(origin);
-    const dummy = local && token === "XXXX.DUMMY.TOKEN.XXXX";
-    const effectiveSecret = dummy ? DUMMY_SECRET_KEY : secret;
-    const response = yield* client
-        .post(SITEVERIFY_URL, {
-            acceptJson: true,
-            body: HttpBody.jsonUnsafe(turnstileRequestBody(effectiveSecret, token, remoteIp)),
-        })
-        .pipe(Effect.mapError(() => "siteverify-unreachable" as const));
-    if (response.status >= 300) return yield* Effect.fail("siteverify-status" as const);
-    const result = yield* response.text.pipe(
-        Effect.flatMap(decodeTurnstileResponseDocument),
-        Effect.mapError(() => "siteverify-shape" as const),
-    );
-    if (dummy && result.success === true && result.metadata?.result_with_testing_key === true) {
-        return true;
-    }
-    return (
-        result.success === true &&
-        result.hostname === hostname &&
-        result.action === TURNSTILE_ACTION
-    );
-});
-
-const deliverReviewMessage = Effect.fn("Notes.deliverReview")(function* (
-    note: NoteSubmission,
-    webhookUrl: string,
-    channelId: string,
-) {
-    const payload = noteReviewMessage({
-        v: 1,
-        id: note.id,
-        name: note.name,
-        body: note.body,
-        submittedAt: DateTime.formatIso(yield* DateTime.now),
-        state: "pending",
-    });
-    if (payload === null) return yield* Effect.fail("note-shape" as const);
-    const client = yield* HttpClient.HttpClient;
-    const response = yield* client
-        .post(webhookUrl, {
-            acceptJson: true,
-            urlParams: { wait: "true", with_components: "true" },
-            body: HttpBody.jsonUnsafe(payload),
-        })
-        .pipe(Effect.mapError(() => "webhook-unreachable" as const));
-    if (response.status >= 300) return yield* Effect.fail("webhook-status" as const);
-    const message = yield* response.text.pipe(
-        Effect.flatMap(decodeExecutedMessageDocument),
-        Effect.mapError(() => "webhook-shape" as const),
-    );
-    if (message.channel_id !== channelId) return yield* Effect.fail("webhook-channel" as const);
-    return message.id;
-});
 
 const LOCAL_ORIGIN_PATTERN = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/u;
 
 function isLocalOrigin(origin: string): boolean {
     try {
         const parsed = new URL(origin);
+
         return parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1";
     } catch {
         return false;
@@ -197,99 +131,227 @@ function isLocalOrigin(origin: string): boolean {
 /** Pure origin rule shared by the notes service and the RPC request boundary. */
 export function originAllowed(origin: string, websiteOrigin: string): boolean {
     if (origin === websiteOrigin) return true;
+
     // A localhost request origin is only meaningful when this deployment is
     // itself configured for local development.
     return isLocalOrigin(websiteOrigin) && LOCAL_ORIGIN_PATTERN.test(origin);
 }
 
-function rateLimitKey(ip: string | null, origin: string, websiteOrigin: string): string | null {
-    if (ip !== null && ip !== "" && ip === ip.trim() && ip.length <= 64) {
-        return `note:${ip}`;
-    }
+function rateLimitKey(
+    ip: Option.Option<string>,
+    origin: string,
+    websiteOrigin: string,
+): Option.Option<string> {
+    const usable = Option.filter(
+        ip,
+        (value) => value !== "" && value === value.trim() && value.length <= 64,
+    );
+
+    if (Option.isSome(usable)) return Option.some(`note:${usable.value}`);
+
     return isLocalOrigin(websiteOrigin) && LOCAL_ORIGIN_PATTERN.test(origin)
-        ? "note:local-dev"
-        : null;
+        ? Option.some("note:local-dev")
+        : Option.none();
 }
 
 const RateLimitResult = Schema.Struct({ success: Schema.Boolean });
+
 const decodeRateLimitResult = Schema.decodeUnknownEffect(RateLimitResult, {
     onExcessProperty: "ignore",
 });
+
+export class NotesService extends Context.Service<NotesService, NotesServiceContract>()(
+    "@artisann-port/presence/NotesService",
+    {
+        make: Effect.gen(function* () {
+            const config = yield* NotesConfig;
+            const limiter = yield* NotesRateLimit;
+            const client = yield* HttpClient.HttpClient;
+
+            const verifyTurnstile = Effect.fn("Notes.verifyTurnstile")(function* (
+                token: string,
+                remoteIp: Option.Option<string>,
+                secret: string,
+                origin: string,
+                websiteOrigin: string,
+            ) {
+                const hostname = yield* Effect.try({
+                    try: () => new URL(origin).hostname,
+                    catch: () => "bad-website-origin" as const,
+                });
+
+                // Development-only shortcut, gated on this deployment's own configuration:
+                // a caller cannot reach it by claiming a localhost Origin in production.
+                const local = isLocalOrigin(websiteOrigin) && isLocalOrigin(origin);
+                const dummy = local && token === "XXXX.DUMMY.TOKEN.XXXX";
+                const effectiveSecret = dummy ? DUMMY_SECRET_KEY : secret;
+
+                const response = yield* client
+                    .post(SITEVERIFY_URL, {
+                        acceptJson: true,
+                        body: HttpBody.jsonUnsafe(
+                            turnstileRequestBody(effectiveSecret, token, remoteIp),
+                        ),
+                    })
+                    .pipe(Effect.mapError(() => "siteverify-unreachable" as const));
+
+                if (response.status >= 300) return yield* Effect.fail("siteverify-status" as const);
+
+                const result = yield* response.text.pipe(
+                    Effect.flatMap(decodeTurnstileResponseDocument),
+                    Effect.mapError(() => "siteverify-shape" as const),
+                );
+
+                if (
+                    dummy &&
+                    result.success === true &&
+                    result.metadata?.result_with_testing_key === true
+                ) {
+                    return true;
+                }
+
+                return (
+                    result.success === true &&
+                    result.hostname === hostname &&
+                    result.action === TURNSTILE_ACTION
+                );
+            });
+
+            const deliverReviewMessage = Effect.fn("Notes.deliverReview")(function* (
+                note: NoteSubmission,
+                webhookUrl: string,
+                channelId: string,
+            ) {
+                const payload = noteReviewMessage({
+                    v: 1,
+                    id: note.id,
+                    name: note.name,
+                    body: note.body,
+                    submittedAt: DateTime.formatIso(yield* DateTime.now),
+                    state: "pending",
+                });
+
+                if (Option.isNone(payload)) return yield* Effect.fail("note-shape" as const);
+
+                const response = yield* client
+                    .post(webhookUrl, {
+                        acceptJson: true,
+                        urlParams: { wait: "true", with_components: "true" },
+                        body: HttpBody.jsonUnsafe(payload.value),
+                    })
+                    .pipe(Effect.mapError(() => "webhook-unreachable" as const));
+
+                if (response.status >= 300) return yield* Effect.fail("webhook-status" as const);
+
+                const message = yield* response.text.pipe(
+                    Effect.flatMap(decodeExecutedMessageDocument),
+                    Effect.mapError(() => "webhook-shape" as const),
+                );
+
+                if (message.channel_id !== channelId)
+                    return yield* Effect.fail("webhook-channel" as const);
+
+                return message.id;
+            });
+
+            const submit = Effect.fn("Notes.submit")(function* (
+                raw: NoteSubmissionInput,
+                context: NotesSubmissionContext,
+            ) {
+                const origin = Option.filter(context.origin, (value) =>
+                    originAllowed(value, config.websiteOrigin),
+                );
+
+                if (Option.isNone(origin)) {
+                    return yield* new NoteSubmissionError({ reason: "forbidden" });
+                }
+
+                const rawBytes = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(
+                    raw,
+                ).pipe(
+                    Effect.map((document) => new TextEncoder().encode(document).byteLength),
+                    Effect.tapError((error) =>
+                        Effect.logWarning("Notes.submit failed", error._tag),
+                    ),
+                    Effect.mapError(() => new NoteSubmissionError({ reason: "invalid" })),
+                );
+
+                if (rawBytes > NOTE_BODY_BYTES_MAX) {
+                    return yield* new NoteSubmissionError({ reason: "invalid" });
+                }
+
+                const submission = yield* decodeNoteSubmission(raw).pipe(
+                    Effect.tapError((error) =>
+                        Effect.logWarning("Notes.submit failed", error._tag),
+                    ),
+                    Effect.mapError(() => new NoteSubmissionError({ reason: "invalid" })),
+                );
+
+                const key = rateLimitKey(context.ip, origin.value, config.websiteOrigin);
+
+                if (Option.isNone(key)) {
+                    return yield* new NoteSubmissionError({ reason: "forbidden" });
+                }
+
+                const limited = yield* Effect.tryPromise({
+                    try: () => limiter.binding.limit({ key: key.value }),
+                    catch: () => new NoteSubmissionError({ reason: "unavailable" }),
+                }).pipe(
+                    Effect.flatMap(decodeRateLimitResult),
+                    Effect.tapError((error) =>
+                        Effect.logWarning("Notes.submit failed", error._tag),
+                    ),
+                    Effect.mapError(() => new NoteSubmissionError({ reason: "unavailable" })),
+                );
+
+                if (!limited.success) {
+                    return yield* new NoteSubmissionError({ reason: "throttled" });
+                }
+
+                const verified = yield* verifyTurnstile(
+                    submission.turnstileToken,
+                    context.ip,
+                    Redacted.value(config.turnstileSecretKey),
+                    origin.value,
+                    config.websiteOrigin,
+                ).pipe(Effect.timeout("10 seconds"), Effect.option);
+
+                if (Option.isNone(verified)) {
+                    return yield* new NoteSubmissionError({ reason: "unavailable" });
+                }
+
+                if (!verified.value) return yield* new NoteSubmissionError({ reason: "forbidden" });
+
+                const webhook = parseDiscordWebhookUrl(
+                    Redacted.value(config.discordNotesWebhookUrl),
+                );
+
+                if (Option.isNone(webhook)) {
+                    return yield* new NoteSubmissionError({ reason: "unavailable" });
+                }
+
+                const delivered = yield* deliverReviewMessage(
+                    submission,
+                    discordWebhookExecutionUrl(webhook.value),
+                    config.discordNotesChannelId,
+                ).pipe(Effect.timeout("15 seconds"), Effect.option);
+
+                if (Option.isNone(delivered)) {
+                    return yield* new NoteSubmissionError({ reason: "unavailable" });
+                }
+
+                return { status: "pending", id: submission.id } satisfies NoteSubmissionAccepted;
+            });
+
+            return { submit };
+        }),
+    },
+) {
+    static readonly layer = Layer.effect(this, this.make);
+}
 
 export const NotesLive: Layer.Layer<
     NotesService,
     never,
     NotesConfig | NotesRateLimit | HttpClient.HttpClient
-> = Layer.effect(
-    NotesService,
-    Effect.gen(function* () {
-        const config = yield* NotesConfig;
-        const limiter = yield* NotesRateLimit;
-        const client = yield* HttpClient.HttpClient;
-        const submit = Effect.fn("Notes.submit")(function* (
-            raw: NoteSubmissionInput,
-            context: NotesSubmissionContext,
-        ) {
-            if (context.origin === null || !originAllowed(context.origin, config.websiteOrigin)) {
-                return yield* new NoteSubmissionError({ reason: "forbidden" });
-            }
-            const rawBytes = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(
-                raw,
-            ).pipe(
-                Effect.map((document) => new TextEncoder().encode(document).byteLength),
-                Effect.mapError(() => new NoteSubmissionError({ reason: "invalid" })),
-            );
-            if (rawBytes > NOTE_BODY_BYTES_MAX) {
-                return yield* new NoteSubmissionError({ reason: "invalid" });
-            }
-            const submission = yield* decodeNoteSubmission(raw).pipe(
-                Effect.mapError(() => new NoteSubmissionError({ reason: "invalid" })),
-            );
-            const key = rateLimitKey(context.ip, context.origin, config.websiteOrigin);
-            if (key === null) return yield* new NoteSubmissionError({ reason: "forbidden" });
-            const limited = yield* Effect.tryPromise({
-                try: () => limiter.binding.limit({ key }),
-                catch: () => new NoteSubmissionError({ reason: "unavailable" }),
-            }).pipe(
-                Effect.flatMap(decodeRateLimitResult),
-                Effect.mapError(() => new NoteSubmissionError({ reason: "unavailable" })),
-            );
-            if (!limited.success) {
-                return yield* new NoteSubmissionError({ reason: "throttled" });
-            }
-            const verified = yield* verifyTurnstile(
-                submission.turnstileToken,
-                context.ip,
-                Redacted.value(config.turnstileSecretKey),
-                context.origin,
-                config.websiteOrigin,
-            ).pipe(
-                Effect.provideService(HttpClient.HttpClient, client),
-                Effect.timeout("10 seconds"),
-                Effect.option,
-            );
-            if (Option.isNone(verified)) {
-                return yield* new NoteSubmissionError({ reason: "unavailable" });
-            }
-            if (!verified.value) return yield* new NoteSubmissionError({ reason: "forbidden" });
-            const webhook = parseDiscordWebhookUrl(Redacted.value(config.discordNotesWebhookUrl));
-            if (webhook === null) {
-                return yield* new NoteSubmissionError({ reason: "unavailable" });
-            }
-            const delivered = yield* deliverReviewMessage(
-                submission,
-                discordWebhookExecutionUrl(webhook),
-                config.discordNotesChannelId,
-            ).pipe(
-                Effect.provideService(HttpClient.HttpClient, client),
-                Effect.timeout("15 seconds"),
-                Effect.option,
-            );
-            if (Option.isNone(delivered)) {
-                return yield* new NoteSubmissionError({ reason: "unavailable" });
-            }
-            return { status: "pending", id: submission.id } satisfies NoteSubmissionAccepted;
-        });
-        return NotesService.of({ submit });
-    }),
-);
+> = NotesService.layer;

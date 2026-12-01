@@ -41,12 +41,14 @@ const DOMAINS = [
     "twisted.to",
     "workflo.so",
 ];
+
 const FACT_ICONS = {
     birthday: BirthdayCakeIcon,
     cats: CatIcon,
     music: HeadphonesIcon,
     fitness: Dumbbell01Icon,
 };
+
 const SOCIAL_ICONS = {
     github: GithubIcon,
     x: NewTwitterIcon,
@@ -58,13 +60,17 @@ const SOCIAL_ICONS = {
     mail: Mail01Icon,
     link: Link01Icon,
 };
+
 const NAV_LINK = "flex h-11 items-center px-1.5 text-sm leading-[1.5] lg:h-auto lg:px-0";
+
 const PROFILE = requireAssetPath("portfolio/profile-picture.jpg");
+
 const PIXEL_CATS = requireAssetPath("portfolio/cats.webp");
 
 export const view = (model: Model, h: HtmlBuilder<Message>): Document => {
     const content = model.content;
     const themeLabel = model.theme === "dark" ? "Switch to light theme" : "Switch to dark theme";
+
     const gallery = (placement: "life-desktop" | "life-mobile" | "cats") =>
         h.submodel({
             slotId: placement,
@@ -73,6 +79,7 @@ export const view = (model: Model, h: HtmlBuilder<Message>): Document => {
             viewInputs: { placement },
             toParentMessage: (message) => Message.GalleryMessage({ message }),
         });
+
     const notes = (placement: "desktop" | "mobile") =>
         h.submodel({
             slotId: `notes-${placement}`,
@@ -81,6 +88,7 @@ export const view = (model: Model, h: HtmlBuilder<Message>): Document => {
             viewInputs: { placement },
             toParentMessage: (message) => Message.NotesMessage({ message }),
         });
+
     return {
         title: "Artisann | Developer & Automation Architect",
         lang: "en",

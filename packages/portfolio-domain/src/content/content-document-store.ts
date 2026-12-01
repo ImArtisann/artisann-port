@@ -7,6 +7,7 @@ export class ContentDocumentUnavailable extends Schema.TaggedError<ContentDocume
     "ContentDocumentUnavailable",
     {},
 ) {}
+
 export class ContentDocumentStore extends Context.Service<
     ContentDocumentStore,
     {
