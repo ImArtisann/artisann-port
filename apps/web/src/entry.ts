@@ -1,31 +1,16 @@
-import * as Domain from "@alchemy.run/domain";
-import { PortfolioApi } from "@artisann-port/portfolio-domain/portfolio.api";
+import type { Renderer } from "@effect/ui";
+import { HtmlHydrate } from "@effect/ui/html";
+import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
-import * as Socket from "effect/socket/Socket";
-import { Runtime } from "foldkit";
-import { Flags, Model, init, subscriptions, update } from "./main.ts";
-import { portfolioHttpLayer } from "./lib/api-client.ts";
-import { view } from "./view.ts";
+import { Portfolio, portfolioPropsFromState } from "./app/portfolio.ts";
 import "./styles.css";
 
-const domain = PortfolioApi.layerClient.pipe(
-    Layer.provide(Domain.protocolWebSocket(`${location.origin}/api/domain`)),
-    Layer.provide(Socket.layerWebSocketConstructorGlobal),
-);
-const resources = Layer.mergeAll(domain, portfolioHttpLayer(location.origin)).pipe(
-    Layer.provide(FetchHttpClient.layer),
-);
+// SAFETY: the Worker writes this script from `HtmlServer.serializeState`.
+const state = JSON.parse(document.getElementById("state")?.textContent ?? "{}") as Renderer.State;
 
-Runtime.hydrate(
-    Runtime.makeApplication({
-        Model,
-        Flags,
-        init,
-        update,
-        view,
-        subscriptions,
-        resources,
-        container: document.querySelector<HTMLElement>("[data-foldkit-app]"),
-    }),
-);
+Layer.launch(
+    HtmlHydrate.hydrate(Portfolio, portfolioPropsFromState(state), document.body, state).pipe(
+        Layer.provide(FetchHttpClient.layer),
+    ),
+).pipe(Effect.runFork);
