@@ -16,7 +16,7 @@ import { photoA, photoB, run } from "./fixtures.ts";
 
 const start = (photos: ReadonlyArray<DeckPhoto> = [photoA, photoB], hearts: Hearts = {}) =>
     Effect.map(Story.make(HomePageNoDeps, { visit: 0, hearts, announcement: "" }), (s) =>
-        s.loaded("deck", { photos }).emitted(HomePageEvents.Loaded()),
+        s.loaded("deck", { photos }).emitted(HomePageEvents.Loaded({ status: "Shown" })),
     );
 
 describe("the deck", () => {
@@ -101,7 +101,7 @@ describe("the deck", () => {
                 s.loadFailed(
                     "deck",
                     new CatsApiFailure({ status: 503, message: "Deck unavailable" }),
-                ).emitted(HomePageEvents.Loaded());
+                ).emitted(HomePageEvents.Loaded({ status: "Failed" }));
                 expect(s.subscriptions).toEqual([]);
                 s.send(HomePageMessage.ClickedRetry())
                     .expectExact(ReloadDeck.make({ visit: 2 }))

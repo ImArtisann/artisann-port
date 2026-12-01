@@ -2,6 +2,8 @@ import { ACTION } from "#components/Classes";
 import { SiteHead } from "#components/SiteHead";
 import { photoPagePath, type LeaderboardEntry, type LeaderboardPayload } from "#domain/Contracts";
 import type { CatsApiFailure } from "#domain/ApiFailure";
+import { Hearts, showPhoto } from "#domain/Heart";
+import { PageStatus, settledStatus } from "#domain/PageStatus";
 import { GetLeaderboard } from "#queries/GetLeaderboard";
 import { Command, Component, UiSchema } from "@effect/ui";
 import { Html } from "@effect/ui/html";
@@ -13,7 +15,7 @@ import { AsyncResult } from "effect/reactivity";
 import { CatsApi } from "../../photos/services/CatsApi.ts";
 
 export const TopPageMessage = UiSchema.TaggedEnum({
-    LoadedLeaderboard: {},
+    LoadedLeaderboard: { status: PageStatus },
     ClickedRetry: {},
 });
 
@@ -21,7 +23,7 @@ export type TopPageMessage = typeof TopPageMessage.Type;
 
 export const TopPageEvents = UiSchema.TaggedEnum({
     /** The leaderboard loaded or failed to; the page shows what it will show. */
-    Loaded: {},
+    Loaded: { status: PageStatus },
     /** The visitor asked for the leaderboard again. */
     Retried: {},
 });
@@ -29,6 +31,8 @@ export const TopPageEvents = UiSchema.TaggedEnum({
 export const TopPageProps = Schema.Struct({
     /** The navigation that shows this page; each one loads the leaderboard again. */
     visit: Schema.Finite,
+    /** The visitor's hearts, which a leaderboard fetched before they were stored doesn't count. */
+    hearts: Hearts,
 });
 
 export type TopPageProps = typeof TopPageProps.Type;
@@ -44,7 +48,7 @@ type LeaderboardResult = AsyncResult.AsyncResult<LeaderboardPayload, CatsApiFail
 
 const isLoading = (result: LeaderboardResult) => AsyncResult.isInitial(result) || result.waiting;
 
-const LeaderboardRow = <M>(h: Html.H<M>, entry: LeaderboardEntry) =>
+const LeaderboardRow = <M>(h: Html.H<M>, entry: LeaderboardEntry, hearts: Hearts) =>
     Option.match(photoPagePath(entry.photo.key), {
         onNone: () => null,
         onSome: (path) =>
@@ -71,12 +75,13 @@ const LeaderboardRow = <M>(h: Html.H<M>, entry: LeaderboardEntry) =>
                         }),
                         h.span
                             .class("text-ink text-sm font-semibold tabular-nums")
-                            .children(`♥ ${entry.photo.likes}`),
+                            .children(`♥ ${showPhoto(entry.photo, hearts).likes}`),
                     ),
             ),
     });
 
-const Leaderboard = <M>(h: Html.H<M>, entries: ReadonlyArray<LeaderboardEntry>) =>
+/** The server's ranking, in its order, at the counts the visitor's own hearts reached. */
+const Leaderboard = <M>(h: Html.H<M>, entries: ReadonlyArray<LeaderboardEntry>, hearts: Hearts) =>
     entries.length === 0
         ? h.p
               .class("text-pass text-sm")
@@ -89,7 +94,7 @@ const Leaderboard = <M>(h: Html.H<M>, entries: ReadonlyArray<LeaderboardEntry>) 
               )
         : h.ol
               .class("flex flex-col gap-2")
-              .children(entries.map((entry) => LeaderboardRow(h, entry)));
+              .children(entries.map((entry) => LeaderboardRow(h, entry, hearts)));
 
 export const TopPageNoDeps = Html.component({
     name: "TopPage",
@@ -102,7 +107,9 @@ export const TopPageNoDeps = Html.component({
             query: GetLeaderboard,
             args: ({ props }) => ({ visit: props.visit }),
             onChange: (result) =>
-                isLoading(result) ? undefined : TopPageMessage.LoadedLeaderboard(),
+                isLoading(result)
+                    ? undefined
+                    : TopPageMessage.LoadedLeaderboard({ status: settledStatus(result) }),
         },
     },
     // Each navigation loads the leaderboard again, so history keeps nothing of this one.
@@ -110,7 +117,7 @@ export const TopPageNoDeps = Html.component({
 }).make({
     init: () => ({}),
     update: {
-        LoadedLeaderboard: ($) => $.emit(TopPageEvents.Loaded()),
+        LoadedLeaderboard: ($, { status }) => $.emit(TopPageEvents.Loaded({ status })),
         ClickedRetry: ($) =>
             $.run(ReloadLeaderboard.make({ visit: $.props.visit })).emit(TopPageEvents.Retried()),
     },
@@ -127,7 +134,7 @@ export const TopPageNoDeps = Html.component({
                 isLoading(result)
                     ? h.p.class("text-pass text-sm").children("Counting hearts…")
                     : AsyncResult.isSuccess(result)
-                      ? Leaderboard(h, result.value.entries)
+                      ? Leaderboard(h, result.value.entries, h.props.hearts)
                       : h.div
                             .class("flex flex-col gap-4")
                             .children(

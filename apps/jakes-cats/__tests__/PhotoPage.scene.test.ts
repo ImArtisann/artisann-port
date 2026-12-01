@@ -17,7 +17,7 @@ const start = (comments: ReadonlyArray<PhotoComment> = []) =>
         (s) =>
             s
                 .loaded("photo", { detail: { photo: photoA, comments }, loadedAt: 0 })
-                .emitted(PhotoPageEvents.Loaded()),
+                .emitted(PhotoPageEvents.Loaded({ status: "Shown" })),
     );
 
 describe("the photo page", () => {
@@ -72,7 +72,7 @@ describe("the photo page", () => {
                 });
 
                 s.loaded("photo", { detail: null, loadedAt: 0 })
-                    .emitted(PhotoPageEvents.Loaded())
+                    .emitted(PhotoPageEvents.Loaded({ status: "Missing" }))
                     .expect(Locator.text("That cat wandered off."))
                     .toExist();
             }),
