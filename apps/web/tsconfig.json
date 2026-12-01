@@ -4,6 +4,7 @@
     "exclude": ["dist", "node_modules"],
     "compilerOptions": {
         "lib": ["ESNext", "DOM", "DOM.Iterable"],
+        "exactOptionalPropertyTypes": true,
         "types": ["vite/client", "node"],
         "noUnusedLocals": true,
         "noUnusedParameters": true,

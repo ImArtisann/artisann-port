@@ -33,13 +33,17 @@ export default Alchemy.Stack(
                 },
             ],
         });
-        const website = yield* Cloudflare.Website.Foldkit("Website", {
+        const websiteProps = {
             rootDir: fileURLToPath(new URL(".", import.meta.url)),
             env: { CATS: backend },
             assets: { runWorkerFirst: ["/api/*"] },
-            domain:
-                stage === "prod" ? { name: "jakes.cat", aliases: ["www.jakes.cat"] } : undefined,
-        });
+        };
+        const website = yield* Cloudflare.Website.Foldkit(
+            "Website",
+            stage === "prod"
+                ? { ...websiteProps, domain: { name: "jakes.cat", aliases: ["www.jakes.cat"] } }
+                : websiteProps,
+        );
         return {
             url: website.url,
             backendUrl: backend.url,
