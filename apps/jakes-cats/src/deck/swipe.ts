@@ -1,5 +1,9 @@
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+
 /** Drag distance (px) or velocity (px/s) that commits a swipe instead of snapping back. */
 export const SWIPE_OFFSET_PX = 80;
+
 export const SWIPE_VELOCITY_PX_S = 400;
 
 /** A velocity-only flick must still travel this far (px); a fast twitch is not a swipe. */
@@ -27,18 +31,26 @@ export const DRAG_ROTATE_DEG = 15;
 export const STAMP_ROTATE_DEG = 12;
 
 /** Which way a card leaves the deck: right hearts, left skips. */
-export type SwipeDirection = "left" | "right";
+export const SwipeDirection = Schema.Literals(["left", "right"]);
+
+export type SwipeDirection = typeof SwipeDirection.Type;
 
 /**
- * Direction a drag commits to, or `null` when it should snap back. Distance wins
+ * Direction a drag commits to; none when it should snap back. Distance wins
  * over velocity when both clear their threshold; velocity alone needs a real flick.
  */
-export const commitDirection = (offset: number, velocity: number): SwipeDirection | null => {
+export const commitDirection = (
+    offset: number,
+    velocity: number,
+): Option.Option<SwipeDirection> => {
     const byDistance = Math.abs(offset) > SWIPE_OFFSET_PX;
+
     const byVelocity =
         Math.abs(offset) >= SWIPE_FLICK_MIN_PX && Math.abs(velocity) > SWIPE_VELOCITY_PX_S;
-    if (!byDistance && !byVelocity) return null;
-    return (byDistance ? offset : velocity) > 0 ? "right" : "left";
+
+    if (!byDistance && !byVelocity) return Option.none();
+
+    return Option.some((byDistance ? offset : velocity) > 0 ? "right" : "left");
 };
 
 /**
@@ -55,5 +67,6 @@ export const exitTranslation = (
 ): number => {
     const angle = (DRAG_ROTATE_DEG * Math.PI) / 180;
     const halfExtent = (width * Math.cos(angle) + height * Math.sin(angle)) / 2 + EXIT_MARGIN_PX;
+
     return direction === "right" ? viewportWidth - centerX + halfExtent : -(centerX + halfExtent);
 };

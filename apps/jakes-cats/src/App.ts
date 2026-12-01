@@ -1,260 +1,228 @@
-import { Command, Component, Head, Router, Subscription, type Renderer } from "@effect/ui";
+import { FOCUS } from "#components/Classes";
+import { failureMessage, isUncertain } from "#domain/ApiFailure";
+import { DeckPhoto, photoIdFromKey, SITE_MARK_URL } from "#domain/Contracts";
+import {
+    confirmHeart,
+    countHeart,
+    dropHeart,
+    heartedAnnouncement,
+    Hearts,
+    isPending,
+    requestHeart,
+} from "#domain/Heart";
+import { Command, Component, Router, Subscription, UiSchema } from "@effect/ui";
 import { Html, HtmlHead } from "@effect/ui/html";
-import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import * as HttpClient from "effect/http/HttpClient";
-import { catsHttp } from "./api.ts";
-import {
-    AppMessage,
-    AppModel,
-    AppProps,
-    currentPhoto,
-    emptyPage,
-    SwipeDirection,
-    type Page,
-} from "./app-state.ts";
-import { exitCard } from "./components/deck-motion.ts";
-import { failureMessage } from "./components/toast-message.ts";
-import {
-    MAX_COMMENTS_PER_PHOTO,
-    SITE_OG_IMAGE_URL,
-    SITE_URL,
-    photoIdFromKey,
-    photoPagePath,
-    type DeckPhoto,
-} from "./contracts.ts";
-import { loadPage, pageFailure } from "./page.ts";
-import { PhotoCountsFeed } from "./photo-counts.ts";
-import { CatsRoute } from "./routes.ts";
-import { ScrollMemory, ScrollTarget } from "./scroll.ts";
-import { AppView } from "./view.ts";
+import { HomePage } from "./pages/HomePage.ts";
+import { NotFoundPage } from "./pages/NotFoundPage.ts";
+import { PhotoPage } from "./pages/photos/PhotoPage.ts";
+import { TopPage } from "./pages/top/TopPage.ts";
+import { CatsApi } from "./photos/services/CatsApi.ts";
+import { PhotoCountsFeed } from "./photos/services/PhotoCountsFeed.ts";
+import { AppRoute } from "./routes.ts";
+import { ScrollMemory, ScrollTarget } from "./scroll/services/ScrollMemory.ts";
 
-export class LoadPage extends Command.Service<LoadPage>()("cats/LoadPage", {
-    args: { route: CatsRoute, generation: Schema.Number },
-    success: AppMessage,
-}) {
-    static readonly layer = this.toLayer(
-        Effect.gen(function* () {
-            const http = yield* HttpClient.HttpClient;
-            return ({ route, generation }) =>
-                Effect.gen(function* () {
-                    const now = yield* Clock.currentTimeMillis;
-                    const page = yield* loadPage(route, now, { origin: "" }).pipe(
-                        Effect.catch(() => Effect.succeed(pageFailure(route, now))),
-                    );
-                    return AppMessage.CompletedLoadPage({ generation, page });
-                }).pipe(Effect.provideService(HttpClient.HttpClient, http));
-        }),
-    );
-}
+export const AppMessage = UiSchema.TaggedEnum({
+    ChangedRoute: { route: AppRoute, restoring: Schema.Boolean },
+    /** A page's data loaded or failed to. */
+    LoadedPage: {},
+    /** A page asked for its data again. */
+    RetriedPage: {},
+    /** The deck and the photo page both ask for hearts. */
+    RequestedHeart: { photo: DeckPhoto },
+    /** The deck and the photo page both report live counts. */
+    CountedPhoto: { key: Schema.String, likes: Schema.Finite },
+    RefusedPhotoPage: { message: Schema.String },
+    SucceededHeartPhoto: { key: Schema.String, likes: Schema.Finite },
+    /** `uncertain`: the server may have stored the heart (timeout or 5xx). */
+    FailedHeartPhoto: { key: Schema.String, message: Schema.String, uncertain: Schema.Boolean },
+    /** The visitor's stored heart, read back after an uncertain failure. */
+    SucceededReadHeart: {
+        key: Schema.String,
+        hearted: Schema.Boolean,
+        likes: Schema.Finite,
+        message: Schema.String,
+    },
+    FailedReadHeart: { key: Schema.String, message: Schema.String },
+    ExpiredToast: {},
+});
 
-export class HeartPhoto extends Command.Service<HeartPhoto>()("cats/HeartPhoto", {
+export type AppMessage = typeof AppMessage.Type;
+
+export const AppProps = Schema.Struct({ route: AppRoute });
+
+export type AppProps = typeof AppProps.Type;
+
+export const AppModel = Schema.Struct({
+    route: AppRoute,
+    /** Counts navigations, so each one mounts a fresh page that loads its data again. */
+    visit: Schema.Finite,
+    /** Whether the page being shown returns to the history entry's saved scroll position. */
+    restoring: Schema.Boolean,
+    /** Whether the page is loading its data, which it scrolls to once loaded. */
+    loading: Schema.Boolean,
+    toast: Schema.NullOr(Schema.String),
+    announcement: Schema.String,
+    /** Hearts outlive the page that sent them, so the root holds them. */
+    hearts: Hearts,
+});
+
+export type AppModel = typeof AppModel.Type;
+
+/** Hearts a photo. The root runs it, so a heart in flight survives a navigation. */
+export class HeartPhoto extends Command.Service<HeartPhoto>()("hearts/HeartPhoto", {
     args: { key: Schema.String },
     success: AppMessage,
 }) {
     static readonly layer = this.toLayer(
         Effect.gen(function* () {
-            const http = yield* HttpClient.HttpClient;
+            const api = yield* CatsApi;
+
             return ({ key }) =>
-                catsHttp.heart({ key }).pipe(
+                api.heart({ key }).pipe(
                     Effect.match({
                         onSuccess: (result) =>
                             AppMessage.SucceededHeartPhoto({
                                 key: result.key,
                                 likes: result.likes,
                             }),
-                        onFailure: (error) =>
+                        onFailure: (failure) =>
                             AppMessage.FailedHeartPhoto({
                                 key,
-                                message: failureMessage(error),
-                                uncertain: error.status === 0 || error.status >= 500,
+                                message: failureMessage(failure),
+                                uncertain: isUncertain(failure),
                             }),
                     }),
-                    Effect.provideService(HttpClient.HttpClient, http),
                 );
         }),
     );
 }
 
 /** Reads the visitor's stored heart back; a failed read leaves nothing proven. */
-export class ReadHeart extends Command.Service<ReadHeart>()("cats/ReadHeart", {
+export class ReadHeart extends Command.Service<ReadHeart>()("hearts/ReadHeart", {
     args: { key: Schema.String, message: Schema.String },
     success: AppMessage,
 }) {
     static readonly layer = this.toLayer(
         Effect.gen(function* () {
-            const http = yield* HttpClient.HttpClient;
-            return ({ key, message }) => {
-                const id = photoIdFromKey(key);
-                const unresolved = AppMessage.FailedReadHeart({ key, message });
-                return id === null
-                    ? Effect.succeed(unresolved)
-                    : catsHttp.photo(id).pipe(
-                          Effect.match({
-                              onSuccess: ({ photo }) =>
-                                  AppMessage.SucceededReadHeart({
-                                      key,
-                                      hearted: photo.hearted,
-                                      likes: photo.likes,
-                                      message,
-                                  }),
-                              onFailure: () => unresolved,
-                          }),
-                          Effect.provideService(HttpClient.HttpClient, http),
-                      );
-            };
-        }),
-    );
-}
+            const api = yield* CatsApi;
 
-export class PostComment extends Command.Service<PostComment>()("cats/PostComment", {
-    args: { key: Schema.String, submitted: Schema.String, generation: Schema.Number },
-    success: AppMessage,
-}) {
-    static readonly layer = this.toLayer(
-        Effect.gen(function* () {
-            const http = yield* HttpClient.HttpClient;
-            return ({ key, submitted, generation }) =>
-                catsHttp.comment({ key, body: submitted.trim() }).pipe(
-                    Effect.match({
-                        onSuccess: ({ comment }) =>
-                            AppMessage.SucceededPostComment({ generation, submitted, comment }),
-                        onFailure: (error) =>
-                            AppMessage.FailedPostComment({
-                                generation,
-                                message: failureMessage(error),
+            return ({ key, message }) =>
+                Option.match(photoIdFromKey(key), {
+                    onNone: () => Effect.succeed(AppMessage.FailedReadHeart({ key, message })),
+                    onSome: (id) =>
+                        api.photo(id).pipe(
+                            Effect.match({
+                                onSuccess: ({ photo }) =>
+                                    AppMessage.SucceededReadHeart({
+                                        key,
+                                        hearted: photo.hearted,
+                                        likes: photo.likes,
+                                        message,
+                                    }),
+                                onFailure: () => AppMessage.FailedReadHeart({ key, message }),
                             }),
-                    }),
-                    Effect.provideService(HttpClient.HttpClient, http),
-                );
+                        ),
+                });
         }),
     );
 }
 
-export class ExitCard extends Command.Service<ExitCard>()("cats/ExitCard", {
-    args: { direction: SwipeDirection, generation: Schema.Number, turn: Schema.Number },
-    success: AppMessage,
-}) {
-    static readonly layer = this.toLayer((swipe) =>
-        exitCard(swipe.direction).pipe(Effect.as(AppMessage.CompletedExitCard(swipe))),
-    );
-}
-
-export class RestoreScroll extends Command.Service<RestoreScroll>()("cats/RestoreScroll", {
+/** Scrolls the window once a page shows what it loaded. */
+export class RestoreScroll extends Command.Service<RestoreScroll>()("scroll/RestoreScroll", {
     args: { target: ScrollTarget },
 }) {
     static readonly layer = this.toLayer(
         Effect.gen(function* () {
             const memory = yield* ScrollMemory;
+
             return ({ target }) => memory.restore(target);
         }),
     );
 }
 
-type AppCommand = Command.Command<
-    AppMessage | Component.Noop,
-    LoadPage | HeartPhoto | ReadHeart | PostComment | ExitCard | RestoreScroll
->;
+const shownTarget = (restoring: boolean) => (restoring ? "Saved" : "Top");
 
-interface Next {
-    readonly model: AppModel;
-    readonly commands: ReadonlyArray<AppCommand>;
-}
+const NavLink = (h: Html.H<AppMessage>, href: string, label: string, active: boolean) =>
+    h.a
+        .attrs({
+            "aria-current": active ? "page" : undefined,
+            class: `${FOCUS} ${active ? "text-ink underline underline-offset-4" : "text-pass hover:text-ink"}`,
+            href,
+        })
+        .children(label);
 
-const mapPhotos = (page: Page, f: (photo: DeckPhoto) => DeckPhoto): Page => ({
-    ...page,
-    photos: page.photos.map(f),
-    entries: page.entries.map((entry) => ({ ...entry, photo: f(entry.photo) })),
-    detail: page.detail === null ? null : { ...page.detail, photo: f(page.detail.photo) },
-});
+const SiteHeader = (h: Html.H<AppMessage>, route: AppRoute) =>
+    h.header
+        .class("mx-auto flex w-full max-w-lg shrink-0 items-center justify-between px-4 pt-4")
+        .children(
+            h.a
+                .attrs({
+                    "aria-label": "Jake's Cats — home",
+                    class: `flex items-center ${FOCUS}`,
+                    href: AppRoute.Home.href(),
+                })
+                .children(
+                    h.img.attrs({
+                        class: "size-7 rounded-md",
+                        src: SITE_MARK_URL,
+                        alt: "",
+                        style: "image-rendering: pixelated",
+                    }),
+                ),
+            h.nav
+                .attrs({
+                    "aria-label": "Site",
+                    class: "flex items-center gap-4 text-sm font-medium",
+                })
+                .children(
+                    NavLink(h, AppRoute.Home.href(), "Deck", Predicate.isTagged(route, "Home")),
+                    NavLink(h, AppRoute.Top.href(), "Top cats", Predicate.isTagged(route, "Top")),
+                ),
+        );
 
-const heart = (model: AppModel, photo: DeckPhoto | undefined): Next => {
-    if (photo === undefined || photo.hearted || model.pendingHearts[photo.key] !== undefined)
-        return { model, commands: [] };
-    return {
-        model: {
-            ...model,
-            page: mapPhotos(model.page, (entry) =>
-                entry.key === photo.key
-                    ? { ...entry, hearted: true, likes: entry.likes + 1 }
-                    : entry,
-            ),
-            pendingHearts: {
-                ...model.pendingHearts,
-                [photo.key]: { before: photo, latest: null, settled: false },
-            },
-        },
-        commands: [HeartPhoto.make({ key: photo.key })],
-    };
-};
+const Toast = (h: Html.H<AppMessage>, toast: string) =>
+    h.div
+        .class(
+            "pointer-events-none fixed inset-x-0 bottom-[max(1.5rem,env(safe-area-inset-bottom))] z-50 flex justify-center px-4",
+        )
+        .children(
+            h.p
+                .attrs({
+                    role: "status",
+                    "aria-live": "polite",
+                    class: "cat-toast bg-ink text-cream rounded-full px-4 py-2 text-sm font-medium shadow-lg",
+                })
+                .children(toast),
+        );
 
-const confirmHeart = (model: AppModel, key: string, stored: number): AppModel => {
-    const pending = model.pendingHearts[key];
-    if (pending === undefined || pending.settled) return model;
-    const pendingHearts = { ...model.pendingHearts };
-    const likes = Math.max(stored, pending.latest ?? 0);
-    if (model.page.phase === "Loading")
-        pendingHearts[key] = { ...pending, latest: likes, settled: true };
-    else delete pendingHearts[key];
-    return {
-        ...model,
-        pendingHearts,
-        announcement: `Hearted. ${likes} ${likes === 1 ? "heart" : "hearts"} so far.`,
-        page: mapPhotos(model.page, (photo) =>
-            photo.key === key ? { ...photo, likes, hearted: true } : photo,
+const SiteFooter = (h: Html.H<AppMessage>) =>
+    h.footer.class("border-line mt-auto border-t").children(
+        h.p.class("text-pass mx-auto w-full max-w-lg px-4 py-6 text-center text-xs").children(
+            "A corner of ",
+            h.a
+                .attrs({
+                    class: `text-ink hover:text-heart-ink underline underline-offset-4 transition-colors ${FOCUS}`,
+                    href: "https://www.artisann.dev",
+                    target: "_blank",
+                    rel: "noreferrer",
+                })
+                .children("artisann.dev"),
         ),
-    };
-};
+    );
 
-/** `observedLikes`: the stored count when a read-back proved the heart absent. */
-const dropHeart = (
-    model: AppModel,
-    key: string,
-    message: string,
-    observedLikes: number | null,
-): AppModel => {
-    const pending = model.pendingHearts[key];
-    if (pending === undefined) return model;
-    const pendingHearts = { ...model.pendingHearts };
-    delete pendingHearts[key];
-    return {
-        ...model,
-        pendingHearts,
-        toast: message,
-        page: mapPhotos(model.page, (photo) =>
-            photo.key === key
-                ? {
-                      ...photo,
-                      // Hearts are append-only: keep the newest count observed.
-                      likes: Math.max(pending.latest ?? pending.before.likes, observedLikes ?? 0),
-                      hearted: false,
-                  }
-                : photo,
-        ),
-    };
-};
-
-const showRoute = (model: AppModel, route: CatsRoute, restoring: boolean): Next => {
-    const generation = model.generation + 1;
-    return {
-        model: {
-            ...model,
-            route,
-            generation,
-            restoring,
-            page: { ...emptyPage(route, model.page.now), phase: "Loading" },
-            index: 0,
-            busy: false,
-            draft: "",
-            sending: false,
-            toast: null,
-            failedImages: [],
-        },
-        commands: [LoadPage.make({ route, generation })],
-    };
+const pageEvents = {
+    Loaded: () => AppMessage.LoadedPage(),
+    Retried: () => AppMessage.RetriedPage(),
+    RequestedHeart: ({ photo }: { readonly photo: DeckPhoto }) =>
+        AppMessage.RequestedHeart({ photo }),
+    Counted: ({ key, likes }: { readonly key: string; readonly likes: number }) =>
+        AppMessage.CountedPhoto({ key, likes }),
 };
 
 const AppDef = Html.component({
@@ -262,242 +230,165 @@ const AppDef = Html.component({
     props: AppProps,
     model: AppModel,
     message: AppMessage,
-    // The server ships the whole page with every response, so history keeps nothing of it.
+    // Pages load their data again on every navigation, so history keeps nothing.
     restore: false,
 });
+
+/** Drops a pending heart with the reason in the toast. */
+const dropped = (
+    $: { readonly model: AppModel },
+    key: string,
+    message: string,
+    observed: Option.Option<number>,
+) =>
+    Option.match(dropHeart($.model.hearts, key, observed), {
+        onNone: () => $.model,
+        onSome: (hearts) => ({ ...$.model, hearts, toast: message }),
+    });
+
+/** Records a pending heart the server stored, and announces the count. */
+const confirmed = ($: { readonly model: AppModel }, key: string, likes: number) =>
+    Option.match(confirmHeart($.model.hearts, key, likes), {
+        onNone: () => $.model,
+        onSome: ([hearts, stored]) => ({
+            ...$.model,
+            hearts,
+            announcement: heartedAnnouncement(stored),
+        }),
+    });
 
 export const AppNoDeps = AppDef.make({
     init: ($) =>
         $.set({
             route: $.props.route,
-            page: $.props.initialPage,
-            index: 0,
-            generation: 0,
+            visit: 0,
             restoring: false,
-            busy: false,
-            draft: "",
-            sending: false,
+            loading: false,
             toast: null,
             announcement: "",
-            failedImages: [],
-            pendingHearts: {},
+            hearts: {},
         }).run(RestoreScroll.make({ target: "Initial" })),
     update: {
         ChangedRoute: ($, { route, restoring }) => {
-            const next = showRoute($.model, route, restoring);
-            return $.set(next.model).run(...next.commands);
-        },
-        ClickedRetry: ($) => {
-            const next = showRoute($.model, $.model.route, $.model.restoring);
-            return $.set(next.model).run(...next.commands);
-        },
-        CompletedLoadPage: ($, { generation, page: loaded }) => {
-            if (generation !== $.model.generation) return $.model;
-            const page = mapPhotos(loaded, (photo) => {
-                const pending = $.model.pendingHearts[photo.key];
-                return pending === undefined
-                    ? photo
-                    : {
-                          ...photo,
-                          hearted: true,
-                          likes: Math.max(
-                              photo.likes,
-                              pending.before.likes + 1,
-                              pending.settled ? (pending.latest ?? 0) : 0,
-                          ),
-                      };
+            const loads = !Predicate.isTagged(route, "NotFound");
+
+            const next = $.evolve({
+                route,
+                restoring,
+                visit: (visit) => visit + 1,
+                loading: loads,
+                toast: null,
             });
-            const pendingHearts = Object.fromEntries(
-                Object.entries($.model.pendingHearts).filter(([, pending]) => !pending.settled),
-            );
-            return $.evolve({ page, pendingHearts }).run(
-                RestoreScroll.make({ target: $.model.restoring ? "Saved" : "Top" }),
-            );
+
+            // A page that loads nothing shows what it will show at once.
+            return loads ? next : next.run(RestoreScroll.make({ target: shownTarget(restoring) }));
         },
-        RequestedSwipe: ($, { direction }) =>
-            $.model.page.kind !== "Home" || $.model.busy || currentPhoto($.model) === undefined
-                ? $.model
-                : $.evolve({ busy: true }).run(
-                      ExitCard.make({
-                          direction,
-                          generation: $.model.generation,
-                          turn: $.model.index,
-                      }),
-                  ),
-        CompletedExitCard: ($, { direction, generation, turn }) => {
-            const model = $.model;
-            if (
-                !model.busy ||
-                model.page.kind !== "Home" ||
-                generation !== model.generation ||
-                turn !== model.index
-            )
-                return model;
-            const photo = currentPhoto(model);
-            if (photo === undefined) return $.evolve({ busy: false });
-            const next = direction === "right" ? heart(model, photo) : { model, commands: [] };
-            return $.set({ ...next.model, busy: false, index: model.index + 1 }).run(
-                ...next.commands,
-            );
-        },
-        ClickedHeart: ($) => {
-            const next = heart($.model, currentPhoto($.model));
-            return $.set(next.model).run(...next.commands);
-        },
-        SucceededHeartPhoto: ($, { key, likes }) => confirmHeart($.model, key, likes),
+        LoadedPage: ($) =>
+            $.model.loading
+                ? $.evolve({ loading: false }).run(
+                      RestoreScroll.make({ target: shownTarget($.model.restoring) }),
+                  )
+                : $.model,
+        RetriedPage: ($) => $.evolve({ loading: true }),
+        RequestedHeart: ($, { photo }) =>
+            Option.match(requestHeart($.model.hearts, photo), {
+                onNone: () => $.model,
+                onSome: (hearts) => $.evolve({ hearts }).run(HeartPhoto.make({ key: photo.key })),
+            }),
+        CountedPhoto: ($, { key, likes }) =>
+            $.evolve({ hearts: (hearts) => countHeart(hearts, key, likes) }),
+        RefusedPhotoPage: ($, { message }) => $.evolve({ toast: message }),
+        SucceededHeartPhoto: ($, { key, likes }) => confirmed($, key, likes),
         FailedHeartPhoto: ($, { key, message, uncertain }) => {
-            if ($.model.pendingHearts[key] === undefined) return $.model;
+            if (!isPending($.model.hearts, key)) return $.model;
+
             // The heart may already be stored: keep it pending until the read-back decides.
             return uncertain
-                ? $.set($.model).run(ReadHeart.make({ key, message }))
-                : dropHeart($.model, key, message, null);
+                ? $.run(ReadHeart.make({ key, message }))
+                : dropped($, key, message, Option.none());
         },
         SucceededReadHeart: ($, { key, hearted, likes, message }) =>
-            hearted ? confirmHeart($.model, key, likes) : dropHeart($.model, key, message, likes),
-        FailedReadHeart: ($, { key, message }) => dropHeart($.model, key, message, null),
-        ChangedPhotoCount: ($, { key, likes }) => {
-            const pending = $.model.pendingHearts[key];
-            return $.evolve({
-                pendingHearts: (pendingHearts) =>
-                    pending === undefined
-                        ? pendingHearts
-                        : { ...pendingHearts, [key]: { ...pending, latest: likes } },
-                // Hearts are append-only, so a late count can never lower the displayed one.
-                page: (page) =>
-                    mapPhotos(page, (photo) =>
-                        photo.key === key
-                            ? { ...photo, likes: Math.max(photo.likes, likes) }
-                            : photo,
-                    ),
-            });
-        },
-        UpdatedCommentDraft: ($, { body }) => $.evolve({ draft: body }),
-        SubmittedComment: ($) => {
-            const photo = $.model.page.detail?.photo;
-            if (photo === undefined || $.model.sending || $.model.draft.trim().length === 0)
-                return $.model;
-            return $.evolve({ sending: true }).run(
-                PostComment.make({
-                    key: photo.key,
-                    submitted: $.model.draft,
-                    generation: $.model.generation,
-                }),
-            );
-        },
-        SucceededPostComment: ($, { generation, submitted, comment }) => {
-            const detail = $.model.page.detail;
-            if (generation !== $.model.generation || detail === null) return $.model;
-            return $.evolve({
-                sending: false,
-                draft: (draft) => (draft === submitted ? "" : draft),
-                page: (page) => ({
-                    ...page,
-                    detail: {
-                        ...detail,
-                        comments: [
-                            comment,
-                            ...detail.comments.filter((existing) => existing.id !== comment.id),
-                        ].slice(0, MAX_COMMENTS_PER_PHOTO),
-                    },
-                }),
-            });
-        },
-        FailedPostComment: ($, { generation, message }) =>
-            generation !== $.model.generation
-                ? $.model
-                : $.evolve({ sending: false, toast: message }),
-        FailedImage: ($, { key }) => $.evolve({ failedImages: (keys) => [...keys, key] }),
+            hearted ? confirmed($, key, likes) : dropped($, key, message, Option.some(likes)),
+        FailedReadHeart: ($, { key, message }) => dropped($, key, message, Option.none()),
         ExpiredToast: ($) => $.evolve({ toast: null }),
-        Ticked: ($, { now }) => $.evolve({ page: (page) => ({ ...page, now }) }),
     },
-    subscriptions: ({ model }) => {
-        const photo = currentPhoto(model);
-        return [
-            Router.subscription(CatsRoute, model.route, (route, location) =>
-                AppMessage.ChangedRoute({ route, restoring: location.action === "pop" }),
+    subscriptions: ({ model }) => [
+        Router.subscription(AppRoute, model.route, (route, location) =>
+            AppMessage.ChangedRoute({ route, restoring: location.action === "pop" }),
+        ),
+        model.toast !== null &&
+            Subscription.make("toast", model.toast, () =>
+                Stream.fromEffect(
+                    Effect.sleep("3200 millis").pipe(Effect.as(AppMessage.ExpiredToast())),
+                ),
             ),
-            model.page.phase === "Ready" &&
-                photo !== undefined &&
-                Subscription.make("counts", photo.key, (key) =>
-                    Stream.unwrap(PhotoCountsFeed.useSync((feed) => feed.watch(key))).pipe(
-                        Stream.map((likes) => AppMessage.ChangedPhotoCount({ key, likes })),
-                        // A failed watch leaves the shown count as it is.
-                        Stream.catchCause(() => Stream.empty),
-                    ),
-                ),
-            model.toast !== null &&
-                Subscription.make("toast", model.toast, () =>
-                    Stream.fromEffect(
-                        Effect.sleep("3200 millis").pipe(Effect.as(AppMessage.ExpiredToast())),
-                    ),
-                ),
-            model.page.phase !== "Loading" &&
-                Subscription.make(
-                    "scroll",
-                    Stream.unwrap(ScrollMemory.useSync((memory) => memory.track)),
-                ),
+        !model.loading &&
             Subscription.make(
-                "clock",
-                Stream.tick("1 minute").pipe(
-                    Stream.mapEffect(() =>
-                        Effect.map(Clock.currentTimeMillis, (now) => AppMessage.Ticked({ now })),
-                    ),
-                ),
+                "scroll",
+                Stream.unwrap(ScrollMemory.useSync((memory) => memory.track)),
             ),
-        ];
-    },
-    head: ({ model }) => {
-        const { kind, path, detail } = model.page;
-        const photo = detail?.photo;
-        const photoPath = photo === undefined ? null : photoPagePath(photo.key);
-        const image = photo?.url ?? SITE_OG_IMAGE_URL;
-        const alt =
-            photo === undefined ? "Pixel-art cats — Jake's Cats, created by artisann" : "A cat";
-        return [
-            Head.title(
-                kind === "Top"
-                    ? "Top cats · Jake's Cats"
-                    : kind === "Photo" || path.startsWith("/photos/")
-                      ? "A cat · Jake's Cats"
-                      : "Jake's Cats",
+    ],
+    head: () => [
+        HtmlHead.lang("en"),
+        HtmlHead.link({ rel: "icon", type: "image/webp", href: SITE_MARK_URL }),
+    ],
+    view: (h, model) =>
+        h.div
+            .attrs({
+                class: "bg-cream text-ink flex min-h-dvh flex-col antialiased",
+                id: "cats-app",
+            })
+            .children(
+                SiteHeader(h, model.route),
+                AppRoute.match(model.route, {
+                    Home: () =>
+                        HomePage(h, {
+                            key: String(model.visit),
+                            props: {
+                                visit: model.visit,
+                                hearts: model.hearts,
+                                announcement: model.announcement,
+                            },
+                            onEmit: pageEvents,
+                        }),
+                    Top: () =>
+                        TopPage(h, {
+                            key: String(model.visit),
+                            props: { visit: model.visit },
+                            onEmit: { Loaded: pageEvents.Loaded, Retried: pageEvents.Retried },
+                        }),
+                    Photo: (route) =>
+                        PhotoPage(h, {
+                            key: String(model.visit),
+                            props: {
+                                id: route.params.id,
+                                visit: model.visit,
+                                hearts: model.hearts,
+                                announcement: model.announcement,
+                            },
+                            onEmit: {
+                                ...pageEvents,
+                                Refused: ({ message }) => AppMessage.RefusedPhotoPage({ message }),
+                            },
+                        }),
+                    NotFound: (route) =>
+                        NotFoundPage(h, {
+                            key: String(model.visit),
+                            props: { path: AppRoute.printPath(route) },
+                        }),
+                }),
+                model.toast !== null && Toast(h, model.toast),
+                SiteFooter(h),
             ),
-            HtmlHead.lang("en"),
-            HtmlHead.meta({
-                property: "og:url",
-                content: photoPath === null ? SITE_URL : `${SITE_URL}${photoPath}`,
-            }),
-            HtmlHead.meta({ property: "og:image", content: image }),
-            HtmlHead.meta({ property: "og:image:alt", content: alt }),
-            HtmlHead.meta({ name: "twitter:image", content: image }),
-            HtmlHead.meta({ name: "twitter:image:alt", content: alt }),
-        ];
-    },
-    view: AppView,
 });
 
 export const App = AppNoDeps.pipe(
     Component.provide(
         Layer.mergeAll(
-            LoadPage.layer,
-            HeartPhoto.layer,
-            ReadHeart.layer,
-            PostComment.layer,
-            ExitCard.layer,
+            HeartPhoto.layer.pipe(Layer.provide(CatsApi.layer)),
+            ReadHeart.layer.pipe(Layer.provide(CatsApi.layer)),
             RestoreScroll.layer,
             PhotoCountsFeed.layer,
         ).pipe(Layer.provideMerge(ScrollMemory.layer)),
     ),
 );
-
-const decodeRootModel = Schema.decodeUnknownEffect(Schema.toCodecJson(AppModel));
-
-/**
- * The props the server rendered with, read back from the root's Model in the page state, so the
- * page data ships once. They match because the server runs `init` and no `update`: the Model
- * still holds the route and the page exactly as `init` copied them from the props.
- */
-export const appPropsFromState = (state: Renderer.State) =>
-    Effect.map(decodeRootModel(state[`/${AppNoDeps.definition.name}`]), (model): AppProps => ({
-        route: model.route,
-        initialPage: model.page,
-    }));
