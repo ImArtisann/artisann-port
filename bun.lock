@@ -47,7 +47,6 @@
         "@artisann-port/assets": "workspace:*",
         "@artisann-port/cats-domain": "workspace:*",
         "@artisann-port/presence": "workspace:*",
-        "@effect/platform-browser": "catalog:",
         "@effect/ui": "catalog:",
         "alchemy": "catalog:",
         "effect": "catalog:",
@@ -68,9 +67,7 @@
         "@artisann-port/assets": "workspace:*",
         "@artisann-port/portfolio-domain": "workspace:*",
         "@artisann-port/presence": "workspace:*",
-        "@effect/platform-browser": "catalog:",
         "@effect/ui": "catalog:",
-        "@effect/ui-kit": "catalog:",
         "@fontsource-variable/geist": "catalog:",
         "@hugeicons-pro/core-solid-rounded": "catalog:",
         "cn": "catalog:",
@@ -170,31 +167,21 @@
     "@alchemy.run/github": "2.0.0-beta.85",
     "@base-ui/react": "^1.9.0",
     "@cloudflare/workers-types": "^5.20261016.1",
-    "@effect/platform-browser": "4.1.7",
     "@effect/platform-bun": "4.1.7",
     "@effect/platform-node": "4.1.7",
     "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@9a74c82",
-    "@effect/ui-kit": "https://pkg.pr.new/Effect-TS/ui/@effect/ui-kit@9a74c82",
-    "@foldkit/vite-plugin": "0.29.0",
     "@fontsource-variable/geist": "^5.3.0",
     "@hugeicons-pro/core-solid-rounded": "^4.3.4",
     "@hugeicons/react": "^1.1.10",
     "@tailwindcss/vite": "^4.3.3",
-    "@tanstack/react-router": "^1.170.45",
-    "@tanstack/react-start": "^1.169.3",
     "@types/bun": "^1.4.3",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
-    "@unpic/astro": "^1.0.2",
-    "@unpic/react": "^1.0.2",
-    "@vitejs/plugin-react": "^6.1.2",
     "alchemy": "2.0.0-beta.85",
-    "astro": "^7.4.0",
     "aws4fetch": "^1.0.20",
     "class-variance-authority": "^0.7.1",
     "cn": "^0.5.0",
     "effect": "4.1.7",
-    "foldkit": "0.170.0",
     "image-size": "^2.0.4",
     "lefthook": "^2.2.2",
     "motion": "^14.3.0",
@@ -342,8 +329,6 @@
 
     "@dotenvx/primitives": ["@dotenvx/primitives@0.8.0", "", {}, "sha512-VYJy0uhFm9zTJ1TxBaW/pA8bjbOM/OttaNMwZ1RHG4JKyRG7DhSdiqD1ipQoAyoD22olUtxbP78W9xY3Wd11bg=="],
 
-    "@effect/platform-browser": ["@effect/platform-browser@4.1.7", "", { "peerDependencies": { "effect": "^4.1.7" } }, "sha512-fvEGHHgsr4mJsLYkF+vCv+Uv5s1YtBzlUqcg5TNzxVA8WXEAkbOh4v/h1551VhtVai/3h0Pq9fkpJ1duBTxTnw=="],
-
     "@effect/platform-bun": ["@effect/platform-bun@4.1.7", "", { "dependencies": { "@effect/platform-node-shared": "4.1.7" }, "peerDependencies": { "effect": "^4.1.7" } }, "sha512-UWWFcWhpjtV/A1EUBaIGqCghCIAZmKaJndjV2pHdv4M7Rz/mP+jGwaX5zApX6QYc1dz0CXLO0bkhovQGJI5Zhg=="],
 
     "@effect/platform-node": ["@effect/platform-node@4.1.7", "", { "dependencies": { "@effect/platform-node-shared": "4.1.7", "undici": "^8.13.1" }, "peerDependencies": { "effect": "^4.1.7", "redis": ">=5.1.0 <7.0.0" } }, "sha512-+hWmfkd5QtfeDKdCnyf+Vs/XK6lnNCfwXWMXWb6YOAyhAQC6qBvHNR5Tx6Lkk8l33eL8xAalHexXF64jL8ABiQ=="],
@@ -369,8 +354,6 @@
     "@effect/tsgo-win32-x64": ["@effect/tsgo-win32-x64@0.53.3", "", { "os": "win32", "cpu": "x64" }, "sha512-tmfVk95IObJm+D0sK1Z416uspK5focwlacZQDzPJK8mzM/Tboqxr4y0MfRuOIfXigxZo0wdH0noiJ0lmoZJXwg=="],
 
     "@effect/ui": ["@effect/ui@https://pkg.pr.new/Effect-TS/ui/@effect/ui@9a74c82", { "peerDependencies": { "effect": "^4.1.4" } }, "sha512-NWpUOSgnBrGWucyyeeN10r/F8CuUrTZjkt6h518n++mvXsNNBkvVKx79VgTYmpD5DbsN2J5M42Yug7NpJtD5YA=="],
-
-    "@effect/ui-kit": ["@effect/ui-kit@https://pkg.pr.new/Effect-TS/ui/@effect/ui-kit@9a74c82", { "peerDependencies": { "@effect/ui": "^0.0.0", "effect": "^4.1.6" } }, "sha512-Kl8+x6zhnYh47dsz+74TpyFOIloYq073ssR+9yjTv8ZBW38c8VoyrxluT8YSejRK8Rb08HkDNsIum4HqFfqxSQ=="],
 
     "@emnapi/runtime": ["@emnapi/runtime@1.11.3", "", { "dependencies": { "tslib": "^2.4.0" } }, "sha512-Xz4Tpyki7XyrpbUK1jR1AhdAdaXyhhY4lZ3neLodmhpuWfy2PAQN5B46sAiU4liOXGLkHypn/qU+jvfWSCYYLA=="],
 

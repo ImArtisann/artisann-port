@@ -16,7 +16,6 @@
         "@artisann-port/presence": "workspace:*",
         "@alchemy.run/cloudflare": "catalog:",
         "@alchemy.run/domain": "catalog:",
-        "@effect/platform-browser": "catalog:",
         "@effect/ui": "catalog:",
         "alchemy": "catalog:",
         "effect": "catalog:",
