@@ -49,6 +49,11 @@ and can change production content and photos. A missing Turnstile site key or
 The website renders the Traks analytics snippet only when `TRAKS_SITE_KEY` is
 set at build time. Leave it unset for untracked local builds.
 
+`TYPESAFE_API_KEY` lets the Jev lint rules send paid model requests during
+`bun run check` and `bun run lint`. Without it they skip locally, but CI fails.
+Commits strip the key before linting, so only manual lints and CI spend
+requests.
+
 ## Deploy only with separate approval
 
 Production deployment and data migration require separate approval. Local
@@ -63,9 +68,9 @@ The shared deployment token is minted by `stacks/github.ts` and stored by the
 admin bootstrap, `bun run deploy:github`. A policy edit does not update an
 already-stored Actions secret. Re-run the approved bootstrap to apply it. The
 bootstrap also copies `WORKFLOW_SECRET_NAMES`, including registry tokens, Worker
-secrets, and `TRAKS_SITE_KEY`, into Actions secrets. Values come from the shell
-or `.env`, otherwise `.env.discord`. Missing values or disagreement between the
-files fail the bootstrap. Never print these values.
+secrets, `TRAKS_SITE_KEY`, and `TYPESAFE_API_KEY`, into Actions secrets. Values
+come from the shell or `.env`, otherwise `.env.discord`. Missing values or
+disagreement between the files fail the bootstrap. Never print these values.
 
 Do not append `--help` or `--dry-run` to `bun run deploy`. Its task runs several
 deployment commands, and extra arguments do not protect earlier commands. For an

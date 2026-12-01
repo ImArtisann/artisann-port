@@ -8,5 +8,12 @@ pre-commit:
           stage_fixed: true
         - name: lint
           glob: "*.{js,jsx,ts,tsx,mjs,cjs}"
-          run: bun x --no-install vp lint --fix {staged_files}
+          # The commit stage lints staged files with Jev credentials removed, so commits never
+          # send paid Jev requests.
+          run: node tools/oxlint/anti-slop/modes/lint.ts commit bun x --no-install vp lint --fix
           stage_fixed: true
+
+pre-push:
+    jobs:
+        - name: integrity
+          run: bun run integrity
