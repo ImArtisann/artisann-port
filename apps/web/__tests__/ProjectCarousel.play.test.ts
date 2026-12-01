@@ -1,6 +1,6 @@
 import { HtmlLocator, HtmlPlay } from "@effect/ui/html/testing";
 import { Locator } from "@effect/ui/testing";
-import { Effect } from "effect";
+import { Effect, Option } from "effect";
 import { describe, it } from "vite-plus/test";
 import { projectImageSource } from "../src/lib/project-image.ts";
 import {
@@ -19,11 +19,11 @@ const button = (name: string) => HtmlLocator.role("button", { name });
 describe("ProjectCarousel", () => {
     it("settles a preview image and retries a failed one when the carousel returns to it", async () => {
         const [first, second] = content.openSource;
-        const firstSrc = first === undefined ? null : projectImageSource(first);
-        const secondSrc = second === undefined ? null : projectImageSource(second);
 
-        if (first === undefined || second === undefined || firstSrc === null || secondSrc === null)
+        if (first === undefined || second === undefined)
             throw new Error("fixture needs two GitHub projects");
+        const firstSrc = Option.getOrThrow(projectImageSource(first));
+        const secondSrc = Option.getOrThrow(projectImageSource(second));
 
         await play(
             Effect.gen(function* () {

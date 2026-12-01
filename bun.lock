@@ -159,6 +159,7 @@
         "@hugeicons/react": "catalog:",
         "class-variance-authority": "catalog:",
         "cn": "catalog:",
+        "effect": "catalog:",
         "react": "catalog:",
         "react-dom": "catalog:",
         "shadcn": "catalog:",

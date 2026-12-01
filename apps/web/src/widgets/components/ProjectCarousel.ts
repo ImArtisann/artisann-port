@@ -12,6 +12,7 @@ import {
     ImageNotFound01Icon,
 } from "@hugeicons-pro/core-solid-rounded";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { projectImageSource } from "../../lib/project-image.ts";
 
@@ -102,7 +103,7 @@ const step = (
         ...model,
         selectedId: next.id,
         direction: delta,
-        failedImages: model.failedImages.filter((failed) => failed !== src),
+        failedImages: model.failedImages.filter((failed) => !Option.contains(src, failed)),
     };
 };
 
@@ -149,9 +150,14 @@ export const ProjectCarousel = Html.component({
                         .children(kind === "apps" ? "Nothing deployed yet." : "Nothing here yet."),
                 );
         const url = new URL(project.url);
-        const src = projectImageSource(project);
-        const failed = src === null || model.failedImages.includes(src);
-        const loading = src !== null && !model.loadedImages.includes(src);
+
+        const image = Option.filter(
+            projectImageSource(project),
+            (src) => !model.failedImages.includes(src),
+        );
+
+        const failed = Option.isNone(image);
+        const loading = Option.exists(image, (src) => !model.loadedImages.includes(src));
 
         const placeholder = h.div
             .class(
@@ -190,24 +196,26 @@ export const ProjectCarousel = Html.component({
                     )
                     .style({ "--slide-from": slideFrom })
                     .children(
-                        src === null || failed
-                            ? placeholder
-                            : h.img
-                                  // A new source is a new element, so AdoptImage settles it too.
-                                  .key(src)
-                                  .attrs({
-                                      src,
-                                      alt: `${project.name} Open Graph preview`,
-                                      width: "1200",
-                                      height: "630",
-                                      loading: "lazy",
-                                      decoding: "async",
-                                  })
-                                  .class(
-                                      "size-full object-cover transition-opacity duration-200 ease-out",
-                                      loading && "opacity-0",
-                                  )
-                                  .onMount(AdoptImage({ src })),
+                        Option.match(image, {
+                            onNone: () => placeholder,
+                            onSome: (src) =>
+                                h.img
+                                    // A new source is a new element, so AdoptImage settles it too.
+                                    .key(src)
+                                    .attrs({
+                                        src,
+                                        alt: `${project.name} Open Graph preview`,
+                                        width: "1200",
+                                        height: "630",
+                                        loading: "lazy",
+                                        decoding: "async",
+                                    })
+                                    .class(
+                                        "size-full object-cover transition-opacity duration-200 ease-out",
+                                        loading && "opacity-0",
+                                    )
+                                    .onMount(AdoptImage({ src })),
+                        }),
                         !failed && loading && placeholder,
                     ),
             ),

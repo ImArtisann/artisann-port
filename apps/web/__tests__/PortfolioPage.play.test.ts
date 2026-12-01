@@ -3,7 +3,7 @@ import { Component } from "@effect/ui";
 import { HtmlHydrate, HtmlServer } from "@effect/ui/html";
 import { HtmlLocator, HtmlPlay } from "@effect/ui/html/testing";
 import { Locator, TestHost } from "@effect/ui/testing";
-import { Deferred, Effect, Layer, Stream } from "effect";
+import { Deferred, Effect, Layer, Option, Stream } from "effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { TestClock } from "effect/testing";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
@@ -178,10 +178,9 @@ describe("PortfolioPage", () => {
 
         if (first === undefined) throw new Error("fixture needs a GitHub project");
         const edited = { ...first, url: "https://github.com/ImArtisann/renamed" };
-        const firstSrc = projectImageSource(first);
-        const editedSrc = projectImageSource(edited);
+        const firstSrc = Option.getOrThrow(projectImageSource(first));
+        const editedSrc = Option.getOrThrow(projectImageSource(edited));
 
-        if (firstSrc === null || editedSrc === null) throw new Error("fixture needs previews");
         const image = Locator.attr("alt", `${first.name} Open Graph preview`);
         const settled = "size-full object-cover transition-opacity duration-200 ease-out";
 

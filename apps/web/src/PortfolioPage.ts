@@ -34,7 +34,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { PublishedContentFeed } from "./content/services/PublishedContentFeed.ts";
 import { Gallery } from "./gallery/components/Gallery.ts";
-import { portfolioHttpLayer } from "./lib/api-client.ts";
+import { PortfolioHttp } from "./lib/api-client.ts";
 import { Notes } from "./notes/components/Notes.ts";
 import { NotesProvider, SubmitNote } from "./notes/components/NotesProvider.ts";
 import { GithubWidget } from "./widgets/components/GithubWidget.ts";
@@ -637,7 +637,7 @@ export const PortfolioPageNoDeps = PortfolioPageDef.make({
 export const PortfolioPage = PortfolioPageNoDeps.pipe(
     Component.provide(
         Layer.mergeAll(GetSiteContent.layer, WatchPublishedContent.layer, SubmitNote.layer).pipe(
-            Layer.provideMerge(Layer.mergeAll(portfolioHttpLayer(""), PublishedContentFeed.layer)),
+            Layer.provideMerge(Layer.mergeAll(PortfolioHttp.layer(""), PublishedContentFeed.layer)),
         ),
     ),
 );

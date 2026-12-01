@@ -1,5 +1,5 @@
 import { Story } from "@effect/ui/testing";
-import { Effect, type Scope } from "effect";
+import { Effect, Option, type Scope } from "effect";
 import { describe, expect, it } from "vite-plus/test";
 import { projectImageSource } from "../src/lib/project-image.ts";
 import {
@@ -32,9 +32,9 @@ describe("ProjectCarousel", () => {
     it("retries a failed preview when the carousel returns to it", () =>
         run(
             Effect.gen(function* () {
-                const src = first === undefined ? null : projectImageSource(first);
+                if (first === undefined) throw new Error("fixture needs a preview image");
+                const src = Option.getOrThrow(projectImageSource(first));
 
-                if (src === null) throw new Error("fixture needs a preview image");
                 const s = yield* Story.make(ProjectCarousel, props);
 
                 s.send(ProjectCarouselMessage.CompletedAdoptImage({ src, failed: true }));

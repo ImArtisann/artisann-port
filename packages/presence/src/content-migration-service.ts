@@ -1,6 +1,7 @@
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { CurrentPortfolioActor } from "@artisann-port/portfolio-domain/portfolio-actor.context";
 import { SiteContentAggregate } from "@artisann-port/portfolio-domain/content/site-content.aggregate";
@@ -32,28 +33,12 @@ export const PortfolioMigrationStatus = Schema.Struct({
     target: ContentState,
     converged: Schema.Boolean,
 });
-export type PortfolioMigrationStatus = typeof PortfolioMigrationStatus.Type;
 
-export class PortfolioMigration extends Context.Service<
-    PortfolioMigration,
-    {
-        readonly prepare: (
-            epoch: string,
-        ) => Effect.Effect<PortfolioMigrationStatus, ContentMigrationFailure>;
-        readonly importPage: (
-            take: number,
-        ) => Effect.Effect<PortfolioMigrationStatus, ContentMigrationFailure>;
-        readonly status: Effect.Effect<PortfolioMigrationStatus, ContentMigrationFailure>;
-        readonly exportPage: (
-            after: number,
-            take: number,
-        ) => Effect.Effect<ContentMigrationPage, ContentMigrationFailure>;
-        readonly handoff: Effect.Effect<PortfolioMigrationStatus, ContentMigrationFailure>;
-    }
->()("Portfolio/Migration") {}
+export type PortfolioMigrationStatus = typeof PortfolioMigrationStatus.Type;
 
 function native<A, I>(schema: Schema.Codec<A, I>, run: () => Promise<ContentMigrationResult<I>>) {
     const unavailable = () => new ContentMigrationFailure({ reason: "unavailable" });
+
     return Effect.tryPromise({ try: run, catch: unavailable }).pipe(
         Effect.flatMap((result) =>
             Schema.decodeUnknownEffect(contentMigrationResult(schema))(result).pipe(
@@ -72,9 +57,24 @@ function native<A, I>(schema: Schema.Codec<A, I>, run: () => Promise<ContentMigr
     );
 }
 
-export const PortfolioMigrationLive = Layer.effect(
+export class PortfolioMigration extends Context.Service<
     PortfolioMigration,
-    Effect.gen(function* () {
+    {
+        readonly prepare: (
+            epoch: string,
+        ) => Effect.Effect<PortfolioMigrationStatus, ContentMigrationFailure>;
+        readonly importPage: (
+            take: number,
+        ) => Effect.Effect<PortfolioMigrationStatus, ContentMigrationFailure>;
+        readonly status: Effect.Effect<PortfolioMigrationStatus, ContentMigrationFailure>;
+        readonly exportPage: (
+            after: number,
+            take: number,
+        ) => Effect.Effect<ContentMigrationPage, ContentMigrationFailure>;
+        readonly handoff: Effect.Effect<PortfolioMigrationStatus, ContentMigrationFailure>;
+    }
+>()("Portfolio/Migration", {
+    make: Effect.gen(function* () {
         const { writer } = yield* CmsBindings;
         const content = yield* SiteContentAggregate;
         const reviews = yield* NoteReview;
@@ -83,14 +83,19 @@ export const PortfolioMigrationLive = Layer.effect(
         const status = Effect.gen(function* () {
             const source = yield* native(ContentMigrationStatus, () => writer.migrationStatus());
             const target = yield* content.state(SITE_CONTENT_ID);
+
             const converged =
                 source.control !== null &&
                 source.control.epoch === target.sourceEpoch &&
                 source.control.sequence === target.sourceSequence &&
                 target.decisionsImported &&
                 sourceSnapshotMatches(source.snapshot, target);
+
             return { source, target, converged } satisfies PortfolioMigrationStatus;
-        }).pipe(Effect.catchDefect(() => Effect.fail(failure())));
+        }).pipe(
+            Effect.catchDefect(() => Effect.fail(failure())),
+            Effect.withSpan("PortfolioMigration.status"),
+        );
 
         const importDecision = Effect.fn("PortfolioMigration.importDecision")(function* (
             epoch: string,
@@ -102,9 +107,13 @@ export const PortfolioMigrationLive = Layer.effect(
                 })
                 .pipe(
                     Effect.provideService(CurrentPortfolioActor, "migration"),
+                    Effect.tapError((error) =>
+                        Effect.logWarning("PortfolioMigration.importDecision failed", error._tag),
+                    ),
                     Effect.mapError(() => new ContentMigrationFailure({ reason: "conflict" })),
                 );
             const review = yield* reviews.state(id);
+
             if (!(decision === "rejected" ? review.rejected : review.deleted))
                 return yield* new ContentMigrationFailure({ reason: "conflict" });
         });
@@ -112,12 +121,13 @@ export const PortfolioMigrationLive = Layer.effect(
         /** One bounded page of the decisions present before capture began. */
         const importDecisionPage = Effect.fn("PortfolioMigration.importDecisionPage")(function* (
             epoch: string,
-            cursor: string | null,
+            cursor: Option.Option<string>,
             take: number,
         ) {
             const page = yield* native(ContentDecisionPage, () =>
-                writer.migrationDecisions(cursor, take),
+                writer.migrationDecisions(Option.getOrNull(cursor), take),
             );
+
             for (const decision of page.decisions) yield* importDecision(epoch, decision);
             yield* content
                 .send(
@@ -133,6 +143,12 @@ export const PortfolioMigrationLive = Layer.effect(
                 )
                 .pipe(
                     Effect.provideService(CurrentPortfolioActor, "migration"),
+                    Effect.tapError((error) =>
+                        Effect.logWarning(
+                            "PortfolioMigration.importDecisionPage failed",
+                            error._tag,
+                        ),
+                    ),
                     Effect.mapError(() => new ContentMigrationFailure({ reason: "conflict" })),
                 );
         });
@@ -155,9 +171,13 @@ export const PortfolioMigrationLive = Layer.effect(
                 )
                 .pipe(
                     Effect.provideService(CurrentPortfolioActor, "migration"),
+                    Effect.tapError((error) =>
+                        Effect.logWarning("PortfolioMigration.importRecord failed", error._tag),
+                    ),
                     Effect.mapError(() => new ContentMigrationFailure({ reason: "conflict" })),
                 );
             const target = yield* content.state(SITE_CONTENT_ID);
+
             if (
                 target.sourceEpoch !== record.epoch ||
                 target.sourceSequence < record.sequence ||
@@ -172,13 +192,22 @@ export const PortfolioMigrationLive = Layer.effect(
                 const baseline = yield* native(ContentMigrationRecord, () =>
                     writer.migrationPrepare(epoch),
                 );
+
                 const target = yield* content.state(SITE_CONTENT_ID);
+
                 if (!target.active && target.sourceEpoch === null) yield* importRecord(baseline);
+
                 if (target.sourceEpoch !== null && target.sourceEpoch !== epoch)
                     return yield* new ContentMigrationFailure({ reason: "conflict" });
                 const imported = yield* content.state(SITE_CONTENT_ID);
+
                 if (!imported.active && !imported.decisionsImported)
-                    yield* importDecisionPage(epoch, imported.decisionCursor, 100);
+                    yield* importDecisionPage(
+                        epoch,
+                        Option.fromNullOr(imported.decisionCursor),
+                        100,
+                    );
+
                 return yield* status;
             },
             Effect.catchDefect(() => Effect.fail(failure())),
@@ -189,29 +218,39 @@ export const PortfolioMigrationLive = Layer.effect(
                 if (!Number.isSafeInteger(take) || take < 1 || take > 100)
                     return yield* new ContentMigrationFailure({ reason: "invalid" });
                 const current = yield* status;
+
                 if (current.source.control === null)
                     return yield* new ContentMigrationFailure({ reason: "not-prepared" });
+
                 if (current.target.active || current.source.control.mode !== "legacy")
                     return yield* new ContentMigrationFailure({ reason: "fenced" });
+
                 if (current.target.sourceEpoch === null) {
                     const baseline = yield* native(ContentMigrationRecord, () =>
                         writer.migrationBaseline(),
                     );
+
                     yield* importRecord(baseline);
                 }
+
                 const target = yield* content.state(SITE_CONTENT_ID);
+
                 if (!target.decisionsImported) {
                     yield* importDecisionPage(
                         current.source.control.epoch,
-                        target.decisionCursor,
+                        Option.fromNullOr(target.decisionCursor),
                         take,
                     );
+
                     return yield* status;
                 }
+
                 const page = yield* native(ContentMigrationPage, () =>
                     writer.migrationEntries(target.sourceSequence, take),
                 );
+
                 for (const record of page.entries) yield* importRecord(record);
+
                 return yield* status;
             },
             Effect.catchDefect(() => Effect.fail(failure())),
@@ -227,8 +266,10 @@ export const PortfolioMigrationLive = Layer.effect(
         const handoff = Effect.gen(function* () {
             const current = yield* status;
             const control = current.source.control;
+
             if (control === null)
                 return yield* new ContentMigrationFailure({ reason: "not-prepared" });
+
             if (current.target.active) {
                 if (
                     current.target.sourceEpoch !== control.epoch ||
@@ -238,14 +279,19 @@ export const PortfolioMigrationLive = Layer.effect(
                 yield* native(ContentMigrationControl, () =>
                     writer.migrationComplete(control.epoch, control.sequence),
                 );
+
                 return yield* status;
             }
+
             if (!current.converged)
                 return yield* new ContentMigrationFailure({ reason: "conflict" });
+
             const frozen = yield* native(ContentMigrationRecord, () =>
                 writer.migrationFence(control.epoch, control.sequence),
             );
+
             const target = yield* content.state(SITE_CONTENT_ID);
+
             if (
                 !sourceSnapshotMatches(frozen.snapshot, target) ||
                 target.sourceEpoch !== frozen.epoch ||
@@ -262,17 +308,25 @@ export const PortfolioMigrationLive = Layer.effect(
                 )
                 .pipe(
                     Effect.provideService(CurrentPortfolioActor, "migration"),
+                    Effect.tapError((error) =>
+                        Effect.logWarning("PortfolioMigration.handoff failed", error._tag),
+                    ),
                     Effect.mapError(() => new ContentMigrationFailure({ reason: "conflict" })),
                 );
             yield* native(ContentMigrationControl, () =>
                 writer.migrationComplete(frozen.epoch, frozen.sequence),
             );
+
             return yield* status;
         }).pipe(
             Effect.catchDefect(() => Effect.fail(failure())),
             Effect.withSpan("PortfolioMigration.handoff"),
         );
 
-        return PortfolioMigration.of({ prepare, importPage, status, exportPage, handoff });
+        return { prepare, importPage, status, exportPage, handoff };
     }),
-);
+}) {
+    static readonly layer = Layer.effect(this, this.make);
+}
+
+export const PortfolioMigrationLive = PortfolioMigration.layer;

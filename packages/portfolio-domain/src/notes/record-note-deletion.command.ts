@@ -3,6 +3,7 @@ import { PortfolioAuthority, PortfolioDenied } from "../portfolio-authority.midd
 import { NoteReviewId } from "./note-review.id.ts";
 
 export class NoteDeleted extends Domain.Event("NoteDeleted") {}
+
 /** Makes deletion final before `DeleteNote` removes the published note. */
 export class RecordNoteDeletion extends Domain.Command("RecordNoteDeletion", {
     target: NoteReviewId,

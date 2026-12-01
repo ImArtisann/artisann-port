@@ -5,6 +5,7 @@
  */
 
 export const PORTFOLIO_API_ORIGIN = "https://presence.artisann.dev";
+
 export const PRESENCE_WEBSOCKET_PATH = "/presence";
 
 /**
@@ -15,11 +16,13 @@ export const PRESENCE_WEBSOCKET_PATH = "/presence";
 export function isPortfolioApiOrigin(value: string): boolean {
     if (value.length === 0 || value !== value.trim()) return false;
     let parsed: URL;
+
     try {
         parsed = new URL(value);
     } catch {
         return false;
     }
+
     return (
         parsed.pathname === "/" &&
         parsed.username === "" &&

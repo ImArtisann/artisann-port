@@ -15,6 +15,9 @@ import { RecordPhotoUncertainty } from "@artisann-port/portfolio-domain/photo/re
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Match from "effect/Match";
+import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 
 export class PhotoMutationError extends Schema.TaggedError<PhotoMutationError>()(
@@ -39,14 +42,16 @@ export interface PhotoOperationStart {
     readonly operation: PhotoOperationState;
     readonly execute: boolean;
 }
+
 export interface PhotoOperatorDecision {
     readonly operationId: string;
     readonly expectedGeneration: number;
     readonly disposition: "resume" | "abort";
-    readonly observedEtag: string | null;
+    readonly observedEtag: Option.Option<string>;
     readonly actor: PhotoWriter;
     readonly confirmation: "original-writer-stopped";
 }
+
 export class PhotoDomainService extends Context.Service<
     PhotoDomainService,
     {
@@ -67,7 +72,7 @@ export class PhotoDomainService extends Context.Service<
             key: string,
             operationId: string,
             generation: number,
-            etag: string | null,
+            etag: Option.Option<string>,
         ) => Effect.Effect<PhotoOperationState, PhotoMutationError>;
         readonly complete: (
             key: string,
@@ -86,13 +91,10 @@ export class PhotoDomainService extends Context.Service<
             decision: PhotoOperatorDecision,
         ) => Effect.Effect<PhotoOperationState, PhotoMutationError>;
     }
->()("PhotoDomain.Service") {}
-
-/** The hosting Portfolio model supplies PhotoOperations; this layer never creates another model. */
-export const PhotoDomainLive = Layer.effect(
-    PhotoDomainService,
-    Effect.gen(function* () {
+>()("PhotoDomain.Service", {
+    make: Effect.gen(function* () {
         const operations = yield* PhotoOperations;
+
         const lookup = Effect.fn("PhotoDomain.lookup")(function* (
             key: string,
             operationId: string,
@@ -106,25 +108,33 @@ export const PhotoDomainLive = Layer.effect(
                         ),
                     ),
                 );
+
             const operation = Object.hasOwn(state.operations, operationId)
                 ? state.operations[operationId]
                 : undefined;
+
             if (operation === undefined)
                 return yield* new PhotoMutationError({
                     reason: "OperationConflict",
                     outcome: "unknown",
                 });
+
             return operation;
         });
+
         const begin = Effect.fn("PhotoDomain.begin")(function* (
             operationId: string,
             request: PhotoOperationRequest,
         ) {
-            const command =
-                request._tag === "Upload"
-                    ? new RequestPhotoUpload({ operationId, request })
-                    : new RequestPhotoDeletion({ operationId, request });
+            const command = Match.valueTags(request, {
+                Upload: (upload) => new RequestPhotoUpload({ operationId, request: upload }),
+                Delete: (deletion) => new RequestPhotoDeletion({ operationId, request: deletion }),
+            });
+
             const receipt = yield* operations.send(request.key, command).pipe(
+                Effect.tapError((error) =>
+                    Effect.logWarning("PhotoDomain.begin failed", error._tag),
+                ),
                 Effect.mapError(
                     () =>
                         new PhotoMutationError({
@@ -138,14 +148,18 @@ export const PhotoDomainLive = Layer.effect(
                     ),
                 ),
             );
+
             const operation = receipt.reply.state.operations[operationId];
+
             if (operation === undefined)
                 return yield* new PhotoMutationError({
                     reason: "Unavailable",
                     outcome: "not-applied",
                 });
+
             return { operation, execute: receipt.events.length > 0 };
         });
+
         const authorize = Effect.fn("PhotoDomain.authorize")(function* (
             key: string,
             operationId: string,
@@ -154,6 +168,9 @@ export const PhotoDomainLive = Layer.effect(
             yield* operations
                 .send(key, new AuthorizePhotoExecution({ operationId, generation }))
                 .pipe(
+                    Effect.tapError((error) =>
+                        Effect.logWarning("PhotoDomain.authorize failed", error._tag),
+                    ),
                     Effect.mapError(
                         () =>
                             new PhotoMutationError({
@@ -168,15 +185,26 @@ export const PhotoDomainLive = Layer.effect(
                     ),
                 );
         });
+
         const prepareDeletion = Effect.fn("PhotoDomain.prepareDeletion")(function* (
             key: string,
             operationId: string,
             generation: number,
-            etag: string | null,
+            etag: Option.Option<string>,
         ) {
             const receipt = yield* operations
-                .send(key, new PreparePhotoDeletion({ operationId, generation, etag }))
+                .send(
+                    key,
+                    new PreparePhotoDeletion({
+                        operationId,
+                        generation,
+                        etag: Option.getOrNull(etag),
+                    }),
+                )
                 .pipe(
+                    Effect.tapError((error) =>
+                        Effect.logWarning("PhotoDomain.prepareDeletion failed", error._tag),
+                    ),
                     Effect.mapError(
                         () => new PhotoMutationError({ reason: "Uncertain", outcome: "unknown" }),
                     ),
@@ -186,11 +214,15 @@ export const PhotoDomainLive = Layer.effect(
                         ),
                     ),
                 );
+
             const operation = receipt.reply.state.operations[operationId];
+
             if (operation === undefined)
                 return yield* new PhotoMutationError({ reason: "Uncertain", outcome: "unknown" });
+
             return operation;
         });
+
         const complete = Effect.fn("PhotoDomain.complete")(function* (
             key: string,
             operationId: string,
@@ -198,9 +230,10 @@ export const PhotoDomainLive = Layer.effect(
             outcome: PhotoOperationOutcome,
         ) {
             const failure =
-                outcome._tag === "Uploaded" || outcome._tag === "Deleted"
+                Predicate.isTagged(outcome, "Uploaded") || Predicate.isTagged(outcome, "Deleted")
                     ? new PhotoMutationError({ reason: "Partial", outcome: "applied" })
                     : new PhotoMutationError({ reason: "Unavailable", outcome: "not-applied" });
+
             yield* operations
                 .send(key, new CompletePhotoOperation({ operationId, generation, outcome }), {
                     commandId: `${operationId}:complete:${generation}`,
@@ -210,6 +243,7 @@ export const PhotoDomainLive = Layer.effect(
                     Effect.catchDefect(() => Effect.fail(failure)),
                 );
         });
+
         const uncertain = Effect.fn("PhotoDomain.uncertain")(function* (
             key: string,
             operationId: string,
@@ -219,6 +253,9 @@ export const PhotoDomainLive = Layer.effect(
             yield* operations
                 .send(key, new RecordPhotoUncertainty({ operationId, generation, stage }))
                 .pipe(
+                    Effect.tapError((error) =>
+                        Effect.logWarning("PhotoDomain.uncertain failed", error._tag),
+                    ),
                     Effect.mapError(
                         () => new PhotoMutationError({ reason: "Uncertain", outcome: "unknown" }),
                     ),
@@ -229,27 +266,46 @@ export const PhotoDomainLive = Layer.effect(
                     ),
                 );
         });
+
         const reconcile = Effect.fn("PhotoDomain.reconcile")(function* (
             key: string,
             decision: PhotoOperatorDecision,
         ) {
-            const receipt = yield* operations.send(key, new ReconcilePhotoOperation(decision)).pipe(
-                Effect.mapError(
-                    () =>
-                        new PhotoMutationError({ reason: "OperationConflict", outcome: "unknown" }),
-                ),
-                Effect.catchDefect(() =>
-                    Effect.fail(
-                        new PhotoMutationError({ reason: "Uncertain", outcome: "unknown" }),
+            const receipt = yield* operations
+                .send(
+                    key,
+                    new ReconcilePhotoOperation({
+                        ...decision,
+                        observedEtag: Option.getOrNull(decision.observedEtag),
+                    }),
+                )
+                .pipe(
+                    Effect.tapError((error) =>
+                        Effect.logWarning("PhotoDomain.reconcile failed", error._tag),
                     ),
-                ),
-            );
+                    Effect.mapError(
+                        () =>
+                            new PhotoMutationError({
+                                reason: "OperationConflict",
+                                outcome: "unknown",
+                            }),
+                    ),
+                    Effect.catchDefect(() =>
+                        Effect.fail(
+                            new PhotoMutationError({ reason: "Uncertain", outcome: "unknown" }),
+                        ),
+                    ),
+                );
+
             const operation = receipt.reply.state.operations[decision.operationId];
+
             if (operation === undefined)
                 return yield* new PhotoMutationError({ reason: "Uncertain", outcome: "unknown" });
+
             return operation;
         });
-        return PhotoDomainService.of({
+
+        return {
             begin,
             lookup,
             authorize,
@@ -257,6 +313,11 @@ export const PhotoDomainLive = Layer.effect(
             complete,
             uncertain,
             reconcile,
-        });
+        };
     }),
-);
+}) {
+    static readonly layer = Layer.effect(this, this.make);
+}
+
+/** The hosting Portfolio model supplies PhotoOperations; this layer never creates another model. */
+export const PhotoDomainLive = PhotoDomainService.layer;

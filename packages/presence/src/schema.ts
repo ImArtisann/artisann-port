@@ -13,13 +13,6 @@ const DiscordStatus = Schema.Literals(["online", "idle", "dnd", "offline"]);
 const Playback = Schema.Literals(["playing", "paused", "last-played", "none"]);
 
 /**
- * Discord presence status, or `null` when it is unknown — the snapshot has
- * never been written, or it is stale and reporting the last known status as
- * live would be a lie.
- */
-export type PresenceStatus = typeof DiscordStatus.Type | null;
-
-/**
  * `playing` and `paused` describe a song Discord is reporting right now.
  * `last-played` is the retained song from an earlier pass, kept when nothing
  * is playing. `none` means no song has ever been observed.
@@ -58,6 +51,13 @@ export const PresenceSnapshot = Schema.Struct({
 });
 
 export type PresenceSnapshot = typeof PresenceSnapshot.Type;
+
+/**
+ * Discord presence status, or `null` when it is unknown — the snapshot has
+ * never been written, or it is stale and reporting the last known status as
+ * live would be a lie.
+ */
+export type PresenceStatus = typeof PresenceSnapshot.fields.status.Type;
 
 /**
  * Effect decoder for a stored snapshot *document*: the JSON text as it lives

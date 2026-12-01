@@ -7,10 +7,11 @@
  * the bot leaves the stored snapshot untouched, so a Gateway outage or a
  * Discord client going offline can never erase the last song.
  */
+import * as Option from "effect/Option";
 import { PRESENCE_STALE_AFTER_MS } from "./config.ts";
 import { findSongCandidate, presenceStatus } from "./activity.ts";
 import type { DiscordPresence } from "./activity.ts";
-import type { PresenceSnapshot } from "./schema.ts";
+import type { PresencePlayback, PresenceSnapshot } from "./schema.ts";
 
 /**
  * Merge a freshly observed presence with the snapshot already stored.
@@ -22,16 +23,25 @@ import type { PresenceSnapshot } from "./schema.ts";
  * has genuinely never held a song produces `none`.
  */
 export function mergePresence(
-    previous: PresenceSnapshot | null,
+    previous: Option.Option<PresenceSnapshot>,
     presence: DiscordPresence,
     observedAt: Date,
 ): PresenceSnapshot {
     const candidate = findSongCandidate(presence);
-    const retained = previous?.song ?? null;
+    const retained = Option.flatMap(previous, (snapshot) => Option.fromNullOr(snapshot.song));
+
     return {
         status: presenceStatus(presence),
-        song: candidate?.song ?? retained,
-        playback: candidate?.playback ?? (retained === null ? "none" : "last-played"),
+        song: Option.getOrNull(
+            Option.orElse(
+                Option.map(candidate, ({ song }) => song),
+                () => retained,
+            ),
+        ),
+        playback: Option.match(candidate, {
+            onSome: ({ playback }): PresencePlayback => playback,
+            onNone: () => (Option.isNone(retained) ? "none" : "last-played"),
+        }),
         updatedAt: observedAt.toISOString(),
         stale: false,
     };
@@ -46,11 +56,14 @@ export function mergePresence(
  */
 export function withFreshness(snapshot: PresenceSnapshot, now: Date): PresenceSnapshot {
     const updatedAt = snapshot.updatedAt === null ? null : Date.parse(snapshot.updatedAt);
+
     const fresh =
         updatedAt !== null &&
         !Number.isNaN(updatedAt) &&
         now.getTime() - updatedAt <= PRESENCE_STALE_AFTER_MS;
+
     if (fresh) return { ...snapshot, stale: false };
+
     return {
         status: null,
         song: snapshot.song,

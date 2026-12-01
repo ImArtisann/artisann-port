@@ -47,7 +47,7 @@ const renderPage = Effect.fn("renderPage")(function* (initialContent: SiteConten
  * loaded once per server: once per Worker isolate, and once for the whole prerender.
  */
 export default Layer.unwrap(
-    Effect.map(Effect.cached(Effect.tryPromise(loadSiteContent)), (initialContent) =>
+    Effect.map(Effect.cached(loadSiteContent()), (initialContent) =>
         HttpRouter.add(
             "GET",
             "/",

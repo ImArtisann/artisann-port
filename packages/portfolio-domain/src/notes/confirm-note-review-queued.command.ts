@@ -3,6 +3,7 @@ import { PortfolioAuthority, PortfolioDenied } from "../portfolio-authority.midd
 import { NoteReviewId } from "./note-review.id.ts";
 
 export class NoteReviewQueued extends Domain.Event("NoteReviewQueued") {}
+
 export class ConfirmNoteReviewQueued extends Domain.Command("ConfirmNoteReviewQueued", {
     target: NoteReviewId,
     middleware: [PortfolioAuthority],
