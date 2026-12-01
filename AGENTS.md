@@ -175,7 +175,7 @@ stack-specific scripts for approved previews.
 
 | Path                              | Purpose                                                                                                     |
 | --------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `apps/web/src`                    | Effect UI root and widgets in `app/`, browser `entry.ts`, Worker `ssr.ts`, prerendering, and backend proxy. |
+| `apps/web/src`                    | `PortfolioPage.ts`, `widgets/`, `components/`, browser `main.ts`, `entry.server.ts`, and `worker.ts` proxy. |
 | `apps/web/src/lib`                | Typed HTTP client, native presence stream, build-time content, shuffle helpers.                             |
 | `apps/discord/src`                | Bot configuration, commands, CMS, notes, photos, presence, and HTTP clients.                                |
 | `apps/jakes-cats/src`             | Foldkit `App.ts`, views, entries, request renderer, API client, and browser-safe contracts.                 |
@@ -355,17 +355,18 @@ composition root provides everything.
 ### Web UI
 
 Tailwind v4 utilities. Preserve `data-design-node` and `data-portfolio-section`
-under `apps/web/src/app/`. Keep a real static Turnstile script tag in
-`apps/web/src/ssr.ts` pointing to
+in `apps/web/src/PortfolioPage.ts`, `widgets/`, and `components/`. Keep a real
+static Turnstile script tag in `apps/web/index.html` pointing to
 `https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit`. Dynamic
 injection fails with "Could not find Turnscript tag." The composer requires both
 a public site key and `PUBLIC_NOTES_COMPOSER=enabled`.
 
-Traks analytics (<https://traks.dev/docs>) loads from `apps/web/src/ssr.ts`. Its
-queue stub and `https://analytics-collect.artisann.dev/t.js` appear only when
-the build has `TRAKS_SITE_KEY`, which is public by design. CI reads it from
-Actions secrets. The key accepts the registered domain, subdomains, and
-localhost. Custom events use `window.traks(name, props?, value?)`.
+Traks analytics (<https://traks.dev/docs>) loads from `apps/web/index.html`,
+filled in by `apps/web/src/document-head.ts` at build time. Its queue stub and
+`https://analytics-collect.artisann.dev/t.js` appear only when the build has
+`TRAKS_SITE_KEY`, which is public by design. CI reads it from Actions secrets.
+The key accepts the registered domain, subdomains, and localhost. Custom events
+use `window.traks(name, props?, value?)`.
 
 Preserve the incumbent design, initial HTML, metadata, routes, accessibility,
 loading states, and failure states. Portfolio stays prerendered. Cats stays
@@ -401,7 +402,7 @@ Authority and migration adapters include these files.
 Application composition starts in these files.
 
 - `apps/discord/src/main.ts` and its typed HTTP client layers.
-- `apps/web/src/app/portfolio.ts`, `entry.ts`, `ssr.ts`, `worker.ts`,
+- `apps/web/src/PortfolioPage.ts`, `main.ts`, `entry.server.ts`, `worker.ts`,
   `lib/api-client.ts`, `lib/presence-client.ts`, `lib/site-content.ts`.
 - `apps/jakes-cats/src/App.ts`, `entry.ts`, `entry.server.ts`, `worker.ts`.
 

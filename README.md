@@ -80,7 +80,7 @@ A preview is not permission to deploy.
 
 ## Update the domain list
 
-Edit `DOMAINS` in `apps/web/src/app/portfolio.ts` to change **Domain list**. The
+Edit `DOMAINS` in `apps/web/src/PortfolioPage.ts` to change **Domain list**. The
 section appears below **Personal records** in the desktop sidebar and mobile
 layout. The domain list is static and is not managed by the Discord CMS.
 
