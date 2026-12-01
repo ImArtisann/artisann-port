@@ -15,6 +15,27 @@
         "noUncheckedIndexedAccess": true,
         "noImplicitOverride": true,
         "noFallthroughCasesInSwitch": true,
-        "plugins": [{ "name": "@effect/language-service", "diagnostics": false }]
+        "plugins": [
+            {
+                "name": "@effect/language-service",
+                "diagnostics": false,
+                "allowedUnstableApis": [
+                    "effect/http",
+                    "effect/socket",
+                    "effect/reactivity/AsyncResult",
+                    "effect/rpc/RpcMiddleware#Service",
+                    "effect/crypto/SecureRandom#SecureRandom",
+                    "effect/crypto/SecureRandom#layerWebCrypto",
+                    "effect/ConfigProvider#fromDotEnv",
+                    "effect/FileSystem#FileSystem",
+                    "effect/Path#Path",
+                    "effect/Path#layer",
+                    "@effect/platform-browser/BrowserRuntime#runMain",
+                    "@effect/platform-bun/BunRuntime#runMain",
+                    "@effect/platform-bun/BunSocket#layerWebSocketConstructor"
+                ],
+                "allowedExperimentalApis": ["@effect/ui"]
+            }
+        ]
     }
 }

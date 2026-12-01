@@ -528,8 +528,11 @@ Working rules:
 - Effect UI requires `strict` and `exactOptionalPropertyTypes`. The shared base
   tsconfig sets `strict`, and both app tsconfigs set the other. Pass no
   `undefined` to an optional property; leave the key out.
-- Every Effect UI API reports an `effecttsgo(experimental-api-usage)` warning.
-  Warnings do not fail `bun run check`.
+- `packages/typescript-config/base.json` allowlists the unstable and
+  experimental Effect APIs this repo depends on (`allowedUnstableApis`,
+  `allowedExperimentalApis`), including all of `@effect/ui` and `effect/http`.
+  Add a new module or export there when you adopt it deliberately; do not
+  suppress the warning per line.
 - Do not add `@effect/vitest`. Under `vp test` it loads a second Vitest copy and
   its suites fail to register. Write tests with `it` from `vite-plus/test` and
   run each Effect with `Effect.runPromise`. Add `Effect.scoped` for `Story` and
