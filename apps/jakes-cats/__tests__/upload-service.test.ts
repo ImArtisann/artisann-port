@@ -3,7 +3,7 @@ import * as Effect from "effect/Effect";
 import * as Random from "effect/Random";
 import * as TestClock from "effect/testing/TestClock";
 import * as Redacted from "effect/Redacted";
-import { MAX_UPLOAD_BYTES } from "../src/contracts.ts";
+import { MAX_UPLOAD_BYTES } from "../src/domain/Contracts.ts";
 import { handleCatsRequest } from "../src/server/http.ts";
 import { UploadService } from "../src/server/upload-service.ts";
 import { WEBP_BYTES, uploadWorld } from "./upload-world.ts";

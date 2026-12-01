@@ -6,8 +6,8 @@
  * serialized away.
  */
 import { describe, expect, it } from "vite-plus/test";
-import { SERVER_FAILURE_MESSAGES } from "../src/contracts.ts";
-import { failureMessage } from "../src/components/toast-message.ts";
+import { SERVER_FAILURE_MESSAGES } from "../src/domain/Contracts.ts";
+import { failureMessage } from "../src/domain/ApiFailure.ts";
 
 describe("failureMessage", () => {
     it("shows an approved server phrase that arrives as a plain Error", () => {

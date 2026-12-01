@@ -39,10 +39,14 @@ export default Alchemy.Stack(
         const websiteProps = {
             rootDir: fileURLToPath(new URL(".", import.meta.url)),
             env: { CATS: backend },
-            assets: { runWorkerFirst: ["/api/*"] },
+            // In dev the Vite asset handler would answer `/` with the unfilled `index.html`
+            // template; the Worker renders it instead. The build ships no `index.html`.
+            assets: { runWorkerFirst: ["/", "/index.html", "/api/*"] },
+            // vite.config.ts builds the Worker in its own environment, beside the page renderer.
+            viteEnvironments: { entry: "worker" },
         };
 
-        const website = yield* Cloudflare.Website.Foldkit(
+        const website = yield* Cloudflare.Website.Vite(
             "Website",
             stage === "prod"
                 ? { ...websiteProps, domain: { name: "jakes.cat", aliases: ["www.jakes.cat"] } }

@@ -21,7 +21,7 @@ import {
     type LeaderboardEntry,
     type LeaderboardPayload,
     type PhotoDetail,
-} from "../contracts.ts";
+} from "#domain/Contracts";
 import type { PhotosR2ReadBinding } from "../env.ts";
 import { HeartsService } from "./hearts-service.ts";
 

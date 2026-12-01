@@ -24,7 +24,7 @@ import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import { PhotoTag } from "@artisann-port/presence/photos";
-import { MAX_UPLOAD_BYTES, type UploadResult } from "../contracts.ts";
+import { MAX_UPLOAD_BYTES, type UploadResult } from "#domain/Contracts";
 import { isAuthorized } from "./auth.ts";
 import { capRequestBody, isBodyTooLarge } from "./body-limit.ts";
 import { UploadError, UploadService } from "./upload-service.ts";

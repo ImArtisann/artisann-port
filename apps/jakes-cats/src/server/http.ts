@@ -8,7 +8,7 @@ import {
     LikeInput,
     SERVER_FAILURE_MESSAGES,
     type ServerFailureMessage,
-} from "../contracts.ts";
+} from "#domain/Contracts";
 import { isAuthorized } from "./auth.ts";
 import { capRequestBody } from "./body-limit.ts";
 import { DeckService } from "./deck-service.ts";

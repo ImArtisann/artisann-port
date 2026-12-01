@@ -1,4 +1,5 @@
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 
 /** Drag distance (px) or velocity (px/s) that commits a swipe instead of snapping back. */
 export const SWIPE_OFFSET_PX = 80;
@@ -30,7 +31,9 @@ export const DRAG_ROTATE_DEG = 15;
 export const STAMP_ROTATE_DEG = 12;
 
 /** Which way a card leaves the deck: right hearts, left skips. */
-export type SwipeDirection = "left" | "right";
+export const SwipeDirection = Schema.Literals(["left", "right"]);
+
+export type SwipeDirection = typeof SwipeDirection.Type;
 
 /**
  * Direction a drag commits to; none when it should snap back. Distance wins

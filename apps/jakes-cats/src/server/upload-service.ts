@@ -14,7 +14,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { photoKey, type PhotoTag } from "@artisann-port/presence/photos";
 import { PhotoOwnerClient } from "@artisann-port/presence/photo-owner-client";
-import { MAX_PHOTO_EDGE_PX, MAX_UPLOAD_BYTES, type UploadResult } from "../contracts.ts";
+import { MAX_PHOTO_EDGE_PX, MAX_UPLOAD_BYTES, type UploadResult } from "#domain/Contracts";
 import { HeartsService } from "./hearts-service.ts";
 import { nextPhotoId } from "./photo-id.ts";
 

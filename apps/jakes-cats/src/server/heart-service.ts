@@ -16,7 +16,7 @@ import {
     SITE_PHOTO_TAG,
     type CommentResult,
     type LikeResult,
-} from "../contracts.ts";
+} from "#domain/Contracts";
 import type { VisitorRateLimitBinding } from "../env.ts";
 import { spamProblem } from "./comment-filter.ts";
 import { PhotosBinding } from "./deck-service.ts";

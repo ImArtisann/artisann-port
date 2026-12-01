@@ -9,7 +9,7 @@ import { Photo } from "@artisann-port/cats-domain/photo.aggregate";
 import { PhotoIndex } from "@artisann-port/cats-domain/photo-index.projection";
 import { Timestamp } from "@artisann-port/cats-domain/photo.id";
 import type { PhotoTag } from "@artisann-port/presence/photos";
-import type { PhotoComment } from "../contracts.ts";
+import type { PhotoComment } from "#domain/Contracts";
 
 export interface HeartsStatement {
     bind(...values: unknown[]): HeartsStatement;

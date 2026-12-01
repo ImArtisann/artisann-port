@@ -1,0 +1,27 @@
+<!doctype html>
+<html>
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+        <!-- A crawler reads these without running the page; each page adds its own title and image. -->
+        <meta
+            name="description"
+            content="Swipe through Jake&#39;s cat photos, heart the good ones, and leave a note."
+        />
+        <meta name="theme-color" content="#faf3ea" media="(prefers-color-scheme: light)" />
+        <meta name="theme-color" content="#171310" media="(prefers-color-scheme: dark)" />
+        <meta property="og:title" content="Jake's Cats" />
+        <meta
+            property="og:description"
+            content="Swipe through Jake&#39;s cat photos, heart the good ones, and leave a note."
+        />
+        <meta property="og:type" content="website" />
+        <meta name="twitter:card" content="summary_large_image" />
+        <link rel="stylesheet" href="/src/styles.css" />
+    </head>
+    <!-- The app renders straight into the body, as its first element, which main.ts hydrates. -->
+    <body>
+        <!--app-html-->
+        <script type="module" src="/src/main.ts"></script>
+    </body>
+</html>
