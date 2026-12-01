@@ -6,6 +6,7 @@ import { SiteHead } from "#components/SiteHead";
 import type { CatsApiFailure } from "#domain/ApiFailure";
 import { DeckPhoto, type DeckPayload } from "#domain/Contracts";
 import { Hearts, showPhoto } from "#domain/Heart";
+import { PageStatus, settledStatus } from "#domain/PageStatus";
 import { GetDeck } from "#queries/GetDeck";
 import { Command, Component, Subscription, UiSchema } from "@effect/ui";
 import { Html } from "@effect/ui/html";
@@ -22,7 +23,7 @@ import { CatsApi } from "../photos/services/CatsApi.ts";
 import { PhotoCountsFeed } from "../photos/services/PhotoCountsFeed.ts";
 
 export const HomePageMessage = UiSchema.TaggedEnum({
-    LoadedDeck: {},
+    LoadedDeck: { status: PageStatus },
     ClickedRetry: {},
     /** The skip and heart buttons, a drag and the arrow keys all ask for a swipe. */
     RequestedSwipe: { direction: SwipeDirection },
@@ -35,7 +36,7 @@ export type HomePageMessage = typeof HomePageMessage.Type;
 
 export const HomePageEvents = UiSchema.TaggedEnum({
     /** The deck loaded or failed to; the page shows what it will show. */
-    Loaded: {},
+    Loaded: { status: PageStatus },
     /** The visitor asked for the deck again. */
     Retried: {},
     /** A right swipe asks to heart the card it took off the deck. */
@@ -134,7 +135,10 @@ const HomePageDef = Html.component({
         deck: {
             query: GetDeck,
             args: ({ props }) => ({ visit: props.visit }),
-            onChange: (deck) => (isLoading(deck) ? undefined : HomePageMessage.LoadedDeck()),
+            onChange: (deck) =>
+                isLoading(deck)
+                    ? undefined
+                    : HomePageMessage.LoadedDeck({ status: settledStatus(deck) }),
         },
     },
     // Each navigation fetches a new deck, so history keeps nothing of this one.
@@ -144,7 +148,7 @@ const HomePageDef = Html.component({
 export const HomePageNoDeps = HomePageDef.make({
     init: () => ({ index: 0, busy: false, failedImages: [] }),
     update: {
-        LoadedDeck: ($) => $.emit(HomePageEvents.Loaded()),
+        LoadedDeck: ($, { status }) => $.emit(HomePageEvents.Loaded({ status })),
         ClickedRetry: ($) =>
             $.run(ReloadDeck.make({ visit: $.props.visit })).emit(HomePageEvents.Retried()),
         RequestedSwipe: ($, { direction }) =>

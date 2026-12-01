@@ -10,6 +10,7 @@ import {
     isPending,
     requestHeart,
 } from "#domain/Heart";
+import { PageStatus } from "#domain/PageStatus";
 import { Command, Component, Router, Subscription, UiSchema } from "@effect/ui";
 import { Html, HtmlHead } from "@effect/ui/html";
 import * as Effect from "effect/Effect";
@@ -18,6 +19,7 @@ import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import { CommentWriter } from "./comments/services/CommentWriter.ts";
 import { HomePage } from "./pages/HomePage.ts";
 import { NotFoundPage } from "./pages/NotFoundPage.ts";
 import { PhotoPage } from "./pages/photos/PhotoPage.ts";
@@ -29,8 +31,8 @@ import { ScrollMemory, ScrollTarget } from "./scroll/services/ScrollMemory.ts";
 
 export const AppMessage = UiSchema.TaggedEnum({
     ChangedRoute: { route: AppRoute, restoring: Schema.Boolean },
-    /** A page's data loaded or failed to. */
-    LoadedPage: {},
+    /** A page's data loaded, turned out missing, or failed to. */
+    LoadedPage: { status: PageStatus },
     /** A page asked for its data again. */
     RetriedPage: {},
     /** The deck and the photo page both ask for hearts. */
@@ -66,6 +68,8 @@ export const AppModel = Schema.Struct({
     restoring: Schema.Boolean,
     /** Whether the page is loading its data, which it scrolls to once loaded. */
     loading: Schema.Boolean,
+    /** What the page shows, which sets the server's response status. */
+    status: PageStatus,
     toast: Schema.NullOr(Schema.String),
     announcement: Schema.String,
     /** Hearts outlive the page that sent them, so the root holds them. */
@@ -148,6 +152,10 @@ export class RestoreScroll extends Command.Service<RestoreScroll>()("scroll/Rest
 
 const shownTarget = (restoring: boolean) => (restoring ? "Saved" : "Top");
 
+/** A route that loads nothing shows at once; the 404 route shows the 404 page. */
+const routeStatus = (route: AppRoute): PageStatus =>
+    Predicate.isTagged(route, "NotFound") ? "Missing" : "Loading";
+
 const NavLink = (h: Html.H<AppMessage>, href: string, label: string, active: boolean) =>
     h.a
         .attrs({
@@ -217,7 +225,7 @@ const SiteFooter = (h: Html.H<AppMessage>) =>
     );
 
 const pageEvents = {
-    Loaded: () => AppMessage.LoadedPage(),
+    Loaded: ({ status }: { readonly status: PageStatus }) => AppMessage.LoadedPage({ status }),
     Retried: () => AppMessage.RetriedPage(),
     RequestedHeart: ({ photo }: { readonly photo: DeckPhoto }) =>
         AppMessage.RequestedHeart({ photo }),
@@ -264,6 +272,7 @@ export const AppNoDeps = AppDef.make({
             visit: 0,
             restoring: false,
             loading: false,
+            status: routeStatus($.props.route),
             toast: null,
             announcement: "",
             hearts: {},
@@ -277,19 +286,21 @@ export const AppNoDeps = AppDef.make({
                 restoring,
                 visit: (visit) => visit + 1,
                 loading: loads,
+                status: routeStatus(route),
                 toast: null,
             });
 
             // A page that loads nothing shows what it will show at once.
             return loads ? next : next.run(RestoreScroll.make({ target: shownTarget(restoring) }));
         },
-        LoadedPage: ($) =>
+        LoadedPage: ($, { status }) =>
             $.model.loading
-                ? $.evolve({ loading: false }).run(
+                ? $.evolve({ loading: false, status }).run(
                       RestoreScroll.make({ target: shownTarget($.model.restoring) }),
                   )
-                : $.model,
-        RetriedPage: ($) => $.evolve({ loading: true }),
+                : // The page the server rendered, or the browser adopted, scrolls no more.
+                  $.evolve({ status }),
+        RetriedPage: ($) => $.evolve({ loading: true, status: "Loading" }),
         RequestedHeart: ($, { photo }) =>
             Option.match(requestHeart($.model.hearts, photo), {
                 onNone: () => $.model,
@@ -354,7 +365,7 @@ export const AppNoDeps = AppDef.make({
                     Top: () =>
                         TopPage(h, {
                             key: String(model.visit),
-                            props: { visit: model.visit },
+                            props: { visit: model.visit, hearts: model.hearts },
                             onEmit: { Loaded: pageEvents.Loaded, Retried: pageEvents.Retried },
                         }),
                     Photo: (route) =>
@@ -387,6 +398,7 @@ export const App = AppNoDeps.pipe(
         Layer.mergeAll(
             HeartPhoto.layer.pipe(Layer.provide(CatsApi.layer)),
             ReadHeart.layer.pipe(Layer.provide(CatsApi.layer)),
+            CommentWriter.layer.pipe(Layer.provide(CatsApi.layer)),
             RestoreScroll.layer,
             PhotoCountsFeed.layer,
         ).pipe(Layer.provideMerge(ScrollMemory.layer)),
