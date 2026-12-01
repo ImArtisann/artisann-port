@@ -5,6 +5,7 @@ import { Html, HtmlSubscription } from "@effect/ui/html";
 import { Effect, Queue, Random, Schema, Stream } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { ApiError, PortfolioHttp } from "../lib/api-client.ts";
+import { Glyph, type IconGlyph } from "./icon.ts";
 
 export const GalleryPlacement = Schema.Literals(["life-desktop", "life-mobile", "cats"]);
 export type GalleryPlacement = typeof GalleryPlacement.Type;
@@ -446,38 +447,14 @@ const rotating = (model: GalleryModel, count: number): boolean =>
 
 type GalleryH = Html.H<GalleryMessage>;
 
-const Icon = (h: GalleryH, image: typeof ImagesIcon, size: number) =>
-    h.svg
-        .attrs({
-            viewBox: "0 0 24 24",
-            width: String(size),
-            height: String(size),
-            fill: "none",
-            "aria-hidden": "true",
-        })
-        .children(
-            ...image.map(([, attributes]) => {
-                const path = h.path.attrs(
-                    Object.fromEntries(
-                        Object.entries(attributes).flatMap(([name, value]) =>
-                            name === "key"
-                                ? []
-                                : [
-                                      [
-                                          name.replace(
-                                              /[A-Z]/gu,
-                                              (letter) => `-${letter.toLowerCase()}`,
-                                          ),
-                                          String(value),
-                                      ],
-                                  ],
-                        ),
-                    ),
-                );
-                const key = attributes["key"];
-                return key === undefined ? path : path.key(String(key));
-            }),
-        );
+const Icon = (h: GalleryH, image: IconGlyph, size: number) =>
+    Glyph(h, image).attrs({
+        viewBox: "0 0 24 24",
+        width: String(size),
+        height: String(size),
+        fill: "none",
+        "aria-hidden": "true",
+    });
 
 const Cards = (h: GalleryH, model: GalleryModel, deck: PhotoDeck, placement: GalleryPlacement) => {
     const photos = deck.photos;
