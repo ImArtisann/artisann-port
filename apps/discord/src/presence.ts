@@ -15,7 +15,7 @@
  * rather than fabricating an offline status.
  */
 import * as DateTime from "effect/DateTime";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as BunCrypto from "@effect/platform-bun/BunCrypto";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -145,7 +145,7 @@ export interface PresenceWorker {
 export const makePresenceWorker = Effect.fn("Presence.makeWorker")(function* (
     options: PresenceWorkerOptions,
 ) {
-    const cryptography = yield* Crypto.Crypto;
+    const secureRandom = yield* SecureRandom.SecureRandom;
     const state = yield* Ref.make<WorkerState>(INITIAL_STATE);
     // One mutex for every state transition: dispatch reducer, timer-armed
     // requests, and flush publish decisions.
@@ -176,8 +176,10 @@ export const makePresenceWorker = Effect.fn("Presence.makeWorker")(function* (
                         pendingNonce: null,
                         guildAvailable: true,
                     }));
+
                     return;
                 }
+
                 case "guild-available": {
                     if (event.guildId !== options.serverId) return;
                     yield* Ref.update(state, (current) => ({
@@ -185,8 +187,10 @@ export const makePresenceWorker = Effect.fn("Presence.makeWorker")(function* (
                         pendingNonce: null,
                         guildAvailable: true,
                     }));
+
                     return;
                 }
+
                 case "guild-unavailable": {
                     if (event.guildId !== options.serverId) return;
                     // Unknown, not offline: stop confirming until it returns.
@@ -195,60 +199,80 @@ export const makePresenceWorker = Effect.fn("Presence.makeWorker")(function* (
                         pendingNonce: null,
                         guildAvailable: false,
                     }));
+
                     return;
                 }
+
                 case "presence": {
                     if (event.guildId !== options.serverId || event.userId !== options.userId)
                         return;
                     yield* acceptObservation(event.payload);
+
                     return;
                 }
+
                 case "chunk": {
                     const chunk = event.chunk;
+
                     if (chunk.guildId !== options.serverId) return;
                     const current = yield* Ref.get(state);
+
                     if (chunk.nonce === null || chunk.nonce !== current.pendingNonce) return;
+
                     if (chunk.chunkIndex !== 0 || chunk.chunkCount !== 1) {
                         yield* Effect.logError(
                             "Presence: rejecting an unexpected multi-chunk member response",
                         );
+
                         return;
                     }
+
                     // The request is answered either way; consume it first.
                     yield* Ref.update(state, (pending) => ({ ...pending, pendingNonce: null }));
+
                     if (chunk.notFound) {
                         // `not_found` is unknown membership, never offline.
                         yield* Effect.logDebug(
                             "Presence: targeted member request returned not_found",
                         );
+
                         return;
                     }
+
                     if (!chunk.memberIds.includes(options.userId)) {
                         // An absent member is unknown, not offline.
                         return;
                     }
+
                     if (chunk.presenceUnknown) {
                         // Presence data we cannot attribute or decode is unknown:
                         // renew nothing rather than report an offline status.
                         yield* Effect.logError(
                             "Presence: member chunk carried no usable presence for the target",
                         );
+
                         return;
                     }
+
                     if (chunk.presence === null || chunk.presence === undefined) {
                         // A returned member with no presence confirms offline.
                         yield* acceptObservation(OFFLINE_PRESENCE);
+
                         return;
                     }
+
                     if (chunk.presenceUserId !== options.userId) {
                         // Another member's presence is unknown for the target,
                         // never the target's own status.
                         yield* Effect.logError(
                             "Presence: member chunk carried a presence for another user",
                         );
+
                         return;
                     }
+
                     yield* acceptObservation(chunk.presence);
+
                     return;
                 }
             }
@@ -257,17 +281,21 @@ export const makePresenceWorker = Effect.fn("Presence.makeWorker")(function* (
     const flush = flushMutex.withPermits(1)(
         Effect.gen(function* () {
             const before = yield* mutex.withPermits(1)(Ref.get(state));
+
             if (!before.dirty || before.snapshot === null) return;
             const captured = before.snapshot;
             const capturedVersion = before.version;
             const result = yield* Effect.exit(options.client.savePresence(captured));
+
             if (Exit.isFailure(result)) {
                 yield* Effect.logWarning(
                     "Presence: storage rejected the snapshot write; it stays dirty",
                     result.cause,
                 );
+
                 return;
             }
+
             yield* mutex.withPermits(1)(
                 Ref.update(state, (current) =>
                     current.version === capturedVersion
@@ -282,15 +310,15 @@ export const makePresenceWorker = Effect.fn("Presence.makeWorker")(function* (
         const armed = yield* mutex.withPermits(1)(
             Effect.gen(function* () {
                 const current = yield* Ref.get(state);
+
                 if (!current.guildAvailable) return Option.none<string>();
-                const nonce = (yield* cryptography.randomUUIDv4().pipe(Effect.orDie)).replaceAll(
-                    "-",
-                    "",
-                );
+                const nonce = (yield* secureRandom.uuidV4()).replaceAll("-", "");
                 yield* Ref.set(state, { ...current, pendingNonce: nonce });
+
                 return Option.some(nonce);
             }),
         );
+
         if (Option.isNone(armed)) return armed;
         const nonce = armed.value;
         // A silent request expires unknown; it never changes updatedAt.
@@ -306,6 +334,7 @@ export const makePresenceWorker = Effect.fn("Presence.makeWorker")(function* (
                 );
             }),
         );
+
         return armed;
     });
 
@@ -319,11 +348,12 @@ export const makePresenceWorker = Effect.fn("Presence.makeWorker")(function* (
         snapshot: Effect.map(Ref.get(state), (current) => current.snapshot),
         flush,
     } satisfies PresenceWorker;
-}, Effect.provide(BunCrypto.layer));
+}, Effect.provide(BunCrypto.layerSecureRandom));
 
 /** Map one raw Gateway dispatch onto a reducer event, or ignore it. */
 const toPresenceEvent = (payload: Discord.GatewayReceivePayload): PresenceEvent | null => {
     if (!("t" in payload) || payload.t === null || payload.t === undefined) return null;
+
     switch (payload.t) {
         case "READY":
         case "RESUMED":
@@ -331,10 +361,12 @@ const toPresenceEvent = (payload: Discord.GatewayReceivePayload): PresenceEvent 
         case "GUILD_CREATE": {
             const guild = payload.d;
             const unavailable = "unavailable" in guild ? guild.unavailable === true : false;
+
             return unavailable
                 ? { kind: "guild-unavailable", guildId: guild.id }
                 : { kind: "guild-available", guildId: guild.id };
         }
+
         case "GUILD_DELETE":
             return { kind: "guild-unavailable", guildId: payload.d.id };
         case "PRESENCE_UPDATE":
@@ -351,17 +383,22 @@ const toPresenceEvent = (payload: Discord.GatewayReceivePayload): PresenceEvent 
             const memberIds = payload.d.members.flatMap((member) =>
                 member.user?.id === undefined ? [] : [member.user.id],
             );
+
             const rawPresences = payload.d.presences ?? [];
+
             // Select the returned member's own presence: a chunk can carry
             // several, and index 0 is not necessarily the requested member.
             const rawPresence = rawPresences.find((presence) =>
                 memberIds.includes(presence.user?.id ?? ""),
             );
+
             const presenceUserId = rawPresence?.user?.id ?? null;
+
             const presence =
                 rawPresence === undefined
                     ? null
                     : Option.getOrNull(Schema.decodeUnknownOption(DiscordPresence)(rawPresence));
+
             return {
                 kind: "chunk",
                 chunk: {
@@ -381,6 +418,7 @@ const toPresenceEvent = (payload: Discord.GatewayReceivePayload): PresenceEvent 
                 },
             };
         }
+
         default:
             return null;
     }
@@ -402,6 +440,7 @@ export const PresenceWorkerLive: Layer.Layer<
         const gateway = yield* DiscordGateway;
         const client = yield* BotPresenceClient;
         const config = yield* BotConfig;
+
         const worker = yield* makePresenceWorker({
             client,
             serverId: config.serverId,
@@ -413,7 +452,9 @@ export const PresenceWorkerLive: Layer.Layer<
 
         const requestAndSend = Effect.gen(function* () {
             const armed = yield* worker.requestSnapshot;
+
             if (Option.isNone(armed)) return;
+
             const accepted = yield* gateway.send(
                 SendEvent.requestGuildMembers({
                     guild_id: config.serverId,
@@ -422,6 +463,7 @@ export const PresenceWorkerLive: Layer.Layer<
                     nonce: armed.value,
                 }),
             );
+
             if (!accepted) {
                 // Queue rejection is not a confirmation and not an outage
                 // verdict: the pending request simply expires unknown.
@@ -432,7 +474,9 @@ export const PresenceWorkerLive: Layer.Layer<
         const reducerLoop = gateway.dispatch.pipe(
             Stream.runForEach((payload) => {
                 const event = toPresenceEvent(payload);
+
                 if (event === null) return Effect.void;
+
                 return Effect.flatMap(worker.handle(event), () =>
                     event.kind === "session-open" || event.kind === "guild-available"
                         ? requestAndSend

@@ -1,6 +1,6 @@
 import * as Alchemy from "alchemy";
-import * as Cloudflare from "alchemy/Cloudflare";
-import * as GitHub from "alchemy/GitHub";
+import * as Cloudflare from "@alchemy.run/cloudflare";
+import * as GitHub from "@alchemy.run/github";
 import * as Output from "alchemy/Output";
 import * as Config from "effect/Config";
 import * as ConfigProvider from "effect/ConfigProvider";
@@ -11,7 +11,9 @@ import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 
 const OWNER = "ImArtisann";
+
 const REPOSITORY = "artisann-port";
+
 // Relative to the working directory, like the `.env` that Alchemy loads itself.
 const DISCORD_ENV_FILE = ".env.discord";
 
@@ -29,10 +31,12 @@ const WORKFLOW_SECRET_NAMES = [
     "TURNSTILE_SECRET_KEY",
     "CONTENT_WRITER_TOKEN",
     "TRAKS_SITE_KEY",
+    "TYPESAFE_API_KEY",
 ] as const;
 
 const readWorkflowSecrets = Effect.fn("readWorkflowSecrets")(function* () {
     const fs = yield* FileSystem.FileSystem;
+
     const discordEnv = (yield* fs.exists(DISCORD_ENV_FILE).pipe(Effect.orDie))
         ? Option.some(
               yield* ConfigProvider.fromDotEnv({ path: DISCORD_ENV_FILE }).pipe(Effect.orDie),
@@ -43,20 +47,25 @@ const readWorkflowSecrets = Effect.fn("readWorkflowSecrets")(function* () {
         Effect.gen(function* () {
             const config = Config.option(Config.NonEmptyString(name));
             const local = yield* config;
+
             const discord = Option.isSome(discordEnv)
                 ? yield* config.parse(discordEnv.value)
                 : Option.none<string>();
+
             if (Option.isSome(local) && Option.isSome(discord) && local.value !== discord.value) {
                 return yield* Effect.die(
                     new Error(`${name} differs between the shell or .env and .env.discord`),
                 );
             }
+
             const value = Option.orElse(local, () => discord);
+
             if (Option.isNone(value)) {
                 return yield* Effect.die(
                     new Error(`${name} is not set in the shell, .env, or .env.discord`),
                 );
             }
+
             return { name, value: Redacted.make(value.value) };
         }),
     );
@@ -76,6 +85,7 @@ export default Alchemy.Stack(
     },
     Effect.gen(function* () {
         const workflowSecrets = yield* readWorkflowSecrets();
+
         const repository = yield* GitHub.Repository("Repository", {
             owner: OWNER,
             name: REPOSITORY,
@@ -88,23 +98,28 @@ export default Alchemy.Stack(
             allowSquashMerge: true,
             deleteBranchOnMerge: true,
         });
+
         // Resource outputs make secret creation wait for the repository to exist.
         const repositoryName = Output.map(repository.fullName, (fullName) =>
             fullName.slice(fullName.indexOf("/") + 1),
         );
 
         const { accountId } = yield* yield* Cloudflare.CloudflareEnvironment;
+
         const zone = yield* Cloudflare.Zone.findZoneByName({
             accountId,
             name: "artisann.dev",
         }).pipe(Effect.orDie);
+
         if (!zone) {
             return yield* Effect.die(new Error('Cloudflare zone "artisann.dev" was not found'));
         }
+
         const catsZone = yield* Cloudflare.Zone.findZoneByName({
             accountId,
             name: "jakes.cat",
         }).pipe(Effect.orDie);
+
         if (!catsZone) {
             return yield* Effect.die(new Error('Cloudflare zone "jakes.cat" was not found'));
         }

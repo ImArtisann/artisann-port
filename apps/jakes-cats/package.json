@@ -12,6 +12,7 @@
     },
     "dependencies": {
         "@artisann-port/assets": "workspace:*",
+        "@alchemy.run/cloudflare": "catalog:",
         "@artisann-port/presence": "workspace:*",
         "@tanstack/react-router": "catalog:",
         "@tanstack/react-start": "catalog:",

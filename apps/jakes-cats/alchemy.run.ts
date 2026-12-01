@@ -11,7 +11,7 @@
 import { fileURLToPath } from "node:url";
 import type { D1Database, ImagesBinding } from "@cloudflare/workers-types";
 import * as Alchemy from "alchemy";
-import * as Cloudflare from "alchemy/Cloudflare";
+import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import { DEFAULT_ASSETS_BUCKET_NAME, DEFAULT_ASSETS_HOST } from "@artisann-port/assets/config";
@@ -67,6 +67,7 @@ export default Alchemy.Stack(
         const bucketName = yield* Config.NonEmptyString("ASSETS_BUCKET_NAME").pipe(
             Config.withDefault(DEFAULT_ASSETS_BUCKET_NAME),
         );
+
         yield* website.bind("photos:r2", {
             bindings: [{ type: "r2_bucket", name: "PHOTOS", bucketName }],
         });
