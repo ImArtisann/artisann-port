@@ -173,20 +173,20 @@ stack-specific scripts for approved previews.
 
 ## Key directories
 
-| Path                              | Purpose                                                                                                     |
-| --------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `apps/web/src`                    | `PortfolioPage.ts`, `widgets/`, `components/`, browser `main.ts`, `entry.server.ts`, and `worker.ts` proxy. |
-| `apps/web/src/lib`                | Typed HTTP client, native presence stream, build-time content, shuffle helpers.                             |
-| `apps/discord/src`                | Bot configuration, commands, CMS, notes, photos, presence, and HTTP clients.                                |
-| `apps/jakes-cats/src`             | Effect UI `App.ts`, `pages/`, `components/`, `queries/`, entries, and `domain/` contracts.                  |
-| `apps/jakes-cats/src/server`      | Effect services, HTTP routes, migration, storage projections, and backend Worker.                           |
-| `packages/portfolio-domain/src`   | Pure Portfolio model, content schema, public API, content, notes, and photo operations.                     |
-| `packages/cats-domain/src`        | Pure Cats model, public counts API, and privileged internal commands.                                       |
-| `packages/presence/src`           | Browser-safe contracts, native class host, PortfolioBackend, services, and migration adapters.              |
-| `packages/assets`                 | Manifest, `images/`, and R2 upload scripts.                                                                 |
-| `packages/ui`                     | Retained shadcn primitives and `cn`.                                                                        |
-| `tools/oxlint/{effect,anti-slop}` | Local oxlint plugins. Do not lint this tree.                                                                |
-| `stacks`                          | Alchemy stacks outside the main deploy graph.                                                               |
+| Path                              | Purpose                                                                                                              |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `apps/web/src`                    | Effect UI portfolio: `PortfolioPage.ts`, feature folders, `queries/`, `domain/`, entries, and the `worker.ts` proxy. |
+| `apps/web/src/lib`                | Typed HTTP client, native presence stream, build-time content, shuffle helpers.                                      |
+| `apps/discord/src`                | Bot configuration, commands, CMS, notes, photos, presence, and HTTP clients.                                         |
+| `apps/jakes-cats/src`             | Effect UI `App.ts`, `routes.ts`, `pages/`, feature folders, `queries/`, `domain/` contracts, and entries.            |
+| `apps/jakes-cats/src/server`      | Effect services, HTTP routes, migration, storage projections, and backend Worker.                                    |
+| `packages/portfolio-domain/src`   | Pure Portfolio model, content schema, public API, content, notes, and photo operations.                              |
+| `packages/cats-domain/src`        | Pure Cats model, public counts API, and privileged internal commands.                                                |
+| `packages/presence/src`           | Browser-safe contracts, native class host, PortfolioBackend, services, and migration adapters.                       |
+| `packages/assets`                 | Manifest, `images/`, and R2 upload scripts.                                                                          |
+| `packages/ui`                     | Retained shadcn primitives and `cn`.                                                                                 |
+| `tools/oxlint/{effect,anti-slop}` | Local oxlint plugins. Do not lint this tree.                                                                         |
+| `stacks`                          | Alchemy stacks outside the main deploy graph.                                                                        |
 
 ## Development commands
 
@@ -198,7 +198,7 @@ bun run dev:web                     # portfolio Vite; default proxy is live
 bun run dev:cats                    # Alchemy dev; photo resources can be live
 bun run dev                         # portfolio plus Discord; not safe verification
 bun run discord                     # bot using .env.discord
-bun run check                       # vp check; no Astro checker
+bun run check                       # vp check
 bun run lint                        # vp lint
 bun run integrity                   # fail on weakened checks vs the default branch
 bun run format                      # vp fmt
@@ -270,16 +270,34 @@ Rules that reject otherwise-reasonable code: `no-direct-fetch`,
 `no-silent-error-swallow`, `no-service-option`, `prefer-effect-match`,
 `prefer-option-from-nullable`.
 
-Do not add lint or type-check suppressions to hide errors. Foldkit updates and
-subscriptions use typed Effect commands and application resources.
+Do not add lint or type-check suppressions to hide errors. Effect UI updates run
+work through typed `Command` and `Query` services that the root component
+provides.
 
 ### Naming
 
-- Files: kebab-case. Suffixes: `*-service.ts` (Effect service + `Live` layer),
-  `*-object.ts` (DO controller), `*-client.ts` (HTTP client), `*-schema.ts`,
-  `config.ts` (browser-safe constants), `*.gen.ts` (**generated, never edit**).
-- Layers: `PresenceLive`, `BotConfigLive`. Bindings/config: `*Binding`,
-  `*Config`.
+- Files: kebab-case, except in the two Effect UI frontends (below). Suffixes:
+  `*-service.ts` (Effect service), `*-object.ts` (DO controller), `*-client.ts`
+  (HTTP client), `*-schema.ts`, `config.ts` (browser-safe constants), `*.gen.ts`
+  (**generated, never edit**).
+- Frontends: `apps/web/src` and `apps/jakes-cats/src` follow Effect UI's layout.
+  A component, query, or service file is PascalCase and named after the class or
+  component it exports, such as `gallery/components/Gallery.ts` or
+  `queries/GetDeck.ts`. Folders are `domain/`, `queries/`, `components/`, Cats
+  `pages/` and `routes.ts`, and feature folders with their own `components/` or
+  `services/`. Import across folders with the package subpath imports
+  `#components/*`, `#domain/*`, and `#queries/*`. Small helpers keep lower-case
+  names (`deck/swipe.ts`, `comments/relativeTime.ts`). Entries, `lib/`, and Cats
+  `server/` stay kebab-case. Frontend tests are named after their subject:
+  `__tests__/X.story.test.ts`, `X.scene.test.ts`, or `X.play.test.ts`.
+- Services: an Effect service class exposes `static make`, the Effect that
+  builds it, and `static layer`. Callers provide `X.layer`. Effect UI queries
+  and components build `static layer` with `this.toLayer(...)`. A layer that
+  merges several services at a composition root keeps a `Live` suffix
+  (`PortfolioLive`, `CatsServerLive`, `CommandsLive`). Presence still exports
+  `XLive` aliases of `X.layer`, such as `PresenceLive`, for
+  `portfolio-runtime.ts`.
+- Bindings/config: `*Binding`, `*Config`.
 - Schema twin:
   `export const X = Schema.Struct({...}); export type X = typeof X.Type;`
 - Caps: `MAX_*`, `SCREAMING_SNAKE_CASE`.
@@ -297,25 +315,37 @@ Effect **4.1.7**. Use Effect 4 paths such as `effect/http/*` and
 - Untrusted input decodes to a typed outcome, never a throw. `.check`-filtered
   `Schema.decodeUnknownEffect` / `decodeEffect` fail in the Effect channel,
   `Schema.decodeUnknownOption` returns `Option.none()`, and wrappers such as
-  `decodeNotePayload` return `null`. Synchronous decoders can throw.
+  `decodeNotePayload` return an `Option`. Synchronous decoders can throw.
 - Corrupt persisted data **fails the read**. It does not fall back to defaults.
 - Bound concurrency with `Semaphore`. Timeouts at every I/O edge (bot HTTP 15s,
   interaction jobs 120s).
-- Supervise long fibers: log the cause, retry on a bounded cadence.
+- Supervise long fibers: log the cause, retry on a bounded cadence. A loop that
+  must run for the life of the process uses an explicit supervisor that logs
+  each failure and restarts on a fixed 5 s or capped-backoff cadence:
+  `superviseForever` in `apps/discord/src/supervise.ts`, the presence reconnect
+  in `apps/web/src/lib/presence-client.ts` (doubling to a 30 s cap), and the
+  content watch in `apps/web/src/queries/WatchPublishedContent.ts`.
+  `no-unbounded-retry` rejects a forever `Schedule` retry, so do not replace
+  these supervisors with one.
 
 ### Dependency injection
 
 Capabilities are Layers. Domain logic is a service that requires them. One
 composition root provides everything.
 
-- Portfolio: `PortfolioLive` in `portfolio-runtime.ts` combines the model,
-  Domain storage, and adapter layers for `domain-worker.ts`.
-- Cats: `CatsLive` in `server/worker.ts` and `makeServerLayer(env)` in
-  `server/layer.ts` provide the model and native capabilities.
+- Portfolio: `PortfolioLive` in `portfolio-runtime.ts` merges the service layers
+  over the model, Domain storage, and native bindings for `domain-worker.ts`.
+- Cats: `CatsLive` in `server/worker.ts` provides the model. `CatsServerLive` in
+  `server/layer.ts` provides the HTTP services over the native capabilities.
 - Bot: `runtimeLayer(options)` in `apps/discord/src/main.ts` — one flat named
   graph with injectable overrides.
-- Bindings are structural (`PhotosR2Binding`, `DurableObjectStorageLike`) so
-  domain code does not import `@cloudflare/workers-types`.
+- Bindings are structural ports, with `Option` where a value can be missing:
+  `PhotosR2Binding`, `DurableObjectStorageLike`, and `PresenceKvBinding`. Domain
+  code and services do not import `@cloudflare/workers-types`. The exception is
+  the thin adapters that wrap a native binding once at a composition root:
+  `durableObjectStorage`, `presenceKv`, `photosR2MutationBinding`, and
+  `projectImageCache`. `durable-objects.ts`, `portfolio-bindings.ts`,
+  `worker-handlers.ts`, and `http-server.ts` call them.
 
 ### State
 
@@ -332,8 +362,9 @@ composition root provides everything.
 1. **One writer per resource.** Single-writer for the bot is operational, not
    Compose-enforced. Check `docker ps` / `pgrep -f discord` before start.
 2. **Deferred Discord interactions.** ACK within 3s. Authorize → validate →
-   `queueJob` → return deferred. `makePostHandler` forks into the app scope
-   **after** ACK. Never fork long work inside a handler (`interaction-jobs.ts`).
+   `queueJob` → return deferred. `postHandlerForkingInto(appScope)` forks the
+   job into the app scope **after** ACK. Never fork long work inside a handler
+   (`interaction-jobs.ts`).
 3. **Read-then-change-function.** `BotContentClient.updateContent` takes
    `(current) => Result<SiteContent, …>`, re-reads first, retries `conflict`
    twice. Do not write a document from a stale read.
@@ -355,8 +386,9 @@ composition root provides everything.
 ### Web UI
 
 Tailwind v4 utilities. Preserve `data-design-node` and `data-portfolio-section`
-in `apps/web/src/PortfolioPage.ts`, `widgets/`, and `components/`. Keep a real
-static Turnstile script tag in `apps/web/index.html` pointing to
+in `apps/web/src/PortfolioPage.ts` and the feature components under `widgets/`,
+`gallery/`, `notes/`, and `components/`. Keep a real static Turnstile script tag
+in `apps/web/index.html` pointing to
 `https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit`. Dynamic
 injection fails with "Could not find Turnscript tag." The composer requires both
 a public site key and `PUBLIC_NOTES_COMPOSER=enabled`.
@@ -402,14 +434,23 @@ Authority and migration adapters include these files.
 Application composition starts in these files.
 
 - `apps/discord/src/main.ts` and its typed HTTP client layers.
-- `apps/web/src/PortfolioPage.ts`, `main.ts`, `entry.server.ts`, `worker.ts`,
-  `lib/api-client.ts`, `lib/presence-client.ts`, `lib/site-content.ts`.
-- `apps/jakes-cats/src/App.ts`, `main.ts`, `entry.server.ts`, `worker.ts`,
-  `index.html`.
+- `apps/web/index.html`, `src/PortfolioPage.ts`, `src/main.ts`,
+  `src/entry.server.ts`, `src/worker.ts`, `src/lib/api-client.ts`,
+  `src/lib/presence-client.ts`, `src/lib/site-content.ts`.
+- `apps/jakes-cats/index.html`, `src/App.ts`, `src/routes.ts`, `src/main.ts`,
+  `src/entry.server.ts`, `src/worker.ts`.
 
 ### Infrastructure
 
 - `package.json`, `vite.config.ts`, `lefthook.yaml`
+- `apps/web/vite.config.ts` runs `HtmlServerVite` with `src/worker.ts` as the
+  server build input and prerenders `/` through it. `src/document-head.ts` fills
+  the Traks snippet and assets host into `index.html`. `vite preview` serves the
+  prerendered `index.html` at `/`. `apps/jakes-cats/vite.config.ts` builds the
+  client and `HtmlServerVite`'s server bundle, then the `worker` environment,
+  and deletes the static `index.html` so the Worker renders `/`. Under
+  `alchemy dev`, where `ALCHEMY_CLOUDFLARE_VITE_INJECTED=1`, both keep the
+  plugin's virtual modules but let the Worker answer pages.
 - `alchemy.run.ts`, `packages/presence/alchemy.run.ts`,
   `packages/assets/alchemy.run.ts`, `apps/jakes-cats/alchemy.run.ts`,
   `stacks/github.ts`
@@ -431,8 +472,8 @@ Application composition starts in these files.
 - `bun --no-env-file` is deliberate on `dev:web`, `discord`, and the Docker
   entrypoint. Root `.env` holds Cloudflare/GitHub credentials. The bot never
   reads the repo `.env`; it uses `.env.discord` or compose `env_file`.
-- Root TypeScript is `7.0.2` with `@effect/tsgo`. Foldkit removes the Astro
-  checker requirement. Do not retain a separate TS6 policy for `apps/web`.
+- Root TypeScript is `7.0.2` with `@effect/tsgo`. Do not add a separate
+  TypeScript 6 policy or checker for either frontend.
 - Alchemy core and the split Cloudflare, GitHub, and Domain packages use
   `2.0.0-beta.85`. The platform adapter is `@alchemy.run/cloudflare/Domain`, not
   a newer release's `@alchemy.run/domain/Cloudflare` path.
@@ -458,21 +499,35 @@ for non-interactive deploys. CI deploys after a successful `main` push
 
 ### Effect UI
 
-Both frontends use Effect UI (`@effect/ui`, `@effect/ui-kit`). Foldkit stays in
-the root catalog until a later change removes it.
+Both frontends use Effect UI (`@effect/ui`) and render on the server with
+`@effect/ui/html/HtmlServerVite`. Each app has the same shape.
 
-- Read the framework guide at `node_modules/@effect/ui/AGENTS.md`. Its examples
-  are under `node_modules/@effect/ui/ai-docs/src/10_ui/`. Prefer them to web
+- `index.html` is the document template.
+- `src/entry.server.ts` default-exports an `HttpRouter` Layer that renders pages
+  and exports `prerender`: `["/"]` for the portfolio, none for Cats, which
+  renders every request with the visitor's cookie.
+- `src/main.ts` hydrates the server HTML in the browser with
+  `HtmlHydrate.hydrate`.
+- `src/worker.ts` is a thin Cloudflare Worker. It forwards backend paths to the
+  `PORTFOLIO` or `CATS` service binding and passes every other request to the
+  page router.
+- Both stacks deploy the build with `Cloudflare.Website.Vite`.
+
+Working rules:
+
+- Read the framework guide at `apps/web/node_modules/@effect/ui/AGENTS.md`. Bun
+  links `@effect/ui` into each app, not the root. Its examples are under
+  `apps/web/node_modules/@effect/ui/ai-docs/src/10_ui/`. Prefer them to web
   docs.
-- Effect UI is not on npm. The root `catalog` pins both packages to a pkg.pr.new
+- Effect UI is not on npm. The root `catalog` pins `@effect/ui` to a pkg.pr.new
   snapshot of one `Effect-TS/ui` commit, such as
   `https://pkg.pr.new/Effect-TS/ui/@effect/ui@9a74c82`. Never use `@main`. To
-  bump, change both URLs to the same new short SHA, run `bun install`, and
-  commit `bun.lock`. Check the peer `effect` range first; keep the catalog's
-  `effect` and `@effect/platform-*` pins in lockstep with it.
-- Effect UI requires `strict` and `exactOptionalPropertyTypes`. Both app
-  tsconfigs set them. Pass no `undefined` to an optional property; leave the key
-  out.
+  bump, change the URL to a new short SHA, run `bun install`, and commit
+  `bun.lock`. Check the peer `effect` range first; keep the catalog's `effect`
+  and `@effect/platform-*` pins in lockstep with it.
+- Effect UI requires `strict` and `exactOptionalPropertyTypes`. The shared base
+  tsconfig sets `strict`, and both app tsconfigs set the other. Pass no
+  `undefined` to an optional property; leave the key out.
 - Every Effect UI API reports an `effecttsgo(experimental-api-usage)` warning.
   Warnings do not fail `bun run check`.
 - Do not add `@effect/vitest`. Under `vp test` it loads a second Vitest copy and
@@ -503,8 +558,8 @@ Tests live only in `__tests__/`.
   ownership and reconciliation, content migration, and schemas.
 - `apps/discord/__tests__/`: commands, CMS, notes, HTTP clients, presence, and
   configuration.
-- `apps/web/__tests__/`: native presence, Effect UI server rendering, Plays, and
-  the Worker request path.
+- `apps/web/__tests__/`: component Stories and Plays, server rendering, the
+  Worker request path, native presence, and content loading.
 - `apps/jakes-cats/__tests__/`: HTTP boundaries, upload authorization,
   moderation, hearts, comments, and online migration against the real Domain
   model; Effect UI Stories, Scenes and Plays; the Worker loaded through Vite.

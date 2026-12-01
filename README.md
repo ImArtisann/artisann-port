@@ -8,14 +8,15 @@ listening to, and a little about life in Dallas.
 ## Run the project locally
 
 Use Bun `1.4.2` and install from the repository root with `bun install`. The
-root catalog pins Effect `4.1.7`, Alchemy `2.0.0-beta.85`, Foldkit `0.170.0`,
-and `@foldkit/vite-plugin` `0.29.0`. Cloudflare and GitHub providers come from
-`@alchemy.run/cloudflare` and `@alchemy.run/github`. Domain uses
-`@alchemy.run/domain`. Do not copy APIs from a newer Alchemy release.
+root catalog pins Effect `4.1.7`, Alchemy `2.0.0-beta.85`, and Effect UI
+(`@effect/ui`) at a pkg.pr.new snapshot of one commit. Cloudflare and GitHub
+providers come from `@alchemy.run/cloudflare` and `@alchemy.run/github`. Domain
+uses `@alchemy.run/domain`. Do not copy APIs from a newer Alchemy release.
 
 The applications and shared packages have separate responsibilities.
 
-- `apps/web` is the Effect UI portfolio. The build renders its initial HTML.
+- `apps/web` is the Effect UI portfolio. The build prerenders its initial HTML,
+  and the browser hydrates it.
 - `apps/jakes-cats` is the Effect UI Cats site. Its Worker renders each request
   with the existing visitor cookie, and the browser hydrates it.
 - `apps/discord` is the owner-only bot, presence source, and website CMS.
@@ -597,9 +598,9 @@ manual recovery. The ETag check does not remove this platform limit.
 
 ## Verify locally without production mutations
 
-Run checks from the root. The portfolio uses `vp check`. It no longer needs
-`astro check` or a separate TypeScript 6 requirement. These commands are
-verification instructions, not recorded pass results.
+Run checks from the root. `vp check` covers both Effect UI frontends with
+TypeScript 7 and `@effect/tsgo`. These commands are verification instructions,
+not recorded pass results.
 
 ```sh
 bun run test --run

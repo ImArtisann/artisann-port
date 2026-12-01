@@ -20,7 +20,6 @@
         "@artisann-port/presence": "workspace:*",
         "@effect/platform-browser": "catalog:",
         "@effect/ui": "catalog:",
-        "@effect/ui-kit": "catalog:",
         "@fontsource-variable/geist": "catalog:",
         "@hugeicons-pro/core-solid-rounded": "catalog:",
         "cn": "catalog:",
