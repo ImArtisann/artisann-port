@@ -23,7 +23,7 @@ import {
 } from "../src/App.ts";
 import { AppMessage, type AppProps, type Page } from "../src/app-state.ts";
 import { PhotoCountsFeed } from "../src/photo-counts.ts";
-import { CatsRoute } from "../src/routes.ts";
+import { CatsRoute, resolveCatsUrl, routerUrl } from "../src/routes.ts";
 import { ScrollMemory } from "../src/scroll.ts";
 import {
     comment,
@@ -154,6 +154,23 @@ describe("the running app", () => {
                 yield* app.click(HtmlLocator.role("button", { name: "Skip this cat" }));
                 yield* app.expect(Locator.className("heart-number")).toHaveText("9");
                 expect(watched).toEqual([photoA.key, photoB.key]);
+            }),
+        );
+    });
+
+    it("keeps the leaderboard the Worker rendered for a malformed query", () => {
+        const served: AppProps = {
+            route: resolveCatsUrl("/top").route,
+            initialPage: pages.Top,
+        };
+        // A Router on another route would report a `RouteMismatch` and fail the play.
+        return play(
+            routerUrl("/top", "?q=%"),
+            Effect.gen(function* () {
+                const app = yield* mount(served);
+                yield* TestClock.adjust("1 minute");
+                yield* app.expect(HtmlLocator.role("heading", { name: "Top cats" })).toExist();
+                yield* app.expect(Locator.text("That cat wandered off.")).toBeAbsent();
             }),
         );
     });

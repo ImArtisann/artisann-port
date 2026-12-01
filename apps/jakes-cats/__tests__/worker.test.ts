@@ -4,16 +4,37 @@
  */
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Renderer } from "@effect/ui";
+import { Component, Router, type Renderer } from "@effect/ui";
+import { HtmlServer } from "@effect/ui/html";
 import { createServer } from "vite";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import { describe, expect, it } from "vite-plus/test";
-import { appPropsFromState } from "../src/App.ts";
+import {
+    AppNoDeps,
+    appPropsFromState,
+    ExitCard,
+    HeartPhoto,
+    LoadPage,
+    PostComment,
+    ReadHeart,
+    RestoreScroll,
+} from "../src/App.ts";
 import type { DeckPayload, LeaderboardPayload, PhotoDetail } from "../src/contracts.ts";
-import { CatsRoute } from "../src/routes.ts";
-import { handleCatsRequest, type ClientAssets } from "../src/ssr.ts";
-import { comment, ID_A, ID_B, photoA, photoB } from "./app-fixtures.ts";
+import { PhotoCountsFeed } from "../src/photo-counts.ts";
+import { CatsRoute, resolveCatsUrl, routerUrl } from "../src/routes.ts";
+import { ScrollMemory } from "../src/scroll.ts";
+import { handleCatsRequest, pageResponse, type ClientAssets } from "../src/ssr.ts";
+import { comment, homeProps, ID_A, ID_B, photoA, photoB } from "./app-fixtures.ts";
+
+/** The page state the Worker wrote into the document. */
+const stateOf = (html: string) => {
+    const start = html.indexOf('id="state">') + 'id="state">'.length;
+    // SAFETY: the Worker writes this script from `HtmlServer.serializeState`.
+    return JSON.parse(html.slice(start, html.indexOf("</script>", start))) as Renderer.State;
+};
 
 const appRoot = fileURLToPath(new URL("..", import.meta.url));
 
@@ -109,11 +130,7 @@ describe("the Cats Worker", () => {
 
     it("ships the page data once and the browser reads its props back from the root Model", async () => {
         const html = await (await get(`/photos/${ID_A}`)).text();
-        const start = html.indexOf('id="state">') + 'id="state">'.length;
-        // SAFETY: the Worker writes this script from `HtmlServer.serializeState`.
-        const state = JSON.parse(
-            html.slice(start, html.indexOf("</script>", start)),
-        ) as Renderer.State;
+        const state = stateOf(html);
         expect(state["~props"]).toBeUndefined();
         // Once in the markup, once in the root Model.
         expect(html.split("fluffy")).toHaveLength(3);
@@ -140,6 +157,101 @@ describe("the Cats Worker", () => {
         expect(napping.status).toBe(503);
         expect(napping.headers.get("cache-control")).toBe("private, no-store");
         expect(await napping.text()).toContain("The leaderboard is napping.");
+    });
+
+    it("answers asset misses and non-page fetches with a bare 404 without loading a page", async () => {
+        const cats = fakeCats();
+        const fetchPage = (path: string, headers: Record<string, string>) =>
+            handleCatsRequest(
+                new Request(`https://jakes.cat${path}`, { headers }),
+                { CATS: cats.binding },
+                assets,
+            );
+        const stale = await fetchPage("/assets/app-0.js", { accept: "*/*" });
+        expect(stale.status).toBe(404);
+        expect(stale.headers.get("vary")).toBeNull();
+        expect(await stale.text()).toBe("");
+        const json = await fetchPage("/top", { accept: "application/json" });
+        expect(json.status).toBe(404);
+        expect(json.headers.get("vary")).toBe("Accept, Sec-Fetch-Dest");
+        expect(await json.text()).toBe("");
+        const script = await fetchPage(`/photos/${ID_A}`, {
+            accept: "*/*",
+            "sec-fetch-dest": "script",
+        });
+        expect(script.status).toBe(404);
+        expect(script.headers.get("vary")).toBe("Sec-Fetch-Dest");
+        const refused = await fetchPage("/top", { accept: "text/html;q=0, */*" });
+        expect(refused.status).toBe(404);
+        expect(cats.requests).toEqual([]);
+        // The home page renders whatever the request asks for, as before.
+        const home = await fetchPage("/", { accept: "application/json" });
+        expect(home.status).toBe(200);
+        expect(home.headers.get("vary")).toBeNull();
+        const page = await fetchPage("/top", {
+            accept: 'text/html;profile="a,b", application/json',
+            "sec-fetch-dest": "document",
+        });
+        expect(page.status).toBe(200);
+        expect(page.headers.get("vary")).toBe("Accept, Sec-Fetch-Dest");
+        expect(cats.requests.map(({ url }) => url)).toEqual([
+            "https://jakes.cat/api/deck",
+            "https://jakes.cat/api/top",
+        ]);
+    });
+
+    it("ignores the search, and the browser's Router starts where the Worker rendered", async () => {
+        const query = await get("/top?q=%");
+        expect(query.status).toBe(200);
+        const html = await query.text();
+        expect(html).toContain("Top cats");
+        const props = await Effect.runPromise(appPropsFromState(stateOf(html)));
+        expect(props.route).toEqual(CatsRoute.Top({}));
+        // The Router would read `?q=%` as the 404, so the browser drops it before starting.
+        expect(routerUrl("/top", "?q=%")).toBe("/top");
+        expect(CatsRoute.resolve(routerUrl("/top", "?q=%"))).toEqual(CatsRoute.resolve("/top"));
+        expect(routerUrl("/top", "?utm_source=x")).toBe("/top?utm_source=x");
+        expect(routerUrl("/nope", "?q=%")).toBe("/nope?q=%");
+        // The Router can't start on a malformed path escape; the browser keeps this page static.
+        const escape = await get("/photos/%zz");
+        expect(escape.status).toBe(404);
+        expect(await escape.text()).toContain("That cat wandered off.");
+        expect(resolveCatsUrl("/photos/%zz").routable).toBe(false);
+    });
+
+    it("answers a bare 500 when the app itself fails to render", async () => {
+        const broken = AppNoDeps.pipe(
+            Component.provide(
+                Layer.mergeAll(
+                    LoadPage.toLayer(() => Effect.die("unused")),
+                    HeartPhoto.toLayer(() => Effect.die("unused")),
+                    ReadHeart.toLayer(() => Effect.die("unused")),
+                    PostComment.toLayer(() => Effect.die("unused")),
+                    ExitCard.toLayer(() => Effect.die("unused")),
+                    RestoreScroll.toLayer(() => Effect.void),
+                    Layer.succeed(PhotoCountsFeed, { watch: () => Stream.empty }),
+                    Layer.effect(ScrollMemory, Effect.die(new Error("secret cause"))),
+                ),
+            ),
+        );
+        const rendered = await Effect.runPromise(
+            HtmlServer.renderToHtml(broken, homeProps()).pipe(
+                Effect.provide(Router.static({ routes: CatsRoute, url: "/" })),
+            ),
+        );
+        const response = pageResponse(rendered, {
+            page: homeProps().initialPage,
+            head: false,
+            cookies: [visitor],
+            vary: undefined,
+            assets,
+        });
+        expect(response.status).toBe(500);
+        expect(response.headers.get("cache-control")).toBe("private, no-store");
+        const body = await response.text();
+        expect(body).toContain("Something went wrong showing this page.");
+        expect(body).not.toContain("secret cause");
+        expect(body).not.toContain('id="state"');
     });
 
     it("forwards /api requests to the backend untouched, before any rendering", async () => {

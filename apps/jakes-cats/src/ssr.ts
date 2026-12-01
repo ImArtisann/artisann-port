@@ -3,15 +3,16 @@ import { HtmlServer } from "@effect/ui/html";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { App } from "./App.ts";
+import type { Page } from "./app-state.ts";
 import { SITE_MARK_URL } from "./contracts.ts";
+import { classifyDocumentRequest } from "./document-request.ts";
 import { loadPage, pageFailure } from "./page.ts";
-import { CatsRoute } from "./routes.ts";
+import { CatsRoute, resolveCatsUrl, routerUrl } from "./routes.ts";
 
 export interface CatsBinding {
     readonly fetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
@@ -81,7 +82,49 @@ export const renderDocument = (rendered: HtmlServer.Rendered<unknown>, assets: C
         "</body></html>",
     ].join("\n");
 
-/** The Worker's request path: `/api/*` goes to the backend, every page renders per request. */
+const RENDER_FAILED_DOCUMENT = [
+    "<!doctype html>",
+    '<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">',
+    "<title>Jake's Cats</title></head>",
+    "<body><p>Something went wrong showing this page. Try again in a moment.</p></body></html>",
+].join("\n");
+
+/**
+ * The page's response: the loaded page sets the status, and a root that failed to render gets
+ * a bare 500 that names no cause.
+ */
+export const pageResponse = (
+    rendered: HtmlServer.Rendered<unknown>,
+    options: {
+        readonly page: Page;
+        readonly head: boolean;
+        readonly cookies: ReadonlyArray<string>;
+        readonly vary: string | undefined;
+        readonly assets: ClientAssets;
+    },
+): Response => {
+    const headers = new Headers({
+        "cache-control": "private, no-store",
+        "content-type": "text/html; charset=utf-8",
+    });
+    for (const cookie of options.cookies) headers.append("set-cookie", cookie);
+    if (options.vary !== undefined) headers.set("vary", options.vary);
+    const failed = rendered.model === undefined;
+    const status = failed
+        ? 500
+        : options.page.kind === "NotFound"
+          ? 404
+          : options.page.phase === "Failed"
+            ? 503
+            : 200;
+    const body = failed ? RENDER_FAILED_DOCUMENT : renderDocument(rendered, options.assets);
+    return new Response(options.head ? null : body, { status, headers });
+};
+
+/**
+ * The Worker's request path: `/api/*` goes to the backend, a request for anything but a page
+ * gets a bare 404, and every page renders per request.
+ */
 export const handleCatsRequest = (
     request: Request,
     env: CatsWorkerEnv,
@@ -94,10 +137,16 @@ export const handleCatsRequest = (
             new Response("Method Not Allowed", { status: 405, headers: { allow: "GET, HEAD" } }),
         );
     }
-    const route = Option.match(CatsRoute.resolve(url.pathname), {
-        onNone: () => CatsRoute.NotFound({ params: { "*": url.pathname.slice(1) } }),
-        onSome: ({ route }) => route,
-    });
+    const document = classifyDocumentRequest(request, url);
+    if (!document.page) {
+        return Promise.resolve(
+            new Response(null, {
+                status: 404,
+                headers: new Headers(document.vary === undefined ? {} : { vary: document.vary }),
+            }),
+        );
+    }
+    const { route, routable } = resolveCatsUrl(url.pathname);
     const cookies: Array<string> = [];
     const transport = Layer.succeed(
         HttpClient.HttpClient,
@@ -123,27 +172,27 @@ export const handleCatsRequest = (
                 onSetCookie: (cookie) => cookies.push(cookie),
             }).pipe(Effect.catch(() => Effect.succeed(pageFailure(route, now))));
             const rendered = yield* HtmlServer.renderToHtml(App, { route, initialPage });
-            const headers = new Headers({
-                "cache-control": "private, no-store",
-                "content-type": "text/html; charset=utf-8",
+            if (rendered.model === undefined) {
+                yield* Effect.logError("The Cats page failed to render", {
+                    failures: rendered.failures.length,
+                });
+            }
+            return pageResponse(rendered, {
+                page: initialPage,
+                head: request.method === "HEAD",
+                cookies,
+                vary: document.vary,
+                assets,
             });
-            for (const cookie of cookies) headers.append("set-cookie", cookie);
-            return new Response(
-                request.method === "HEAD" ? null : renderDocument(rendered, assets),
-                {
-                    status:
-                        initialPage.kind === "NotFound"
-                            ? 404
-                            : initialPage.phase === "Failed"
-                              ? 503
-                              : 200,
-                    headers,
-                },
-            );
         }).pipe(
             Effect.provide(
                 Layer.merge(
-                    Router.static({ routes: CatsRoute, url: CatsRoute.print(route) }),
+                    Router.static({
+                        routes: CatsRoute,
+                        url: routable
+                            ? routerUrl(url.pathname, url.search)
+                            : CatsRoute.print(route),
+                    }),
                     transport,
                 ),
             ),
