@@ -181,25 +181,31 @@ export interface DocumentRequest {
     readonly vary: Option.Option<string>;
 }
 
+/** The request headers that decide whether a path is a page. */
+export interface DocumentHeaders {
+    readonly accept: Option.Option<string>;
+    readonly destination: Option.Option<string>;
+}
+
 /**
- * Whether the Worker renders a page for a GET or HEAD, and the `Vary` it answers with. The home
+ * Whether the server renders a page for a GET or HEAD, and the `Vary` it answers with. The home
  * page renders whatever the request asks for, as a static host serves `index.html`. Other paths
  * negotiate on `Accept` and `Sec-Fetch-Dest`.
  */
-export const classifyDocumentRequest = (request: Request, url: URL): DocumentRequest => {
-    if (resolvesToIndex(url.pathname)) return { page: true, vary: Option.none() };
+export const classifyDocumentRequest = (
+    pathname: string,
+    headers: DocumentHeaders,
+): DocumentRequest => {
+    if (resolvesToIndex(pathname)) return { page: true, vary: Option.none() };
 
-    if (isAssetPath(url.pathname)) return { page: false, vary: Option.none() };
-    const destination = request.headers.get("sec-fetch-dest");
+    if (isAssetPath(pathname)) return { page: false, vary: Option.none() };
 
     if (
-        destination !== null &&
-        Object.hasOwn(SUBRESOURCE_DESTINATIONS, destination.trim().toLowerCase())
+        Option.exists(headers.destination, (destination) =>
+            Object.hasOwn(SUBRESOURCE_DESTINATIONS, destination.trim().toLowerCase()),
+        )
     )
         return { page: false, vary: Option.some("Sec-Fetch-Dest") };
 
-    return {
-        page: acceptsHtml(Option.fromNullOr(request.headers.get("accept"))),
-        vary: Option.some(NEGOTIATED_VARY),
-    };
+    return { page: acceptsHtml(headers.accept), vary: Option.some(NEGOTIATED_VARY) };
 };

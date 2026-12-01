@@ -2,7 +2,12 @@
  * The Worker's request path against a fake `PORTFOLIO` binding, loaded through the app's Vite
  * config as the dev server loads it: what it forwards, what it renders, and what it refuses.
  */
-import { createServer as createHttpServer, get, type Server } from "node:http";
+import {
+    createServer as createHttpServer,
+    request as httpRequest,
+    type IncomingHttpHeaders,
+    type Server,
+} from "node:http";
 import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -87,22 +92,50 @@ const listen = async (handler: ViteDevServer["middlewares"]) => {
     return http;
 };
 
-const getPage = (server: Server, path: string) => {
-    const page = Promise.withResolvers<{ status: number; body: string }>();
+interface DevResponse {
+    readonly status: number;
+    readonly headers: IncomingHttpHeaders;
+    readonly body: string;
+}
+
+const devRequest = (
+    server: Server,
+    path: string,
+    method = "GET",
+    headers: Readonly<Record<string, string>> = { accept: "text/html" },
+) => {
+    const answer = Promise.withResolvers<DevResponse>();
     // SAFETY: a server listening on a TCP port reports an AddressInfo.
     const { port } = server.address() as AddressInfo;
 
-    get({ host: "127.0.0.1", port, path, headers: { accept: "text/html" } }, (response) => {
+    httpRequest({ host: "127.0.0.1", port, path, method, headers }, (response) => {
         let body = "";
 
         response.setEncoding("utf8");
         response.on("data", (chunk: string) => {
             body += chunk;
         });
-        response.on("end", () => page.resolve({ status: response.statusCode ?? 0, body }));
-    }).on("error", page.reject);
+        response.on("end", () =>
+            answer.resolve({ status: response.statusCode ?? 0, headers: response.headers, body }),
+        );
+    })
+        .on("error", answer.reject)
+        .end();
 
-    return page.promise;
+    return answer.promise;
+};
+
+/** The title is the head's only one, before the canonical link and `og:url`, as crawlers read it. */
+const expectTitleFirst = (html: string) => {
+    const titles = html.match(/<title[\s>]/gu) ?? [];
+    const title = html.indexOf("<title>Artisann | Developer &amp; Automation Architect</title>");
+
+    expect(titles).toHaveLength(1);
+    expect(title).toBeGreaterThan(-1);
+    expect(title).toBeLessThan(html.indexOf('<link rel="canonical"'));
+    expect(html.indexOf('<link rel="canonical"')).toBeLessThan(
+        html.indexOf('<meta property="og:url"'),
+    );
 };
 
 describe("the portfolio Worker", () => {
@@ -155,6 +188,7 @@ describe("the portfolio Worker", () => {
         for (const record of ["341", "497", "539"]) expect(html).toContain(record);
         expect(html).toContain('data-portfolio-section="page-grid"');
         expect(html).toContain('<script type="application/json" id="state">');
+        expectTitleFirst(html);
         const head = await send("/", { method: "HEAD" }, portfolio);
 
         expect(head.status).toBe(200);
@@ -220,13 +254,43 @@ describe("the dev server", () => {
         const http = await listen(vite.middlewares);
 
         try {
-            const page = await getPage(http, "/");
+            const page = await devRequest(http, "/");
 
             expect(page.status).toBe(200);
             expect(page.body).toContain('<link rel="stylesheet" href="/src/styles.css" />');
             expect(page.body).toContain('<script type="module" src="/@vite/client"></script>');
             expect(page.body).toContain('<script type="module" src="/src/main.ts"></script>');
             expect(page.body).toContain('data-portfolio-section="page-grid"');
+            expectTitleFirst(page.body);
+        } finally {
+            http.close();
+        }
+    });
+
+    it("answers methods and misses as the Worker does", async () => {
+        const http = await listen(vite.middlewares);
+
+        try {
+            const post = await devRequest(http, "/", "POST");
+
+            expect(post.status).toBe(405);
+            expect(post.headers.allow).toBe("GET, HEAD");
+            expect(post.body).toBe("Method not allowed");
+            const unknown = await devRequest(http, "/nope");
+
+            expect(unknown.status).toBe(404);
+            expect(unknown.headers.vary).toBe("Accept, Sec-Fetch-Dest");
+            expect(unknown.body).toBe("Not found");
+            const image = await devRequest(http, "/nope", "GET", { "sec-fetch-dest": "image" });
+
+            expect(image.status).toBe(404);
+            expect(image.headers.vary).toBe("Sec-Fetch-Dest");
+            expect(image.body).toBe("");
+            const head = await devRequest(http, "/", "HEAD");
+
+            expect(head.status).toBe(200);
+            expect(head.headers["content-type"]).toBe("text/html; charset=utf-8");
+            expect(head.body).toBe("");
         } finally {
             http.close();
         }
@@ -239,7 +303,7 @@ describe("the dev server", () => {
 
         try {
             // Nothing in this Vite answers it: the injected plugin's Worker proxy would.
-            expect((await getPage(http, "/")).status).toBe(404);
+            expect((await devRequest(http, "/")).status).toBe(404);
         } finally {
             http.close();
             await injected.close();
