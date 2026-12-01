@@ -171,6 +171,7 @@ export default defineConfig(({ mode }) => {
                 resolve: { noExternal: true },
                 build: {
                     ssr: true,
+                    copyPublicDir: false,
                     outDir: "dist/server",
                     rolldownOptions: { input: { index: resolve(root, WORKER_ENTRY) } },
                 },
