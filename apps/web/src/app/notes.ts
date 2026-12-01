@@ -45,6 +45,13 @@ const Heights = Schema.Struct({
     desktop: Schema.NullOr(Schema.Finite),
     mobile: Schema.NullOr(Schema.Finite),
 });
+const ComposerField = Schema.Literals(["name", "body"]);
+/** The composer field that has focus, and its selection when the browser reported one. */
+const ComposerFocus = Schema.Struct({
+    field: ComposerField,
+    start: Schema.NullOr(Schema.Finite),
+    end: Schema.NullOr(Schema.Finite),
+});
 const decodeStoredNotes = Schema.decodeUnknownOption(
     Schema.fromJsonString(Schema.Array(LocalNote)),
 );
@@ -72,6 +79,8 @@ const NotesProviderModel = Schema.Struct({
     challengeGeneration: Schema.Finite,
     direction: Direction,
     heights: Heights,
+    composerFocus: Schema.NullOr(ComposerFocus),
+    handover: Schema.NullOr(ComposerFocus),
 });
 type NotesProviderModel = typeof NotesProviderModel.Type;
 
@@ -91,6 +100,8 @@ export const NotesState = Schema.Struct({
     challengeGeneration: Schema.Finite,
     direction: Direction,
     heights: Heights,
+    /** The field to focus when the composer moves to another placement. */
+    handover: Schema.NullOr(ComposerFocus),
 });
 export type NotesState = typeof NotesState.Type;
 
@@ -105,6 +116,13 @@ const placementCases = {
     ReceivedToken: { generation: Schema.Finite, token: Schema.NullOr(Schema.String) },
     SubmittedNoteForm: {},
     MeasuredNote: { placement: NotesPlacement, id: Schema.String, height: Schema.Finite },
+    FocusedComposerField: { field: ComposerField },
+    BlurredComposerField: { field: ComposerField },
+    ChangedComposerSelection: {
+        field: ComposerField,
+        start: Schema.NullOr(Schema.Finite),
+        end: Schema.NullOr(Schema.Finite),
+    },
 };
 
 const NotesMessage = UiSchema.TaggedEnum(placementCases);
@@ -270,6 +288,7 @@ const stateOf = (props: NotesProviderProps, model: NotesProviderModel): NotesSta
         challengeGeneration: current.challengeGeneration,
         direction: current.direction,
         heights: current.heights,
+        handover: current.handover,
     };
 };
 
@@ -289,15 +308,25 @@ const editDraft = (model: NotesProviderModel, name: string, body: string): Notes
     };
 };
 
-const step = (model: NotesProviderModel, delta: -1 | 1): NotesProviderModel => {
-    if (model.order.length < 2) return model;
+/**
+ * Moves the selection through the order as the provider's props make it now. It commits the order
+ * and the selection but not the pruned local notes, which only change where they are persisted.
+ */
+const step = (
+    notes: ReadonlyArray<VisitorNote>,
+    model: NotesProviderModel,
+    delta: -1 | 1,
+): NotesProviderModel => {
+    const { order, selectedId } = reconcile(notes, model);
+    if (order.length < 2) return model;
     const index = Math.max(
         0,
-        model.order.findIndex((id) => id === model.selectedId),
+        order.findIndex((id) => id === selectedId),
     );
     return {
         ...model,
-        selectedId: model.order[(index + delta + model.order.length) % model.order.length] ?? null,
+        order,
+        selectedId: order[(index + delta + order.length) % order.length] ?? null,
         direction: delta,
     };
 };
@@ -321,6 +350,9 @@ const NotesProviderDef = Html.component({
             "ReceivedToken",
             "SubmittedNoteForm",
             "MeasuredNote",
+            "FocusedComposerField",
+            "BlurredComposerField",
+            "ChangedComposerSelection",
         ],
     },
     // Drafts, pending note text and Turnstile tokens never go into history entries.
@@ -400,6 +432,8 @@ export const NotesProvider = NotesProviderDef.make({
             challengeGeneration: 0,
             direction: 1,
             heights: { desktop: null, mobile: null },
+            composerFocus: null,
+            handover: null,
         }).run(LoadNotes.make({ approved: $.props.notes.map((note) => note.id) })),
     update: {
         ChangedNotes: ($) => {
@@ -417,8 +451,8 @@ export const NotesProvider = NotesProviderDef.make({
             const next = reconcile($.props.notes, { ...$.model, local, order, localLoaded: true });
             return $.set(next).run(PersistNotes.make({ notes: next.local }).pipe(Command.asNoop));
         },
-        ClickedPrevious: ($) => step(reconcile($.props.notes, $.model), -1),
-        ClickedNext: ($) => step(reconcile($.props.notes, $.model), 1),
+        ClickedPrevious: ($) => step($.props.notes, $.model, -1),
+        ClickedNext: ($) => step($.props.notes, $.model, 1),
         ClickedAddNote: ($, { placement }) =>
             $.model.composerPlacement !== null
                 ? $.model
@@ -426,6 +460,8 @@ export const NotesProvider = NotesProviderDef.make({
                       composerPlacement: placement,
                       token: null,
                       challengeGeneration: (generation) => generation + 1,
+                      composerFocus: null,
+                      handover: null,
                   }),
         RequestedCloseComposer: ($, { placement }) =>
             $.model.composerPlacement === placement
@@ -433,6 +469,8 @@ export const NotesProvider = NotesProviderDef.make({
                       composerPlacement: null,
                       token: null,
                       challengeGeneration: (generation) => generation + 1,
+                      composerFocus: null,
+                      handover: null,
                   })
                 : $.model,
         ChangedViewport: ($, { wide }) => {
@@ -443,11 +481,12 @@ export const NotesProvider = NotesProviderDef.make({
                       composerPlacement: visible,
                       token: null,
                       challengeGeneration: (generation) => generation + 1,
+                      handover: $.model.composerFocus,
                   });
         },
         FailedShowComposer: ($, { placement }) =>
             $.model.composerPlacement === placement
-                ? $.evolve({ composerPlacement: null, token: null })
+                ? $.evolve({ composerPlacement: null, token: null, handover: null })
                 : $.model,
         UpdatedName: ($, { value }) =>
             editDraft($.model, value.slice(0, NOTE_NAME_MAX), $.model.body),
@@ -497,14 +536,17 @@ export const NotesProvider = NotesProviderDef.make({
                   })
                 : $.model,
         MeasuredNote: ($, { placement, id, height }) => {
-            const current = reconcile($.props.notes, $.model);
-            return (current.selectedId ?? current.order[0]) === id &&
-                current.heights[placement] !== height
-                ? UiStruct.evolve(current, {
-                      heights: (heights) => ({ ...heights, [placement]: height }),
-                  })
+            const { order, selectedId } = reconcile($.props.notes, $.model);
+            return (selectedId ?? order[0]) === id && $.model.heights[placement] !== height
+                ? $.evolve({ heights: (heights) => ({ ...heights, [placement]: height }) })
                 : $.model;
         },
+        FocusedComposerField: ($, { field }) =>
+            $.evolve({ composerFocus: { field, start: null, end: null } }),
+        BlurredComposerField: ($, { field }) =>
+            $.model.composerFocus?.field === field ? $.evolve({ composerFocus: null }) : $.model,
+        ChangedComposerSelection: ($, { field, start, end }) =>
+            $.evolve({ composerFocus: { field, start, end } }),
     },
     subscriptions: ({ model, props }) => [
         Subscription.make(
@@ -672,12 +714,13 @@ type ComposerOutcome = typeof ComposerOutcome.Type;
 
 /**
  * Shows the composer as a modal, locks page scroll, and reports every way the visitor closes it:
- * Escape, the backdrop, a downward swipe on the mobile drawer, or a forced close.
+ * Escape, the backdrop, a downward swipe on the mobile drawer, or a forced close. A composer that
+ * moved from the other placement focuses the field that had focus there, with its selection.
  */
 export const ShowComposer = Mount.makeStream(
     "ShowComposer",
-    { args: { placement: NotesPlacement } },
-    (dialog: HTMLDialogElement, { placement }) =>
+    { args: { placement: NotesPlacement, handover: Schema.NullOr(ComposerFocus) } },
+    (dialog: HTMLDialogElement, { placement, handover }) =>
         Stream.callback<ComposerOutcome>((queue) =>
             Effect.acquireRelease(
                 Effect.sync(() => {
@@ -742,6 +785,18 @@ export const ShowComposer = Mount.makeStream(
                         if (!dialog.open) dialog.showModal();
                     } catch {
                         Queue.offerUnsafe(queue, "failed");
+                    }
+                    const field =
+                        handover === null
+                            ? null
+                            : dialog.querySelector(`#${DIALOG_ID}-${handover.field}`);
+                    if (
+                        handover !== null &&
+                        (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement)
+                    ) {
+                        field.focus({ preventScroll: true });
+                        const end = field.value.length;
+                        field.setSelectionRange(handover.start ?? end, handover.end ?? end);
                     }
                     return () => {
                         dialog.removeEventListener("cancel", cancel);
@@ -850,7 +905,7 @@ const Composer = NotesDef.fragment((h, state: NotesState, placement: NotesPlacem
         )
         .attrs({ "aria-labelledby": `${DIALOG_ID}-title`, "aria-describedby": descriptionId })
         .onMount(
-            ShowComposer({ placement }).pipe(
+            ShowComposer({ placement, handover: state.handover }).pipe(
                 Mount.map((outcome) =>
                     outcome === "failed"
                         ? NotesMessage.FailedShowComposer({ placement })
@@ -920,6 +975,27 @@ const Composer = NotesDef.fragment((h, state: NotesState, placement: NotesPlacem
                                             .value(state.name)
                                             .on("input", ({ value }) =>
                                                 NotesMessage.UpdatedName({ value }),
+                                            )
+                                            .on(
+                                                "focus",
+                                                NotesMessage.FocusedComposerField({
+                                                    field: "name",
+                                                }),
+                                            )
+                                            .on(
+                                                "blur",
+                                                NotesMessage.BlurredComposerField({
+                                                    field: "name",
+                                                }),
+                                            )
+                                            .on(
+                                                "selectionchange",
+                                                ({ selectionStart, selectionEnd }) =>
+                                                    NotesMessage.ChangedComposerSelection({
+                                                        field: "name",
+                                                        start: selectionStart,
+                                                        end: selectionEnd,
+                                                    }),
                                             ),
                                     ),
                                 h.div
@@ -952,6 +1028,27 @@ const Composer = NotesDef.fragment((h, state: NotesState, placement: NotesPlacem
                                             .value(state.body)
                                             .on("input", ({ value }) =>
                                                 NotesMessage.UpdatedBody({ value }),
+                                            )
+                                            .on(
+                                                "focus",
+                                                NotesMessage.FocusedComposerField({
+                                                    field: "body",
+                                                }),
+                                            )
+                                            .on(
+                                                "blur",
+                                                NotesMessage.BlurredComposerField({
+                                                    field: "body",
+                                                }),
+                                            )
+                                            .on(
+                                                "selectionchange",
+                                                ({ selectionStart, selectionEnd }) =>
+                                                    NotesMessage.ChangedComposerSelection({
+                                                        field: "body",
+                                                        start: selectionStart,
+                                                        end: selectionEnd,
+                                                    }),
                                             )
                                             .attr(
                                                 "aria-describedby",
