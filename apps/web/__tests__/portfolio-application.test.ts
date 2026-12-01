@@ -1,6 +1,6 @@
 import { DEFAULT_SITE_CONTENT, type SiteContent } from "@artisann-port/portfolio-domain/content";
 import { Component } from "@effect/ui";
-import { HtmlServer } from "@effect/ui/html";
+import { HtmlHydrate } from "@effect/ui/html";
 import {
     HtmlLocator,
     HtmlPlay,
@@ -8,8 +8,7 @@ import {
     TestMediaQueries,
 } from "@effect/ui/html/testing";
 import { Locator, TestHost } from "@effect/ui/testing";
-import { Effect, Layer, Stream, type Scope } from "effect";
-import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import { Deferred, Effect, Layer, Stream, type Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import {
@@ -25,7 +24,12 @@ import { PortfolioMessage, type PortfolioProps } from "../src/app/portfolio-stat
 import { AdoptImage } from "../src/app/widgets.ts";
 import { PortfolioHttp } from "../src/lib/api-client.ts";
 import { projectImageSource } from "../src/lib/project-image.ts";
-import { renderDocument, type ClientAssets, type DocumentSettings } from "../src/ssr.ts";
+import {
+    renderDocument,
+    renderPortfolio,
+    type ClientAssets,
+    type DocumentSettings,
+} from "../src/ssr.ts";
 
 const content: SiteContent = {
     ...DEFAULT_SITE_CONTENT,
@@ -101,12 +105,7 @@ const assets: ClientAssets = {
 const DEFAULT_SETTINGS: DocumentSettings = { traksSiteKey: "", assetsHost: "" };
 
 /** The render the Worker and the prerender run: nothing is waited for. */
-const render = () =>
-    Effect.runPromise(
-        HtmlServer.renderToHtml(Portfolio, props, { budget: 0, static: true }).pipe(
-            Effect.provide(FetchHttpClient.layer),
-        ),
-    );
+const render = () => Effect.runPromise(renderPortfolio(props));
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -366,6 +365,76 @@ describe("the running portfolio", () => {
                     .expect(HtmlLocator.role("button", { name: "Switch to light theme" }))
                     .toExist();
                 expect([...classes]).toEqual(["dark"]);
+            }),
+        );
+    });
+
+    it("starts in the browser from the props the server rendered into the page state", async () => {
+        const classes = stubDocument();
+        const rendered = await render();
+        const decoded = await Effect.runPromise(HtmlHydrate.decodeProps(Portfolio, rendered.state));
+        expect(decoded).toEqual(props);
+        await play(
+            Effect.gen(function* () {
+                const p = yield* HtmlPlay.make(
+                    testPortfolio(watching(() => Stream.never)),
+                    decoded,
+                );
+                yield* p.expect(Locator.text("331", { exact: true })).toExist();
+                yield* p.click(HtmlLocator.role("button", { name: "Switch to light theme" }));
+                yield* p
+                    .expect(HtmlLocator.role("button", { name: "Switch to dark theme" }))
+                    .toExist();
+                expect([...classes]).toEqual([]);
+            }),
+        );
+    });
+
+    it("settles a preview again when a published edit changes its image but not its project", async () => {
+        stubDocument();
+        const [first, ...rest] = content.openSource;
+        if (first === undefined) throw new Error("fixture needs a GitHub project");
+        const edited = { ...first, url: "https://github.com/ImArtisann/renamed" };
+        const firstSrc = projectImageSource(first);
+        const editedSrc = projectImageSource(edited);
+        if (firstSrc === null || editedSrc === null) throw new Error("fixture needs previews");
+        const image = Locator.attr("alt", `${first.name} Open Graph preview`);
+        const settled = "size-full object-cover transition-opacity duration-200 ease-out";
+        await play(
+            Effect.gen(function* () {
+                const publish = yield* Deferred.make<PublishedState>();
+                const p = yield* HtmlPlay.make(
+                    testPortfolio(
+                        watching(() =>
+                            Stream.fromEffect(Deferred.await(publish)).pipe(
+                                Stream.concat(Stream.never),
+                            ),
+                        ),
+                    ),
+                    props,
+                );
+                yield* p.mounted(
+                    image,
+                    AdoptImage,
+                    PortfolioMessage.CompletedAdoptImage({ src: firstSrc, failed: false }),
+                );
+                yield* p.expect(image).toHaveAttribute("class", settled);
+
+                yield* Deferred.succeed(publish, {
+                    content: { ...content, openSource: [edited, ...rest] },
+                    revision: 1,
+                });
+                yield* p.expect(image).toHaveAttribute("src", editedSrc);
+                yield* p.expect(image).toHaveAttribute("class", `${settled} opacity-0`);
+                yield* p.mounted(
+                    image,
+                    AdoptImage,
+                    PortfolioMessage.CompletedAdoptImage({ src: editedSrc, failed: false }),
+                );
+                yield* p.expect(image).toHaveAttribute("class", settled);
+                yield* p
+                    .expect(Locator.inside(openSource, Locator.text("GitHub OG image")))
+                    .toBeAbsent();
             }),
         );
     });

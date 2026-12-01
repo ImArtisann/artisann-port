@@ -7,6 +7,7 @@ import * as Effect from "effect/Effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { styles as noteStyles } from "./app/notes.ts";
 import { CANONICAL_URL, Portfolio, TITLE } from "./app/portfolio.ts";
+import type { PortfolioProps } from "./app/portfolio-state.ts";
 import { classifyDocumentRequest } from "./document-request.ts";
 import { NOTES_SETTINGS } from "./lib/notes-settings.ts";
 import { loadSiteContent } from "./lib/site-content.ts";
@@ -143,22 +144,27 @@ export const renderDocument = (
 let initialContent: Promise<SiteContent> | undefined;
 
 /**
- * The home page, with the content loaded once per isolate. The render waits for nothing, so the
- * photos, GitHub, weather and presence show their loading state and the browser fetches them.
+ * The page as the Worker renders it. It waits for nothing, so the photos, GitHub, weather and
+ * presence show their loading state and the browser fetches them. The props ride along in the
+ * state for the browser's `HtmlHydrate.decodeProps`.
  */
+export const renderPortfolio = (props: PortfolioProps) =>
+    HtmlServer.renderToHtml(Portfolio, props, {
+        budget: 0,
+        static: true,
+        includeProps: true,
+    }).pipe(Effect.provide(FetchHttpClient.layer));
+
+/** The home page, with the content loaded once per isolate. */
 const renderHome = (assets: ClientAssets, settings: DocumentSettings) =>
     Effect.gen(function* () {
         const content = yield* Effect.promise(() => (initialContent ??= loadSiteContent()));
         const now = yield* DateTime.now;
-        const rendered = yield* HtmlServer.renderToHtml(
-            Portfolio,
-            {
-                initialContent: content,
-                initialYear: DateTime.getPartUtc(now, "year"),
-                ...NOTES_SETTINGS,
-            },
-            { budget: 0, static: true },
-        ).pipe(Effect.provide(FetchHttpClient.layer));
+        const rendered = yield* renderPortfolio({
+            initialContent: content,
+            initialYear: DateTime.getPartUtc(now, "year"),
+            ...NOTES_SETTINGS,
+        });
         if (rendered.model === undefined || rendered.failures.length > 0) {
             yield* Effect.logError("The portfolio page failed to render", {
                 failures: rendered.failures.length,

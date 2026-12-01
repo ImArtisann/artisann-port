@@ -134,6 +134,8 @@ export const ProjectCarousel = (h: PortfolioH, model: PortfolioModel, kind: Proj
                     src === null || failed
                         ? placeholder
                         : h.img
+                              // A new source is a new element, so AdoptImage settles it too.
+                              .key(src)
                               .attrs({
                                   src,
                                   alt: `${project.name} Open Graph preview`,
