@@ -12,6 +12,7 @@
  */
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import {
     EntryId,
@@ -23,12 +24,16 @@ import {
 
 /** Visitor display-name limit; a blank or missing name is anonymous. */
 export const NOTE_NAME_MAX = 40;
+
 /** Visitor note body limit in characters, shared by composer/Worker/bot. */
 export const NOTE_BODY_MAX = MAX_NOTE_BODY;
+
 /** Hard byte cap for one canonical submission input at the service boundary. */
 export const NOTE_BODY_BYTES_MAX = 4096;
+
 /** Turnstile `action` the Worker requires on every siteverify response. */
 export const TURNSTILE_ACTION = "submit-note";
+
 /** Version prefix every review-payload footer carries. */
 export const NOTE_PAYLOAD_PREFIX = "note.v1:";
 
@@ -92,11 +97,13 @@ export type NoteSubmissionInput = Schema.Json | RawNoteSubmission;
 const decodeRawSubmission = Schema.decodeUnknownEffect(RawNoteSubmission, {
     onExcessProperty: "error",
 });
+
 const canonicalSubmission = Schema.decodeUnknownEffect(NoteSubmission, {
     onExcessProperty: "error",
 });
 
 type DecodedRawSubmission = Schema.Schema.Type<typeof RawNoteSubmission>;
+
 const normalizeSubmission = (raw: DecodedRawSubmission) =>
     canonicalSubmission({
         id: raw.id,
@@ -130,7 +137,9 @@ export type NoteSubmissionAccepted = typeof NoteSubmissionAccepted.Type;
 export function newSubmissionId(): NoteSubmissionId {
     const bytes = crypto.getRandomValues(new Uint8Array(16));
     let hex = "";
+
     for (const byte of bytes) hex += byte.toString(16).padStart(2, "0");
+
     return hex;
 }
 
@@ -162,13 +171,16 @@ export const NoteReviewPayload = Schema.Struct({
 export type NoteReviewPayload = typeof NoteReviewPayload.Type;
 
 const NoteReviewPayloadDocument = Schema.fromJsonString(NoteReviewPayload);
+
 const decodePayloadText = Schema.decodeUnknownEffect(NoteReviewPayloadDocument, {
     onExcessProperty: "error",
 });
 
 function bytesToBase64Url(bytes: Uint8Array): string {
     let binary = "";
+
     for (const byte of bytes) binary += String.fromCharCode(byte);
+
     return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/u, "");
 }
 
@@ -176,44 +188,54 @@ function base64UrlToBytes(encoded: string): Uint8Array {
     const padded = encoded.replaceAll("-", "+").replaceAll("_", "/");
     const binary = atob(padded + "=".repeat((4 - (padded.length % 4)) % 4));
     const bytes = new Uint8Array(binary.length);
+
     for (let index = 0; index < binary.length; index += 1) {
         bytes[index] = binary.charCodeAt(index);
     }
+
     return bytes;
 }
 
 /**
  * Encode the payload into its footer form (`note.v1:<base64url JSON>`).
  * The JSON text is validated by decoding it back through the schema, so an
- * out-of-contract payload never becomes a footer. Returns `null` then.
+ * out-of-contract payload never becomes a footer. Returns `Option.none()`
+ * then.
  */
-export function encodeNotePayload(payload: NoteReviewPayload): string | null {
+export function encodeNotePayload(payload: NoteReviewPayload): Option.Option<string> {
     try {
         const jsonText = JSON.stringify(payload);
         const validated = Effect.runSyncExit(decodePayloadText(jsonText));
-        if (Exit.isFailure(validated)) return null;
-        return NOTE_PAYLOAD_PREFIX + bytesToBase64Url(new TextEncoder().encode(jsonText));
+
+        if (Exit.isFailure(validated)) return Option.none();
+
+        return Option.some(
+            NOTE_PAYLOAD_PREFIX + bytesToBase64Url(new TextEncoder().encode(jsonText)),
+        );
     } catch {
-        return null;
+        return Option.none();
     }
 }
 
 /**
- * Decode a footer back into the payload, or `null` on any mismatch: wrong
- * prefix, bad base64, malformed JSON, unknown version/state or field
- * violations. Untrusted input becomes `null` for fail-closed handling,
- * never an exception.
+ * Decode a footer back into the payload, or `Option.none()` on any mismatch:
+ * wrong prefix, bad base64, malformed JSON, unknown version/state or field
+ * violations. Untrusted input becomes `Option.none()` for fail-closed
+ * handling, never an exception.
  */
-export function decodeNotePayload(encoded: string): NoteReviewPayload | null {
-    if (!encoded.startsWith(NOTE_PAYLOAD_PREFIX)) return null;
+export function decodeNotePayload(encoded: string): Option.Option<NoteReviewPayload> {
+    if (!encoded.startsWith(NOTE_PAYLOAD_PREFIX)) return Option.none();
+
     try {
         const jsonText = new TextDecoder().decode(
             base64UrlToBytes(encoded.slice(NOTE_PAYLOAD_PREFIX.length)),
         );
+
         const decoded = Effect.runSyncExit(decodePayloadText(jsonText));
-        return Exit.isSuccess(decoded) ? decoded.value : null;
+
+        return Exit.isSuccess(decoded) ? Option.some(decoded.value) : Option.none();
     } catch {
-        return null;
+        return Option.none();
     }
 }
 
@@ -228,9 +250,11 @@ export function decodeNotePayload(encoded: string): NoteReviewPayload | null {
  */
 export function escapeNoteText(text: string): string {
     let escaped = "";
+
     for (const character of text) {
         escaped += "\\/`*_~|<>".includes(character) ? `\\${character}` : character;
     }
+
     return escaped;
 }
 
@@ -246,17 +270,21 @@ export function noteRejectCustomId(id: EntryId): string {
 
 const CUSTOM_ID_PATTERN = /^note:(approve|reject):([a-z0-9-]{1,32})$/u;
 
-/** Parse a custom id, or `null` when it is not a valid decision target. */
+/** Parse a custom id, or `Option.none()` when it is not a valid decision target. */
 export function parseNoteCustomId(
     customId: string,
-): { action: "approve" | "reject"; id: string } | null {
+): Option.Option<{ action: "approve" | "reject"; id: string }> {
     const match = CUSTOM_ID_PATTERN.exec(customId);
-    if (match === null) return null;
+
+    if (match === null) return Option.none();
     const action = match[1];
     const id = match[2];
-    if (action !== "approve" && action !== "reject") return null;
-    if (id === undefined) return null;
-    return { action, id };
+
+    if (action !== "approve" && action !== "reject") return Option.none();
+
+    if (id === undefined) return Option.none();
+
+    return Option.some({ action, id });
 }
 
 /** One Discord action row with the Ok/Delete pair. */
@@ -298,10 +326,8 @@ export interface NoteReviewMessage {
  * dedicated embed fields, escaped; the footer carries the lossless codec.
  * The submission id never appears in a control or link.
  */
-export function noteReviewMessage(payload: NoteReviewPayload): NoteReviewMessage | null {
-    const footer = encodeNotePayload(payload);
-    if (footer === null) return null;
-    return {
+export function noteReviewMessage(payload: NoteReviewPayload): Option.Option<NoteReviewMessage> {
+    return Option.map(encodeNotePayload(payload), (footer): NoteReviewMessage => ({
         embeds: [
             {
                 description: escapeNoteText(payload.body),
@@ -345,7 +371,7 @@ export function noteReviewMessage(payload: NoteReviewPayload): NoteReviewMessage
                   ]
                 : [],
         allowed_mentions: { parse: [] },
-    };
+    }));
 }
 
 /** A finalized message: status text, both buttons removed, no embeds. */
@@ -398,27 +424,38 @@ const WEBHOOK_TOKEN_PATTERN = /^[A-Za-z0-9_-]+$/u;
 const DISCORD_WEBHOOK_HOSTS: readonly string[] = ["discord.com", "discordapp.com"];
 
 /**
- * Parse `https://discord.com/api/webhooks/<id>/<token>`. Returns `null` on
- * any mismatch; the token is never logged or exposed by the caller.
+ * Parse `https://discord.com/api/webhooks/<id>/<token>`. Returns
+ * `Option.none()` on any mismatch; the token is never logged or exposed by the
+ * caller.
  */
-export function parseDiscordWebhookUrl(url: string): ParsedWebhookUrl | null {
+export function parseDiscordWebhookUrl(url: string): Option.Option<ParsedWebhookUrl> {
     let parsed: URL;
+
     try {
         parsed = new URL(url);
     } catch {
-        return null;
+        return Option.none();
     }
+
     if (parsed.protocol !== "https:" || parsed.port !== "" || parsed.search !== "") {
-        return null;
+        return Option.none();
     }
-    if (parsed.hash !== "" || !DISCORD_WEBHOOK_HOSTS.includes(parsed.hostname)) return null;
+
+    if (parsed.hash !== "" || !DISCORD_WEBHOOK_HOSTS.includes(parsed.hostname)) {
+        return Option.none();
+    }
+
     const parts = parsed.pathname.split("/").filter((part) => part !== "");
-    if (parts.length !== 4 || parts[0] !== "api" || parts[1] !== "webhooks") return null;
+
+    if (parts.length !== 4 || parts[0] !== "api" || parts[1] !== "webhooks") return Option.none();
     const id = parts[2];
     const token = parts[3];
-    if (id === undefined || token === undefined) return null;
-    if (!/^[0-9]{17,20}$/u.test(id) || !WEBHOOK_TOKEN_PATTERN.test(token)) return null;
-    return { id, token };
+
+    if (id === undefined || token === undefined) return Option.none();
+
+    if (!/^[0-9]{17,20}$/u.test(id) || !WEBHOOK_TOKEN_PATTERN.test(token)) return Option.none();
+
+    return Option.some({ id, token });
 }
 
 /** Recompose an execution URL from parsed parts (never embeds into messages). */

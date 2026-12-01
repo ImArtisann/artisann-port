@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import { decodeDiscordPresence, findSongCandidate, presenceStatus } from "../src/activity.ts";
 import type { DiscordPresence } from "../src/activity.ts";
@@ -7,6 +8,7 @@ import { mergePresence, withFreshness } from "../src/presence.ts";
 import type { PresenceSnapshot } from "../src/schema.ts";
 
 const observedAt = new Date("2026-09-08T03:00:00.000Z");
+
 const previous: PresenceSnapshot = {
     status: "online",
     song: {
@@ -36,6 +38,7 @@ describe("Gateway presence decode", () => {
                 ],
             }),
         );
+
         expect(presence.activities[0]?.details_url).toBe("https://music.youtube.com/watch?v=x");
     });
 
@@ -71,7 +74,7 @@ describe("Gateway presence decode", () => {
 describe("last-song cache", () => {
     it("retains the previous song when Discord goes offline without music", () => {
         const snapshot = mergePresence(
-            previous,
+            Option.some(previous),
             { status: "offline", activities: [{ name: "Custom Status", type: 4, state: "Away" }] },
             observedAt,
         );
@@ -83,7 +86,7 @@ describe("last-song cache", () => {
 
     it("finds paused YouTube Music after unrelated activities and replaces the cached song", () => {
         const snapshot = mergePresence(
-            previous,
+            Option.some(previous),
             {
                 status: "dnd",
                 activities: [
@@ -118,7 +121,7 @@ describe("last-song cache", () => {
 
     it("does not replace a cached song with an incomplete or unsafe activity", () => {
         const snapshot = mergePresence(
-            previous,
+            Option.some(previous),
             {
                 status: "online",
                 activities: [
@@ -141,7 +144,7 @@ describe("last-song cache", () => {
 
     it("keeps the first genuine song when a later activity is not a song", () => {
         const snapshot = mergePresence(
-            previous,
+            Option.some(previous),
             {
                 status: "online",
                 activities: [
@@ -163,7 +166,11 @@ describe("last-song cache", () => {
     });
 
     it("produces none only when no song was ever stored", () => {
-        const snapshot = mergePresence(null, { status: "offline", activities: [] }, observedAt);
+        const snapshot = mergePresence(
+            Option.none(),
+            { status: "offline", activities: [] },
+            observedAt,
+        );
 
         expect(snapshot.playback).toBe("none");
         expect(snapshot.song).toBeNull();
@@ -184,8 +191,8 @@ describe("last-song cache", () => {
             ],
         });
 
-        expect(candidate?.song.title).toBe("Now");
-        expect(candidate?.playback).toBe("playing");
+        expect(Option.map(candidate, ({ song }) => song.title)).toEqual(Option.some("Now"));
+        expect(Option.map(candidate, ({ playback }) => playback)).toEqual(Option.some("playing"));
     });
 });
 

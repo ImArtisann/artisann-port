@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vite-plus/test";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import {
     collectPhotos,
+    PhotosError,
     readPhotos,
     type Photo,
     type PhotoPage,
@@ -10,6 +12,9 @@ import {
 } from "../src/photos.ts";
 
 const HOST = "assets.artisann.dev";
+
+/** Map key standing for the first request, which carries no cursor. */
+const FIRST_PAGE = "<first>";
 
 const photo = (id: string, uploadedAt: string): Photo => ({
     key: `life/${id}.webp`,
@@ -23,37 +28,44 @@ describe("complete photo traversal", () => {
         const first = photo("10000000000000001", "2026-09-08T00:00:00.000Z");
         const second = photo("10000000000000002", "2026-09-08T00:00:00.000Z");
         const older = photo("10000000000000003", "2026-09-07T00:00:00.000Z");
-        const pages = new Map<string | undefined, PhotoPage>([
-            [undefined, { tag: "life", photos: [], nextCursor: "A" }],
+
+        const pages = new Map<string, PhotoPage>([
+            [FIRST_PAGE, { tag: "life", photos: [], nextCursor: "A" }],
             ["A", { tag: "life", photos: [older, second], nextCursor: "B" }],
             ["B", { tag: "life", photos: [first], nextCursor: null }],
         ]);
+
         const result = await Effect.runPromise(
             collectPhotos("life", (cursor) => {
-                const page = pages.get(cursor);
+                const page = pages.get(Option.getOrElse(cursor, () => FIRST_PAGE));
+
                 return page ? Effect.succeed(page) : Effect.die("Unexpected page");
             }),
         );
+
         expect(result.map((item) => item.key)).toEqual([first.key, second.key, older.key]);
     });
 
     it("rejects an A-to-B-to-A cursor cycle", async () => {
-        const pages = new Map<string | undefined, string>([
-            [undefined, "A"],
+        const pages = new Map<string, string>([
+            [FIRST_PAGE, "A"],
             ["A", "B"],
             ["B", "A"],
         ]);
-        await expect(
-            Effect.runPromise(
+
+        const error = await Effect.runPromise(
+            Effect.flip(
                 collectPhotos("life", (cursor) =>
                     Effect.succeed({
                         tag: "life",
                         photos: [],
-                        nextCursor: pages.get(cursor) ?? null,
+                        nextCursor: pages.get(Option.getOrElse(cursor, () => FIRST_PAGE)) ?? null,
                     }),
                 ),
             ),
-        ).rejects.toMatchObject({ _tag: "Photos.Error" });
+        );
+
+        expect(error).toBeInstanceOf(PhotosError);
     });
 
     it("rejects another collection instead of displaying its photos", async () => {
@@ -70,9 +82,11 @@ describe("complete photo traversal", () => {
                 nextCursor: null,
             },
         ] satisfies PhotoPage[]) {
-            await expect(
-                Effect.runPromise(collectPhotos("life", () => Effect.succeed(page))),
-            ).rejects.toMatchObject({ _tag: "Photos.Error" });
+            const error = await Effect.runPromise(
+                Effect.flip(collectPhotos("life", () => Effect.succeed(page))),
+            );
+
+            expect(error).toBeInstanceOf(PhotosError);
         }
     });
 
@@ -81,7 +95,7 @@ describe("complete photo traversal", () => {
         await expect(
             Effect.runPromise(
                 collectPhotos("life", (cursor) =>
-                    cursor === undefined
+                    Option.isNone(cursor)
                         ? Effect.succeed({
                               tag: "life",
                               photos: [photo("10000000000000001", "2026-09-08T00:00:00.000Z")],
@@ -99,9 +113,11 @@ describe("native R2 page adapter", () => {
         const uploaded = new Date("2026-09-08T03:00:00.000Z");
         const unmanaged: PhotosR2Object = { key: "life/notes.txt", uploaded, etag: "unmanaged" };
         const seen: Array<{ prefix: string; limit: number }> = [];
+
         const namespace: PhotosR2Binding = {
             list: (options) => {
                 seen.push({ prefix: options.prefix, limit: options.limit });
+
                 return Promise.resolve({
                     objects: [unmanaged],
                     truncated: true,
@@ -111,7 +127,7 @@ describe("native R2 page adapter", () => {
         };
 
         await expect(
-            Effect.runPromise(readPhotos(namespace, "life", undefined, HOST)),
+            Effect.runPromise(readPhotos(namespace, "life", Option.none(), HOST)),
         ).resolves.toEqual({
             tag: "life",
             photos: [],
@@ -137,7 +153,7 @@ describe("native R2 page adapter", () => {
         };
 
         await expect(
-            Effect.runPromise(readPhotos(namespace, "life", undefined, HOST)),
+            Effect.runPromise(readPhotos(namespace, "life", Option.none(), HOST)),
         ).resolves.toEqual({
             tag: "life",
             photos: [
@@ -167,9 +183,12 @@ describe("native R2 page adapter", () => {
                 }),
         };
 
-        await expect(
-            Effect.runPromise(readPhotos(namespace, "life", undefined, HOST)),
-        ).rejects.toMatchObject({ _tag: "Photos.Error", operation: "r2.list" });
+        const error = await Effect.runPromise(
+            Effect.flip(readPhotos(namespace, "life", Option.none(), HOST)),
+        );
+
+        expect(error).toBeInstanceOf(PhotosError);
+        expect(error.operation).toBe("r2.list");
     });
 
     it("rejects a malformed native object page", async () => {
@@ -181,23 +200,31 @@ describe("native R2 page adapter", () => {
                 ),
         };
 
-        await expect(
-            Effect.runPromise(readPhotos(namespace, "life", undefined, HOST)),
-        ).rejects.toMatchObject({ _tag: "Photos.Error", operation: "r2.list" });
+        const error = await Effect.runPromise(
+            Effect.flip(readPhotos(namespace, "life", Option.none(), HOST)),
+        );
+
+        expect(error).toBeInstanceOf(PhotosError);
+        expect(error.operation).toBe("r2.list");
     });
 
     it("rejects an invalid configured assets host before listing", async () => {
         let calls = 0;
+
         const namespace: PhotosR2Binding = {
             list: () => {
                 calls += 1;
+
                 return Promise.resolve({ objects: [], truncated: false });
             },
         };
 
-        await expect(
-            Effect.runPromise(readPhotos(namespace, "life", undefined, "http://evil.example")),
-        ).rejects.toMatchObject({ _tag: "Photos.Error", operation: "r2.list" });
+        const error = await Effect.runPromise(
+            Effect.flip(readPhotos(namespace, "life", Option.none(), "http://evil.example")),
+        );
+
+        expect(error).toBeInstanceOf(PhotosError);
+        expect(error.operation).toBe("r2.list");
         expect(calls).toBe(0);
     });
 });
