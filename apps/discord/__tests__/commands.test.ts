@@ -32,12 +32,10 @@ import { AssetsHost, BotConfig, PortfolioApiOrigin } from "../src/config.ts";
 import type { BotConfigService } from "../src/config.ts";
 import { BotPhotoClient } from "../src/photo-client.ts";
 import type { BotPhotoClientService } from "../src/photo-client.ts";
-import { handlePhotosComponent } from "../src/photos.ts";
+import { MAX_ATTACHMENT_BYTES, normalizeImage, parseAttachmentUrl } from "../src/photo-image.ts";
 import {
-    MAX_ATTACHMENT_BYTES,
-    normalizeImage,
-    parseAttachmentUrl,
-    parsePhotosCustomId,
+    handlePhotosComponent,
+    PhotosCustomId,
     photoIdFromKey,
     renderGallery,
 } from "../src/photos.ts";
@@ -252,6 +250,8 @@ describe("real sharp normalization boundaries", () => {
 });
 
 describe("stateless gallery identity", () => {
+    const parsePhotosCustomId = Schema.decodeUnknownOption(PhotosCustomId);
+
     it("keeps exact ids stable across reorder and never uses an array offset", () => {
         const older = photo("100000000000000010", "2026-09-08T00:00:00.000Z");
         const selected = photo("100000000000000011", "2026-09-08T00:01:00.000Z");
@@ -261,7 +261,7 @@ describe("stateless gallery identity", () => {
                 tag: "life",
                 action: "confirm",
                 photoId: "100000000000000011",
-                etag: Option.some("abc123"),
+                etag: "abc123",
             }),
         );
 
@@ -272,8 +272,7 @@ describe("stateless gallery identity", () => {
         ];
 
         const payload = renderGallery(
-            "life",
-            reordered,
+            { tag: "life", photos: reordered },
             Option.some("100000000000000011"),
             Option.none(),
         );
@@ -284,7 +283,7 @@ describe("stateless gallery identity", () => {
                 tag: "life",
                 action: "confirm",
                 photoId: "100000000000000099",
-                etag: Option.some("abc123"),
+                etag: "abc123",
             }),
         );
         // A confirm without the confirmed version, or with one that cannot be an ETag, fails closed.
@@ -300,6 +299,21 @@ describe("stateless gallery identity", () => {
         expect(parsePhotosCustomId("photos:life:delete:100000000000000011:abc123")).toEqual(
             Option.none(),
         );
+    });
+
+    it("parses browse actions and rejects extra or malformed segments", () => {
+        expect(parsePhotosCustomId("photos:cats:next:100000000000000011")).toEqual(
+            Option.some({
+                tag: "cats",
+                action: "next",
+                photoId: "100000000000000011",
+            }),
+        );
+        expect(parsePhotosCustomId("photos:life:next:100000000000000011:extra")).toEqual(
+            Option.none(),
+        );
+        expect(parsePhotosCustomId("photos:dogs:next:100000000000000011")).toEqual(Option.none());
+        expect(parsePhotosCustomId("photos:life:next:")).toEqual(Option.none());
     });
 });
 

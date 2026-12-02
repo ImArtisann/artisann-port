@@ -42,7 +42,7 @@ import {
     deferredComponentAck,
     deferredEphemeralAck,
 } from "../src/interaction-jobs.ts";
-import { cmsCustomId, parseCmsCustomId } from "../src/cms-custom-id.ts";
+import { CmsCustomId, cmsCustomId } from "../src/cms-custom-id.ts";
 import { handleAppAutocomplete, handleCmsComponent, handleCmsModal } from "../src/cms.ts";
 import { ApplicationId, ChannelId, GuildId, UserId, WebhookId } from "../src/discord-schema.ts";
 
@@ -554,22 +554,24 @@ const runAutocomplete = async (world: Harness, userId: string, focused: string) 
 // ---------------------------------------------------------------------------
 
 describe("cms custom ids", () => {
+    const parse = Schema.decodeUnknownOption(CmsCustomId);
+
     it("accepts the section and entry forms it builds", () => {
-        expect(parseCmsCustomId(cmsCustomId("apps", "pick-edit", Option.none()))).toEqual(
+        expect(parse(cmsCustomId("apps", "pick-edit", Option.none()))).toEqual(
             Option.some({ section: "apps", action: "pick-edit", id: Option.none() }),
         );
-        expect(parseCmsCustomId(cmsCustomId("socials", "confirm", Option.some("github")))).toEqual(
+        expect(parse(cmsCustomId("socials", "confirm", Option.some("github")))).toEqual(
             Option.some({ section: "socials", action: "confirm", id: Option.some("github") }),
         );
     });
 
     it("rejects ids that could build an invalid entry id, key or Discord payload", () => {
-        expect(Option.isNone(parseCmsCustomId(`cms:apps:confirm:${"a".repeat(33)}`))).toBe(true);
-        expect(Option.isNone(parseCmsCustomId("cms:apps:confirm:Blocky"))).toBe(true);
-        expect(Option.isNone(parseCmsCustomId("cms:apps:confirm:blo cky"))).toBe(true);
-        expect(Option.isNone(parseCmsCustomId("cms:apps:destroy:blocky"))).toBe(true);
-        expect(Option.isNone(parseCmsCustomId("cms:games:confirm:blocky"))).toBe(true);
-        expect(Option.isNone(parseCmsCustomId("cms:apps:confirm:blocky:extra"))).toBe(true);
+        expect(Option.isNone(parse(`cms:apps:confirm:${"a".repeat(33)}`))).toBe(true);
+        expect(Option.isNone(parse("cms:apps:confirm:Blocky"))).toBe(true);
+        expect(Option.isNone(parse("cms:apps:confirm:blo cky"))).toBe(true);
+        expect(Option.isNone(parse("cms:apps:destroy:blocky"))).toBe(true);
+        expect(Option.isNone(parse("cms:games:confirm:blocky"))).toBe(true);
+        expect(Option.isNone(parse("cms:apps:confirm:blocky:extra"))).toBe(true);
     });
 });
 

@@ -27,6 +27,20 @@ export const MigrationPhase = Schema.Literals(["hearts", "comments", "changes"])
 
 export type MigrationPhase = typeof MigrationPhase.Type;
 
+/** `POST /api/migration/import`: one page of `phase`, at most 100 facts. */
+export const MigrationImportRequest = Schema.Struct({
+    phase: MigrationPhase,
+    take: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 })),
+});
+
+/** `POST /api/migration/export`: one page of `phase` after a cursor, optionally bounded. */
+export const MigrationExportRequest = Schema.Struct({
+    phase: MigrationPhase,
+    after: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+    take: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 })),
+    through: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+});
+
 const StatusRow = Schema.Struct({
     mode: AuthorityMode,
     prepared: Schema.Int,

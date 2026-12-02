@@ -56,7 +56,7 @@ import {
     type CmsSection,
     type EntrySection,
     type ParsedCmsCustomId,
-    parseCmsCustomId,
+    CmsCustomId,
 } from "./cms-custom-id.ts";
 import { requiredRecord, requiredUseLines } from "./cms-fields.ts";
 import { recordsModal, usesModal } from "./cms-modals.ts";
@@ -524,6 +524,8 @@ const SECTION_HANDLERS: Readonly<Record<CmsSection, SectionHandlers>> = {
     facts: { component: entryComponent("facts"), submit: entrySubmission("facts") },
 };
 
+const decodeCmsCustomId = Schema.decodeUnknownEffect(CmsCustomId);
+
 /**
  * Every `cms:` component click: re-authorize, re-validate the whole custom id,
  * and act on the current document — never on what the message displayed.
@@ -534,10 +536,10 @@ export const handleCmsComponent = Effect.gen(function* () {
 
     if (!isOwnerInteraction(interaction, config)) return ephemeralResponse(PRIVATE_BOT_MESSAGE);
     const data = yield* MessageComponentData;
-    const parsedId = parseCmsCustomId(data.custom_id);
+    const decoded = yield* Effect.result(decodeCmsCustomId(data.custom_id));
 
-    if (Option.isNone(parsedId)) return yield* unknownAction();
-    const parsed = parsedId.value;
+    if (Result.isFailure(decoded)) return yield* unknownAction();
+    const parsed = decoded.success;
 
     const intent = intentOf(parsed);
 
@@ -559,10 +561,10 @@ export const handleCmsModal = Effect.gen(function* () {
 
     if (!isOwnerInteraction(interaction, config)) return ephemeralResponse(PRIVATE_BOT_MESSAGE);
     const data = yield* ModalSubmitData;
-    const parsedId = parseCmsCustomId(data.custom_id);
+    const decoded = yield* Effect.result(decodeCmsCustomId(data.custom_id));
 
-    if (Option.isNone(parsedId)) return yield* unknownAction();
-    const parsed = parsedId.value;
+    if (Result.isFailure(decoded)) return yield* unknownAction();
+    const parsed = decoded.success;
 
     return yield* SECTION_HANDLERS[parsed.section].submit(
         intentOf(parsed),

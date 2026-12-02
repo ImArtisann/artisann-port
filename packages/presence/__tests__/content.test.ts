@@ -15,7 +15,7 @@ import {
     parseUseLines,
 } from "@artisann-port/portfolio-domain/content";
 import { readContent } from "../src/content-store.ts";
-import { photoKey, photoUrl } from "../src/photos.ts";
+import { PhotoId, photoKey, photoUrl } from "../src/photos.ts";
 import type { PresenceKvBinding } from "../src/store.ts";
 
 const HOST = "assets.artisann.dev";
@@ -325,18 +325,18 @@ describe("what I use modal text", () => {
     });
 });
 
+const decodePhotoId = Schema.decodeUnknownOption(PhotoId);
+
 describe("managed photo keys and urls", () => {
     it("builds a managed key from a valid tag and interaction id", async () => {
-        expect(photoKey("life", "1234567890123456789")).toEqual(
-            Option.some("life/1234567890123456789.webp"),
-        );
-        expect(photoKey("cats", "1234567890123456789")).toEqual(
-            Option.some("cats/1234567890123456789.webp"),
-        );
+        const id = PhotoId.make("1234567890123456789");
+
+        expect(photoKey("life", id)).toBe("life/1234567890123456789.webp");
+        expect(photoKey("cats", id)).toBe("cats/1234567890123456789.webp");
     });
 
     it("returns none for invalid tags, ids, keys, or hosts", async () => {
-        expect(photoKey("life", "123")).toEqual(Option.none());
+        expect(decodePhotoId("123")).toEqual(Option.none());
         expect(photoUrl("dogs/1234567890123456789.webp", HOST)).toEqual(Option.none());
         expect(photoUrl("life/1234567890123456789.webp", "http://evil.example")).toEqual(
             Option.none(),
@@ -349,8 +349,8 @@ describe("managed photo keys and urls", () => {
 
 describe("full-string key and id validation", () => {
     it("rejects line terminators in ids and keys", async () => {
-        expect(photoKey("life", "1234567890123456789\n")).toEqual(Option.none());
-        expect(photoKey("life", "1234567890123456789\n" + "0")).toEqual(Option.none());
+        expect(decodePhotoId("1234567890123456789\n")).toEqual(Option.none());
+        expect(decodePhotoId("1234567890123456789\n" + "0")).toEqual(Option.none());
         expect(photoUrl("life/1234567890123456789.webp\n", HOST)).toEqual(Option.none());
         expect(photoUrl("life/123456789012345678\n.webp", HOST)).toEqual(Option.none());
     });

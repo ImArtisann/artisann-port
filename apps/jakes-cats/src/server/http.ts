@@ -14,7 +14,12 @@ import { capRequestBody } from "./body-limit.ts";
 import { DeckService } from "./deck-service.ts";
 import { HeartService, type HeartError } from "./heart-service.ts";
 import { jsonResponse } from "./json-response.ts";
-import { MigrationPhase, MigrationService, type MigrationError } from "./migration-service.ts";
+import {
+    MigrationExportRequest,
+    MigrationImportRequest,
+    MigrationService,
+    type MigrationError,
+} from "./migration-service.ts";
 import { uploadRoute } from "./upload-route.ts";
 import { clientKey, readOrMintVisitor, type Requester, type VisitorId } from "./visitor.ts";
 
@@ -29,12 +34,6 @@ const heartMessages = {
     CommentTooLong: SERVER_FAILURE_MESSAGES.commentTooLong,
     Filtered: SERVER_FAILURE_MESSAGES.notAllowed,
 } satisfies Record<HeartError["reason"], ServerFailureMessage>;
-
-const commentMessages = {
-    ...heartMessages,
-    Unavailable: SERVER_FAILURE_MESSAGES.commentsUnavailable,
-    Filtered: SERVER_FAILURE_MESSAGES.commentNotAllowed,
-};
 
 const heartStatuses = {
     InvalidKey: 404,
@@ -55,18 +54,6 @@ const migrationStatuses = {
     NotConverged: 409,
     InvalidSource: 409,
 } satisfies Record<MigrationError["reason"], number>;
-
-const MigrationInput = Schema.Struct({
-    phase: MigrationPhase,
-    take: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 })),
-});
-
-const MigrationExportInput = Schema.Struct({
-    phase: MigrationPhase,
-    after: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
-    take: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 })),
-    through: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
-});
 
 /** The migration operations, named by the path segment after `/api/migration/`. */
 const MigrationOperation = Schema.Literals([
@@ -131,13 +118,13 @@ const migrationRoute = Effect.fn("Cats.http.migration")(function* (
         abort: { method: "POST", answer: migration.abort },
         import: {
             method: "POST",
-            answer: Effect.flatMap(decodeBody(request, MigrationInput), (input) =>
+            answer: Effect.flatMap(decodeBody(request, MigrationImportRequest), (input) =>
                 migration.importPage(input.phase, input.take),
             ),
         },
         export: {
             method: "POST",
-            answer: Effect.flatMap(decodeBody(request, MigrationExportInput), (input) =>
+            answer: Effect.flatMap(decodeBody(request, MigrationExportRequest), (input) =>
                 migration.exportPage(input.phase, input.after, input.take, input.through),
             ),
         },
@@ -237,7 +224,14 @@ const commentRoute = Effect.fn("Cats.http.comment")(function* (
                     "Cats.InvalidBody": () =>
                         failed(SERVER_FAILURE_MESSAGES.commentNotAllowed, 400),
                     "Heart.Error": ({ reason }) =>
-                        failed(commentMessages[reason], heartStatuses[reason]),
+                        failed(
+                            {
+                                ...heartMessages,
+                                Unavailable: SERVER_FAILURE_MESSAGES.commentsUnavailable,
+                                Filtered: SERVER_FAILURE_MESSAGES.commentNotAllowed,
+                            }[reason],
+                            heartStatuses[reason],
+                        ),
                 }),
         }),
     );

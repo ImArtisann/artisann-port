@@ -6,14 +6,6 @@ import { Button } from "@artisann-port/ui/components/button";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Cancel01Icon } from "@hugeicons-pro/core-solid-rounded";
 
-function DialogTrigger({ ...props }: DialogPrimitive.Trigger.Props) {
-    return <DialogPrimitive.Trigger data-slot="dialog-trigger" {...props} />;
-}
-
-function DialogClose({ ...props }: DialogPrimitive.Close.Props) {
-    return <DialogPrimitive.Close data-slot="dialog-close" {...props} />;
-}
-
 function DialogContent({ className, children, ...props }: DialogPrimitive.Popup.Props) {
     return (
         <DialogPrimitive.Portal data-slot="dialog-portal">
@@ -30,14 +22,15 @@ function DialogContent({ className, children, ...props }: DialogPrimitive.Popup.
                 {...props}
             >
                 {children}
-                <DialogClose
+                <DialogPrimitive.Close
+                    data-slot="dialog-close"
                     render={
                         <Button variant="ghost" className="absolute top-2 right-2" size="icon-sm" />
                     }
                 >
                     <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} />
                     <span className="sr-only">Close</span>
-                </DialogClose>
+                </DialogPrimitive.Close>
             </DialogPrimitive.Popup>
         </DialogPrimitive.Portal>
     );
@@ -53,24 +46,13 @@ function DialogHeader({ className, ...props }: React.ComponentProps<"div">) {
     );
 }
 
-/** `closeLabel` appends an outline button that closes the dialog. */
-function DialogFooter({
-    className,
-    closeLabel,
-    children,
-    ...props
-}: React.ComponentProps<"div"> & { closeLabel?: React.ReactNode }) {
+function DialogFooter({ className, ...props }: React.ComponentProps<"div">) {
     return (
         <div
             data-slot="dialog-footer"
             className={cn("flex flex-col-reverse gap-2 sm:flex-row sm:justify-end", className)}
             {...props}
-        >
-            {children}
-            {closeLabel !== undefined && (
-                <DialogClose render={<Button variant="outline" />}>{closeLabel}</DialogClose>
-            )}
-        </div>
+        />
     );
 }
 
@@ -97,12 +79,4 @@ function DialogDescription({ className, ...props }: DialogPrimitive.Description.
     );
 }
 
-export {
-    DialogClose,
-    DialogContent,
-    DialogDescription,
-    DialogFooter,
-    DialogHeader,
-    DialogTitle,
-    DialogTrigger,
-};
+export { DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle };

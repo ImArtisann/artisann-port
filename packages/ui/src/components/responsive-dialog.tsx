@@ -2,13 +2,11 @@ import * as Option from "effect/Option";
 import * as React from "react";
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import {
-    DialogClose,
     DialogContent,
     DialogDescription,
     DialogFooter,
     DialogHeader,
     DialogTitle,
-    DialogTrigger,
 } from "@artisann-port/ui/components/dialog";
 import {
     Drawer,
@@ -134,7 +132,9 @@ export function ResponsiveDialog({
         >
             {isDesktop ? (
                 <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
-                    {triggerHost(<DialogTrigger render={trigger} />)}
+                    {triggerHost(
+                        <DialogPrimitive.Trigger data-slot="dialog-trigger" render={trigger} />,
+                    )}
                     <DialogContent className={cn(className, classNames?.content)}>
                         {body}
                     </DialogContent>
@@ -166,7 +166,10 @@ export function ResponsiveDialogFooter({
 
 export function ResponsiveClose({ children }: { readonly children: React.ReactElement }) {
     const { isDesktop } = useResponsiveDialogContext();
-    const Close = isDesktop ? DialogClose : DrawerClose;
 
-    return <Close render={children} />;
+    return isDesktop ? (
+        <DialogPrimitive.Close data-slot="dialog-close" render={children} />
+    ) : (
+        <DrawerClose render={children} />
+    );
 }

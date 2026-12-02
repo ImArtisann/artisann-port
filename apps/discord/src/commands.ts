@@ -45,12 +45,8 @@ import {
 } from "./interaction-jobs.ts";
 import { NoteModeration, noteDecisionHandler, verifyNotesWebhook } from "./notes.ts";
 import { browseNotesFlow, deleteNoteFlow, handleNotesComponent } from "./notes-command.ts";
-import {
-    browsePhotosFlow,
-    handlePhotosComponent,
-    ImageNormalizer,
-    uploadPhotoFlow,
-} from "./photos.ts";
+import { ImageNormalizer } from "./photo-image.ts";
+import { browsePhotosFlow, handlePhotosComponent, uploadPhotoFlow } from "./photos.ts";
 import { superviseForever } from "./supervise.ts";
 
 /** Command synchronization or identity verification refused to start. */

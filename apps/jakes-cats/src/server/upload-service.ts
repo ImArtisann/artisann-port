@@ -12,7 +12,7 @@ import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { photoKey, type PhotoTag } from "@artisann-port/presence/photos";
+import { PhotoId, photoKey, type PhotoTag } from "@artisann-port/presence/photos";
 import { PhotoOwnerClient } from "@artisann-port/presence/photo-owner-client";
 import { MAX_PHOTO_EDGE_PX, MAX_UPLOAD_BYTES, type UploadResult } from "#domain/Contracts";
 import { HeartsService } from "./hearts-service.ts";
@@ -187,12 +187,11 @@ export class UploadService extends Context.Service<UploadService, UploadOperatio
 
                 // One create-only write under a freshly minted key.
                 const storeOnce = Effect.gen(function* () {
-                    const id = yield* nextPhotoId;
-                    const keyOption = photoKey(tag, id);
+                    const photoId = Schema.decodeOption(PhotoId)(yield* nextPhotoId);
 
-                    if (Option.isNone(keyOption))
+                    if (Option.isNone(photoId))
                         return yield* new UploadError({ reason: "InvalidImage" });
-                    const key = keyOption.value;
+                    const key = photoKey(tag, photoId.value);
                     // Keys can collide, so they cannot identify an upload: a shared ID would
                     // replay or conflict with the other upload instead of reporting Collision.
                     const attempt = yield* Effect.sync(() => crypto.randomUUID());

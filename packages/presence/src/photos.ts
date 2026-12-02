@@ -24,11 +24,11 @@ export type PhotoTag = typeof PhotoTag.Type;
 export const PHOTO_TAGS: readonly PhotoTag[] = ["life", "cats"];
 
 /** A photo is named after its uploading Discord interaction: a 17–20 digit snowflake. */
-const PhotoId = Schema.String.check(Schema.isPattern(/^[0-9]{17,20}$/u)).pipe(
+export const PhotoId = Schema.String.check(Schema.isPattern(/^[0-9]{17,20}$/u)).pipe(
     Schema.brand("Presence.PhotoId"),
 );
 
-const decodePhotoId = Schema.decodeUnknownOption(PhotoId);
+export type PhotoId = typeof PhotoId.Type;
 
 /** Managed photo key: one collection prefix plus the uploading interaction id. */
 const MANAGED_PHOTO_KEY_PATTERN = /^(life|cats)\/[0-9]{17,20}\.webp$/u;
@@ -65,13 +65,11 @@ type AssetsHost = typeof AssetsHost.Type;
 const decodeAssetsHost = Schema.decodeUnknownOption(AssetsHost);
 
 /**
- * The managed R2 key of one uploaded photo, or `Option.none()` when either
- * part is invalid. Command callers translate `Option.none()` into a validation
- * response without touching storage; a raw arbitrary R2 prefix is never
- * accepted.
+ * The managed R2 key of one uploaded photo. Callers decode the interaction id
+ * as a `PhotoId` first, so a raw arbitrary R2 prefix is never accepted.
  */
-export function photoKey(tag: PhotoTag, id: string): Option.Option<PhotoKey> {
-    return Option.map(decodePhotoId(id), (photoId) => PhotoKey.make(`${tag}/${photoId}.webp`));
+export function photoKey(tag: PhotoTag, id: PhotoId): PhotoKey {
+    return PhotoKey.make(`${tag}/${id}.webp`);
 }
 
 /**

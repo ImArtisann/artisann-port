@@ -8,7 +8,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { photoKey } from "@artisann-port/presence/photos";
+import { PhotoId } from "@artisann-port/presence/photos";
 import { decodeCatPhotoKey, photoIdOf } from "../src/domain/Contracts.ts";
 import { nextPhotoId, SnowflakeTail, syntheticPhotoId } from "../src/server/photo-id.ts";
 
@@ -29,7 +29,7 @@ describe("syntheticPhotoId", () => {
         for (const nowMs of TIMESTAMPS_MS) {
             for (const entropy of ENTROPIES) {
                 const id = syntheticPhotoId(at(nowMs), tail(entropy));
-                expect(photoKey("cats", id)).toEqual(Option.some(`cats/${id}.webp`));
+                expect(Schema.decodeOption(PhotoId)(id)).toEqual(Option.some(id));
                 expect(id.length).toBeLessThanOrEqual(20);
             }
         }
@@ -51,7 +51,7 @@ describe("syntheticPhotoId", () => {
 describe("nextPhotoId", () => {
     it("mints a managed id from the live clock", async () => {
         const id = await Effect.runPromise(nextPhotoId);
-        expect(photoKey("cats", id)).toEqual(Option.some(`cats/${id}.webp`));
+        expect(Schema.decodeOption(PhotoId)(id)).toEqual(Option.some(id));
     });
 });
 

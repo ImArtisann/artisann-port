@@ -1,31 +1,22 @@
 /**
- * Attachment normalization and the stateless photo gallery.
+ * The stateless photo gallery and the upload and browse flows.
  *
- * Uploads download only Discord-hosted attachment URLs, decode the bytes with
- * sharp (never trusting MIME or filename claims), and store a metadata-free
- * WebP in R2. Gallery interactions are stateless: every action re-reads the
- * authoritative listing from storage and renders from scratch, so buttons
- * survive restarts and a stale selection can never delete the wrong object.
+ * Gallery interactions are stateless: every action re-reads the authoritative
+ * listing from storage and renders from scratch, so buttons survive restarts
+ * and a stale selection can never delete the wrong object.
  */
-import * as Cause from "effect/Cause";
-import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
-import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
-import * as HttpClientRequest from "effect/http/HttpClientRequest";
-import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import * as Semaphore from "effect/Semaphore";
-import * as Stream from "effect/Stream";
+import * as SchemaTransformation from "effect/SchemaTransformation";
 import { DiscordREST } from "dfx";
 import { Interaction, MessageComponentData } from "dfx/Interactions/index";
 import { UI } from "dfx";
 import * as Discord from "dfx/types";
-import sharp from "sharp";
-import { photoKey, photoUrl } from "@artisann-port/presence/photos";
-import { PHOTO_TAGS } from "@artisann-port/presence/photos";
-import type { Photo, PhotoTag } from "@artisann-port/presence/photos";
+import { PhotoId, photoKey, PhotoTag, photoUrl } from "@artisann-port/presence/photos";
+import type { Photo } from "@artisann-port/presence/photos";
 import { BotConfig } from "./config.ts";
 import { BotPhotoClient, type BotPhotoClientService } from "./photo-client.ts";
 import type { BotStorageError } from "./portfolio-client.ts";
@@ -33,257 +24,33 @@ import {
     authorizeOwner,
     deferredComponentAck,
     deferredEphemeralAck,
-    describeError,
     ephemeralResponse,
     PRIVATE_BOT_MESSAGE,
     queueReportedJob,
 } from "./interaction-jobs.ts";
-
-/** Hard upload cap, enforced on the declared size and the actual bytes. */
-export const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
-
-const DISCORD_ATTACHMENT_HOSTS: readonly string[] = ["cdn.discordapp.com", "media.discordapp.net"];
-
-const DOWNLOAD_TIMEOUT = "30 seconds";
-
-const MAX_PIXELS = 40_000_000;
-
-const MAX_DIMENSION = 1920;
-
-/**
- * Anything wrong with an upload, in one sanitized user-facing error. The
- * cause is kept for logs only; messages never contain URLs or file names.
- */
-export class AttachmentError extends Schema.TaggedError<
+import {
     AttachmentError,
-    { readonly brand: unique symbol }
->()("Discord.AttachmentError", {
-    message: Schema.String,
-    cause: Schema.Defect(),
-}) {}
-
-/**
- * Validate an attachment URL before any network access: HTTPS only, Discord's
- * attachment CDNs, a regular or ephemeral attachment path, no credentials,
- * no custom port. Preserve signed query parameters for the download.
- * `None` means the caller answers with a validation response.
- */
-export const parseAttachmentUrl = (raw: string): Option.Option<URL> => {
-    let url: URL;
-
-    try {
-        url = new URL(raw);
-    } catch {
-        return Option.none();
-    }
-
-    if (url.protocol !== "https:") return Option.none();
-
-    if (!DISCORD_ATTACHMENT_HOSTS.includes(url.hostname)) return Option.none();
-
-    if (
-        !url.pathname.startsWith("/attachments/") &&
-        !url.pathname.startsWith("/ephemeral-attachments/")
-    ) {
-        return Option.none();
-    }
-
-    // URL normalizes an explicit `:443` to an empty `port`, but the request
-    // boundary must reject custom ports (including that explicit default).
-    const authority = raw.slice("https://".length).split("/", 1)[0] ?? "";
-
-    if (authority.includes(":") || url.port !== "") return Option.none();
-
-    if (url.username !== "" || url.password !== "") return Option.none();
-
-    return Option.some(url);
-};
-
-/**
- * Map a download failure to one sanitized attachment error. A cap breach or
- * any other error this module already authored passes through unchanged; only
- * transport failures are relabelled, and a timeout is never confused with one.
- */
-const downloadFailure = (cause: unknown): AttachmentError =>
-    Schema.is(AttachmentError)(cause)
-        ? cause
-        : new AttachmentError({
-              message: Cause.isTimeoutError(cause)
-                  ? "Attachment download timed out."
-                  : "Attachment could not be downloaded.",
-              cause: describeError(cause),
-          });
-
-/**
- * Download an attachment through the unsigned platform client with redirects
- * forbidden, collecting at most {@link MAX_ATTACHMENT_BYTES} bytes — a larger
- * body aborts mid-stream instead of buffering to disk.
- */
-export const downloadAttachment = (
-    client: HttpClient.HttpClient,
-    url: URL,
-): Effect.Effect<Buffer, AttachmentError, never> =>
-    Effect.gen(function* () {
-        const response = yield* client
-            .execute(HttpClientRequest.get(url.href))
-            .pipe(
-                Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
-                Effect.timeout(DOWNLOAD_TIMEOUT),
-                Effect.mapError(downloadFailure),
-            );
-
-        if (response.status !== 200) {
-            return yield* new AttachmentError({
-                message: "Attachment is no longer available.",
-                cause: undefined,
-            });
-        }
-
-        // The parts are appended, never re-copied per chunk; the fold runs
-        // once inside this effect, so the mutable accumulator cannot be shared.
-        const parts: Uint8Array[] = [];
-        let size = 0;
-        yield* response.stream.pipe(
-            Stream.runForEach((chunk) => {
-                size += chunk.byteLength;
-
-                if (size > MAX_ATTACHMENT_BYTES) {
-                    return Effect.fail(
-                        new AttachmentError({
-                            message: "Attachments must be 20 MiB or smaller.",
-                            cause: undefined,
-                        }),
-                    );
-                }
-
-                parts.push(chunk);
-
-                return Effect.void;
-            }),
-            Effect.timeout(DOWNLOAD_TIMEOUT),
-            Effect.mapError(downloadFailure),
-        );
-
-        return Buffer.concat(parts);
-    });
-
-/** The normalized upload: metadata-free WebP bytes plus decoder-measured size. */
-export interface NormalizedImage {
-    readonly bytes: Uint8Array;
-    readonly width: number;
-    readonly height: number;
-}
-
-/**
- * Whether decoder metadata names an accepted upload format: JPEG, PNG, WebP,
- * or AVIF, which sharp reports as HEIF with AV1 compression.
- */
-const isAcceptedFormat = Schema.is(
-    Schema.Union([
-        Schema.Struct({ format: Schema.Literals(["jpeg", "png", "webp"]) }),
-        Schema.Struct({
-            format: Schema.Literal("heif"),
-            compression: Schema.Literal("av1"),
-            mediaType: Schema.Literal("image/avif"),
-        }),
-    ]),
-);
-
-const decodeStillImage = (input: Buffer): Promise<NormalizedImage> =>
-    sharp(input, {
-        failOn: "warning",
-        limitInputPixels: MAX_PIXELS,
-    })
-        .metadata()
-        .then((metadata) => {
-            if (!isAcceptedFormat(metadata)) {
-                throw new Error("only JPEG, PNG, WebP and AVIF images are accepted");
-            }
-
-            if (metadata.pages !== undefined && metadata.pages > 1) {
-                throw new Error("animated or multi-page images are not supported");
-            }
-
-            return sharp(input, { failOn: "warning", limitInputPixels: MAX_PIXELS })
-                .autoOrient()
-                .resize({
-                    width: MAX_DIMENSION,
-                    height: MAX_DIMENSION,
-                    fit: "inside",
-                    withoutEnlargement: true,
-                })
-                .webp({ quality: 82 })
-                .toBuffer({ resolveWithObject: true })
-                .then((output) => {
-                    if (output.info.format !== "webp") {
-                        throw new Error("encoder produced an unexpected format");
-                    }
-
-                    return {
-                        bytes: output.data,
-                        width: output.info.width,
-                        height: output.info.height,
-                    };
-                });
-        });
-
-/** Decode and normalize one image's bytes; rejects everything non-still-image. */
-export const normalizeImage = (
-    bytes: Uint8Array,
-): Effect.Effect<NormalizedImage, AttachmentError> =>
-    Effect.tryPromise({
-        try: () => {
-            const input = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
-
-            return decodeStillImage(input);
-        },
-        catch: (cause) =>
-            new AttachmentError({
-                message: "That file could not be read as a still image.",
-                cause,
-            }),
-    });
-
-/**
- * Image normalization serialized behind one permit, so parallel owner
- * commands cannot exhaust VPS memory decoding several images at once.
- */
-export interface ImageNormalizerService {
-    readonly normalize: (bytes: Uint8Array) => Effect.Effect<NormalizedImage, AttachmentError>;
-}
-
-export class ImageNormalizer extends Context.Service<ImageNormalizer, ImageNormalizerService>()(
-    "@artisann-port/discord/ImageNormalizer",
-) {
-    static readonly make = Effect.map(Semaphore.make(1), (semaphore): ImageNormalizerService => ({
-        normalize: (bytes: Uint8Array) => semaphore.withPermits(1)(normalizeImage(bytes)),
-    }));
-
-    static readonly layer = Layer.effect(this, this.make);
-}
+    downloadAttachment,
+    ImageNormalizer,
+    MAX_ATTACHMENT_BYTES,
+    parseAttachmentUrl,
+} from "./photo-image.ts";
 
 // === Gallery custom ids: `photos:<tag>:<action>:<photoId>[:<etag>]` ==========
 // Only `confirm` carries the ETag the owner saw, and it always does.
 
-const PhotoGalleryAction = Schema.Literals([
-    "prev",
-    "next",
-    "select",
-    "delete",
-    "confirm",
-    "cancel",
-]);
+/** Every gallery action except `confirm`, which also carries the listed ETag. */
+const BrowseAction = Schema.Literals(["prev", "next", "select", "delete", "cancel"]);
 
-export type PhotoGalleryAction = typeof PhotoGalleryAction.Type;
+type BrowseAction = typeof BrowseAction.Type;
 
 /** R2 ETags are hex, with a `-<parts>` suffix for multipart objects; bounded to fit 100 chars. */
 const CONFIRMABLE_ETAG_PATTERN = /^[A-Za-z0-9-]{1,48}$/u;
 
-export const photosCustomId = (
-    tag: PhotoTag,
-    action: Exclude<PhotoGalleryAction, "confirm">,
-    photoId: string,
-): string => `photos:${tag}:${action}:${photoId}`;
+const ConfirmableEtag = Schema.String.check(Schema.isPattern(CONFIRMABLE_ETAG_PATTERN));
+
+export const photosCustomId = (tag: PhotoTag, action: BrowseAction, photoId: string): string =>
+    `photos:${tag}:${action}:${photoId}`;
 
 /** The confirm button, or `None` when the listed ETag cannot travel in a custom id. */
 export const photosConfirmCustomId = (
@@ -295,38 +62,69 @@ export const photosConfirmCustomId = (
         ? Option.some(`photos:${tag}:confirm:${photoId}:${etag}`)
         : Option.none();
 
-export interface ParsedPhotosCustomId {
-    readonly tag: PhotoTag;
-    readonly action: PhotoGalleryAction;
-    readonly photoId: string;
-    /** Present exactly when `action` is `confirm`. */
-    readonly etag: Option.Option<string>;
-}
+const BrowseRequest = Schema.Struct({ action: BrowseAction, tag: PhotoTag, photoId: PhotoId });
 
-/** Full grammar + Discord's 100-character custom-id limit; `None` when invalid. */
-export const parsePhotosCustomId = (customId: string): Option.Option<ParsedPhotosCustomId> => {
-    if (customId.length > 100) return Option.none();
-    const parts = customId.split(":");
+const ConfirmRequest = Schema.Struct({
+    action: Schema.Literal("confirm"),
+    tag: PhotoTag,
+    photoId: PhotoId,
+    etag: ConfirmableEtag,
+});
 
-    if (parts[0] !== "photos") return Option.none();
-    const tag = PHOTO_TAGS.find((candidate) => candidate === parts[1]);
-    const action = Option.getOrUndefined(Schema.decodeUnknownOption(PhotoGalleryAction)(parts[2]));
-    const photoId = parts[3];
+type ConfirmRequest = typeof ConfirmRequest.Type;
 
-    if (tag === undefined || action === undefined || photoId === undefined || photoId === "")
-        return Option.none();
+export type ParsedPhotosCustomId = typeof BrowseRequest.Type | ConfirmRequest;
 
-    if (action !== "confirm")
-        return parts.length === 4
-            ? Option.some({ tag, action, photoId, etag: Option.none() })
-            : Option.none();
-    const etag = parts[4];
+/** `photos:<tag>:<action>:<photoId>` for every action but `confirm`. */
+const BrowseCustomId = Schema.TemplateLiteralParser([
+    "photos:",
+    PhotoTag,
+    ":",
+    BrowseAction,
+    ":",
+    PhotoId,
+]).pipe(
+    Schema.decodeTo(
+        Schema.toType(BrowseRequest),
+        SchemaTransformation.transform({
+            decode: ([, tag, , action, , photoId]) => ({ action, tag, photoId }),
+            encode: ({ action, tag, photoId }) =>
+                ["photos:", tag, ":", action, ":", photoId] as const,
+        }),
+    ),
+);
 
-    if (parts.length !== 5 || etag === undefined || !CONFIRMABLE_ETAG_PATTERN.test(etag))
-        return Option.none();
+/** `photos:<tag>:confirm:<photoId>:<etag>`, carrying the version the owner saw. */
+const ConfirmCustomId = Schema.TemplateLiteralParser([
+    "photos:",
+    PhotoTag,
+    ":confirm:",
+    PhotoId,
+    ":",
+    ConfirmableEtag,
+]).pipe(
+    Schema.decodeTo(
+        Schema.toType(ConfirmRequest),
+        SchemaTransformation.transform({
+            decode: ([, tag, , photoId, , etag]) => ({
+                action: "confirm" as const,
+                tag,
+                photoId,
+                etag,
+            }),
+            encode: ({ tag, photoId, etag }) =>
+                ["photos:", tag, ":confirm:", photoId, ":", etag] as const,
+        }),
+    ),
+);
 
-    return Option.some({ tag, action, photoId, etag: Option.some(etag) });
-};
+/**
+ * The full gallery grammar within Discord's 100-character custom-id limit. A
+ * decoding failure means the caller answers with a validation response.
+ */
+export const PhotosCustomId = Schema.String.check(Schema.isMaxLength(100)).pipe(
+    Schema.decodeTo(Schema.Union([ConfirmCustomId, BrowseCustomId])),
+);
 
 /** The interaction id embedded in a managed photo key, or `None`. */
 export const photoIdFromKey = (tag: PhotoTag, key: string): Option.Option<string> => {
@@ -335,7 +133,10 @@ export const photoIdFromKey = (tag: PhotoTag, key: string): Option.Option<string
     if (!key.startsWith(prefix) || !key.endsWith(".webp")) return Option.none();
     const id = key.slice(prefix.length, key.length - ".webp".length);
 
-    return Option.exists(photoKey(tag, id), (candidate) => candidate === key)
+    return Option.exists(
+        Schema.decodeOption(PhotoId)(id),
+        (photoId) => photoKey(tag, photoId) === key,
+    )
         ? Option.some(id)
         : Option.none();
 };
@@ -353,6 +154,12 @@ export interface GalleryPayload {
     readonly components: ReadonlyArray<Discord.ActionRowComponentForMessageRequest>;
 }
 
+/** One tag's photos as storage listed them, newest first; every render starts from one. */
+export interface GalleryListing {
+    readonly tag: PhotoTag;
+    readonly photos: readonly Photo[];
+}
+
 const emptyGalleryPayload = (tag: PhotoTag): GalleryPayload => ({
     content: Option.some(`No ${tag} photos yet — use \`/photos upload\` to add some.`),
     embeds: [],
@@ -365,8 +172,7 @@ const emptyGalleryPayload = (tag: PhotoTag): GalleryPayload => ({
  * (the caller attaches a "gallery changed" notice).
  */
 export const renderGallery = (
-    tag: PhotoTag,
-    photos: readonly Photo[],
+    { tag, photos }: GalleryListing,
     activeId: Option.Option<string>,
     notice: Option.Option<string>,
 ): GalleryPayload => {
@@ -577,33 +383,27 @@ export const browsePhotosFlow = Effect.fn("Photos.browseFlow")(function* (
     yield* queueReportedJob(
         interaction,
         Effect.gen(function* () {
-            const photos = yield* photoClient.listPhotos(tag);
-            yield* patchGallery(renderGallery(tag, photos, Option.none(), Option.none()));
+            const listing: GalleryListing = { tag, photos: yield* photoClient.listPhotos(tag) };
+            yield* patchGallery(renderGallery(listing, Option.none(), Option.none()));
         }),
     );
 
     return deferredEphemeralAck;
 });
 
-const ALREADY_DELETED_NOTICE = "That photo was already deleted — showing the newest.";
-
-const galleryIndexOf = (tag: PhotoTag, photos: readonly Photo[], photoId: string) =>
+const galleryIndexOf = ({ tag, photos }: GalleryListing, photoId: string) =>
     photos.findIndex((photo) => Option.contains(photoIdFromKey(tag, photo.key), photoId));
 
 /** `prev`/`next`: step from the shown photo, wrapping; a vanished photo resets to the newest. */
-const stepGallery = (
-    tag: PhotoTag,
-    photos: readonly Photo[],
-    photoId: string,
-    delta: number,
-): GalleryPayload => {
+const stepGallery = (listing: GalleryListing, photoId: string, delta: number): GalleryPayload => {
+    const { tag, photos } = listing;
+
     if (photos.length === 0) return emptyGalleryPayload(tag);
-    const current = galleryIndexOf(tag, photos, photoId);
+    const current = galleryIndexOf(listing, photoId);
 
     if (current === -1)
         return renderGallery(
-            tag,
-            photos,
+            listing,
             Option.none(),
             Option.some("The gallery changed — showing the newest photo."),
         );
@@ -613,19 +413,17 @@ const stepGallery = (
         Option.flatMap((photo) => photoIdFromKey(tag, photo.key)),
     );
 
-    return renderGallery(tag, photos, targetId, Option.none());
+    return renderGallery(listing, targetId, Option.none());
 };
 
 const selectFromGallery = (
-    tag: PhotoTag,
-    photos: readonly Photo[],
+    listing: GalleryListing,
     chosenFromSelect: Option.Option<string>,
 ): GalleryPayload => {
-    const chosen = Option.filter(chosenFromSelect, (id) => galleryIndexOf(tag, photos, id) !== -1);
+    const chosen = Option.filter(chosenFromSelect, (id) => galleryIndexOf(listing, id) !== -1);
 
     return renderGallery(
-        tag,
-        photos,
+        listing,
         chosen,
         Option.isNone(chosen)
             ? Option.some("That photo is no longer in the gallery — showing the newest.")
@@ -635,14 +433,18 @@ const selectFromGallery = (
 
 /** `delete`: ask for confirmation, carrying the listed ETag in the confirm button. */
 const deletionPrompt = Effect.fn("Photos.deletionPrompt")(function* (
-    tag: PhotoTag,
-    photos: readonly Photo[],
+    listing: GalleryListing,
     photoId: string,
 ) {
-    const photo = photos[galleryIndexOf(tag, photos, photoId)];
+    const tag = listing.tag;
+    const photo = listing.photos[galleryIndexOf(listing, photoId)];
 
     if (photo === undefined)
-        return renderGallery(tag, photos, Option.none(), Option.some(ALREADY_DELETED_NOTICE));
+        return renderGallery(
+            listing,
+            Option.none(),
+            Option.some("That photo was already deleted — showing the newest."),
+        );
     const listedId = photoIdFromKey(tag, photo.key);
 
     const confirmId = Option.flatMap(listedId, (id) => photosConfirmCustomId(tag, id, photo.etag));
@@ -660,62 +462,57 @@ const deletionPrompt = Effect.fn("Photos.deletionPrompt")(function* (
 /** `confirm`: delete only the exact version the owner saw, then render the fresh listing. */
 const deleteConfirmedPhoto = Effect.fn("Photos.deleteConfirmed")(function* (
     photoClient: BotPhotoClientService,
-    parsed: ParsedPhotosCustomId,
-    photos: readonly Photo[],
+    parsed: ConfirmRequest,
+    listing: GalleryListing,
 ) {
-    const tag = parsed.tag;
-
-    if (photoKey(tag, parsed.photoId) === null)
-        return renderGallery(tag, photos, Option.none(), Option.some(ALREADY_DELETED_NOTICE));
-    const confirmed = photos[galleryIndexOf(tag, photos, parsed.photoId)];
+    const confirmed = listing.photos[galleryIndexOf(listing, parsed.photoId)];
 
     if (confirmed === undefined)
         return renderGallery(
-            tag,
-            photos,
+            listing,
             Option.none(),
             Option.some("Already deleted — showing the newest photo."),
         );
 
-    if (Option.isNone(parsed.etag) || confirmed.etag !== parsed.etag.value)
+    if (confirmed.etag !== parsed.etag)
         return renderGallery(
-            tag,
-            photos,
+            listing,
             Option.some(parsed.photoId),
             Option.some("That photo changed after you chose it — nothing was deleted."),
         );
 
-    yield* photoClient.deletePhoto(tag, parsed.photoId, parsed.etag.value);
-    const remaining = yield* photoClient.listPhotos(tag);
+    yield* photoClient.deletePhoto(listing.tag, parsed.photoId, parsed.etag);
 
-    return renderGallery(tag, remaining, Option.none(), Option.none());
+    const remaining: GalleryListing = {
+        tag: listing.tag,
+        photos: yield* photoClient.listPhotos(listing.tag),
+    };
+
+    return renderGallery(remaining, Option.none(), Option.none());
 });
 
 const galleryAfterAction = (
     photoClient: BotPhotoClientService,
     parsed: ParsedPhotosCustomId,
     chosenFromSelect: Option.Option<string>,
-    photos: readonly Photo[],
+    listing: GalleryListing,
 ): Effect.Effect<GalleryPayload, AttachmentError | BotStorageError> => {
-    const tag = parsed.tag;
-
     switch (parsed.action) {
         case "prev":
-            return Effect.succeed(stepGallery(tag, photos, parsed.photoId, -1));
+            return Effect.succeed(stepGallery(listing, parsed.photoId, -1));
         case "next":
-            return Effect.succeed(stepGallery(tag, photos, parsed.photoId, 1));
+            return Effect.succeed(stepGallery(listing, parsed.photoId, 1));
         case "select":
-            return Effect.succeed(selectFromGallery(tag, photos, chosenFromSelect));
+            return Effect.succeed(selectFromGallery(listing, chosenFromSelect));
         case "delete":
-            return deletionPrompt(tag, photos, parsed.photoId);
+            return deletionPrompt(listing, parsed.photoId);
         case "confirm":
-            return deleteConfirmedPhoto(photoClient, parsed, photos);
+            return deleteConfirmedPhoto(photoClient, parsed, listing);
         case "cancel":
             return Effect.succeed(
                 renderGallery(
-                    tag,
-                    photos,
-                    galleryIndexOf(tag, photos, parsed.photoId) === -1
+                    listing,
+                    galleryIndexOf(listing, parsed.photoId) === -1
                         ? Option.none()
                         : Option.some(parsed.photoId),
                     Option.none(),
@@ -735,17 +532,21 @@ export const handlePhotosComponent = Effect.gen(function* () {
     const photoClient = yield* BotPhotoClient;
     const patchGallery = yield* galleryPatcherFor(interaction);
 
-    const parsedOption = parsePhotosCustomId(data.custom_id);
+    const decoded = yield* Effect.result(Schema.decodeEffect(PhotosCustomId)(data.custom_id));
 
-    if (Option.isNone(parsedOption)) return ephemeralResponse("Unknown photo action.");
-    const parsed = parsedOption.value;
+    if (Result.isFailure(decoded)) return ephemeralResponse("Unknown photo action.");
+    const parsed = decoded.success;
 
     const chosenFromSelect =
         "values" in data ? Option.fromNullishOr(data.values[0]) : Option.none<string>();
 
     const job = Effect.gen(function* () {
-        const photos = yield* photoClient.listPhotos(parsed.tag);
-        const payload = yield* galleryAfterAction(photoClient, parsed, chosenFromSelect, photos);
+        const listing: GalleryListing = {
+            tag: parsed.tag,
+            photos: yield* photoClient.listPhotos(parsed.tag),
+        };
+
+        const payload = yield* galleryAfterAction(photoClient, parsed, chosenFromSelect, listing);
         yield* patchGallery(payload);
     });
 

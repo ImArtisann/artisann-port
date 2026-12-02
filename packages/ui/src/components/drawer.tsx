@@ -2,8 +2,6 @@ import * as React from "react";
 import { Drawer as DrawerPrimitive } from "@base-ui/react/drawer";
 import { cn } from "@artisann-port/ui/lib/utils";
 
-import { Button } from "@artisann-port/ui/components/button";
-
 function Drawer({ ...props }: DrawerPrimitive.Root.Props) {
     return <DrawerPrimitive.Root data-slot="drawer" swipeDirection="down" {...props} />;
 }
@@ -61,26 +59,13 @@ function DrawerHeader({ className, ...props }: React.ComponentProps<"div">) {
     );
 }
 
-/** `closeLabel` appends an outline button that closes the drawer. */
-function DrawerFooter({
-    className,
-    closeLabel,
-    children,
-    ...props
-}: React.ComponentProps<"div"> & { closeLabel?: React.ReactNode }) {
+function DrawerFooter({ className, ...props }: React.ComponentProps<"div">) {
     return (
         <div
             data-slot="drawer-footer"
             className={cn("flex flex-col-reverse gap-2 sm:flex-row sm:justify-end", className)}
             {...props}
-        >
-            {children}
-            {closeLabel !== undefined && (
-                <DrawerPrimitive.Close render={<Button variant="outline" />}>
-                    {closeLabel}
-                </DrawerPrimitive.Close>
-            )}
-        </div>
+        />
     );
 }
 
