@@ -106,8 +106,5 @@ const AssetPathFromString = Schema.String.pipe(
     ),
 );
 
-/** `None` for anything the manifest does not have. */
-export const resolveAssetPath = Schema.decodeOption(AssetPathFromString);
-
-/** Same lookup, but a missing asset is a bug rather than an omitted image, so it throws. */
+/** A missing asset is a bug rather than an omitted image, so it throws. */
 export const requireAssetPath = Schema.decodeSync(AssetPathFromString);

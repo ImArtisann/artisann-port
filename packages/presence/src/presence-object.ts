@@ -47,12 +47,15 @@ function freshProjection(snapshot: PresenceSnapshot, now: number): PresenceSnaps
  * Authoritative presence Durable Object controller.
  *
  * Every operation, including native socket acceptance and initial send, runs
- * under one semaphore permit. The permit is released after both success and
- * failure so a transient unavailable storage operation cannot poison all
- * future invocations. No fiber remains between native workerd invocations.
+ * under `snapshotLock`, one semaphore permit. It is the snapshot's row lock:
+ * each read of the stored snapshot and every write that depends on it happen
+ * inside one permit, so no other operation can interleave between them. The
+ * permit is released after both success and failure so a transient unavailable
+ * storage operation cannot poison all future invocations. No fiber remains
+ * between native workerd invocations.
  */
 export class PresenceController {
-    private readonly lock = Semaphore.makeUnsafe(1);
+    private readonly snapshotLock = Semaphore.makeUnsafe(1);
 
     constructor(
         private readonly storage: PresenceStorage,
@@ -62,14 +65,16 @@ export class PresenceController {
         private readonly now: () => number = () => DateTime.toEpochMillis(DateTime.nowUnsafe()),
     ) {}
 
-    private runExclusive<A>(effect: Effect.Effect<A, ApiUnavailable>): Promise<A> {
-        return this.runPromise(this.lock.withPermits(1)(effect));
+    private withSnapshotLock<A>(effect: Effect.Effect<A, ApiUnavailable>): Promise<A> {
+        return this.runPromise(this.snapshotLock.withPermits(1)(effect));
     }
 
     /**
      * Read the DO document, migrating the old KV value only when the DO has
      * never been initialized. A failed KV read does not write an initialization
-     * marker, so a later invocation can retry the migration.
+     * marker, so a later invocation can retry the migration. Callers hold
+     * `snapshotLock`, so the existence check and the initialization write
+     * cannot interleave with another write.
      */
     private loadOrMigrateSnapshot(
         operation: string,
@@ -154,7 +159,7 @@ export class PresenceController {
     }
 
     getSnapshot(): Promise<PresenceSnapshot> {
-        return this.runExclusive(
+        return this.withSnapshotLock(
             Effect.gen({ self: this }, function* () {
                 const snapshot = yield* this.loadOrMigrateSnapshot("presence.get");
 
@@ -164,7 +169,7 @@ export class PresenceController {
     }
 
     publishSnapshot(snapshot: PresenceSnapshot): Promise<PresenceSnapshot> {
-        return this.runExclusive(
+        return this.withSnapshotLock(
             Effect.gen({ self: this }, function* () {
                 const validated = yield* decodeSnapshot(snapshot).pipe(
                     Effect.mapError(() => unavailable("presence.publish")),
@@ -223,7 +228,7 @@ export class PresenceController {
     }
 
     connect(socket: PresenceSocket, accept: () => void): Promise<void> {
-        return this.runExclusive(
+        return this.withSnapshotLock(
             Effect.gen({ self: this }, function* () {
                 const snapshot = yield* this.loadOrMigrateSnapshot("presence.connect");
                 const projection = freshProjection(snapshot, this.now());
@@ -260,7 +265,7 @@ export class PresenceController {
     }
 
     alarm(): Promise<void> {
-        return this.runExclusive(
+        return this.withSnapshotLock(
             Effect.gen({ self: this }, function* () {
                 const current = yield* this.loadOrMigrateSnapshot("presence.alarm");
                 const now = this.now();
