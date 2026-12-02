@@ -5,7 +5,15 @@ import { CatsInternalApi } from "@artisann-port/cats-domain/cats-internal.api";
 import { HeartService } from "../src/server/heart-service.ts";
 import { MigrationService } from "../src/server/migration-service.ts";
 import { HeartsService } from "../src/server/hearts-service.ts";
-import { ORIGINAL_TIME, PHOTO_A, PHOTO_B, VISITOR_A, VISITOR_B, catsWorld } from "./cats-world.ts";
+import {
+    ORIGINAL_TIME,
+    PHOTO_A,
+    PHOTO_B,
+    VISITOR_A,
+    VISITOR_B,
+    catsWorld,
+    requester,
+} from "./cats-world.ts";
 
 it("imports an online baseline, retries durable replay, fences old writers and hands off without losing acknowledged writes", async () => {
     const world = catsWorld();
@@ -18,6 +26,7 @@ it("imports an online baseline, retries durable replay, fences old writers and h
         )
         .run(PHOTO_A, VISITOR_A, "An original comment", ORIGINAL_TIME);
     world.installCapture();
+
     try {
         await Effect.runPromise(
             Effect.gen(function* () {
@@ -32,14 +41,18 @@ it("imports an online baseline, retries durable replay, fences old writers and h
                 });
                 expect((yield* migration.handoff.pipe(Effect.flip)).reason).toBe("WrongMode");
                 expect(yield* source.heart(PHOTO_A, VISITOR_B)).toBe(2);
+
                 const concurrent = yield* source.addComment(
                     PHOTO_A,
                     VISITOR_B,
                     "Accepted during the baseline",
                 );
+
                 expect(concurrent.id).toBe(42);
                 expect((yield* migration.prepare).comments_high).toBe(41);
-                expect((yield* migration.exportPage("comments", 0, 1)).facts).toEqual([
+                expect(
+                    (yield* migration.exportPage({ phase: "comments", after: 0, take: 1 })).facts,
+                ).toEqual([
                     {
                         cursor: 41,
                         kind: "comment",
@@ -50,23 +63,26 @@ it("imports an online baseline, retries durable replay, fences old writers and h
                         body: "An original comment",
                     },
                 ]);
-                yield* migration.importPage("hearts", 1);
-                yield* migration.importPage("comments", 1);
+                yield* migration.importPage({ phase: "hearts", take: 1 });
+                yield* migration.importPage({ phase: "comments", take: 1 });
                 expect((yield* migration.status).differences).toBe(2);
                 world.db.failCheckpointOnce = true;
-                expect((yield* migration.importPage("changes", 1).pipe(Effect.flip)).reason).toBe(
-                    "Unavailable",
-                );
+                expect(
+                    (yield* migration.importPage({ phase: "changes", take: 1 }).pipe(Effect.flip))
+                        .reason,
+                ).toBe("Unavailable");
                 expect((yield* migration.status).checkpoint).toBe(0);
                 const internal = yield* CatsInternalApi.clientInProcess;
                 expect((yield* internal.Photo.get(PHOTO_A)).likes).toBe(2);
-                yield* migration.importPage("changes", 1);
+                yield* migration.importPage({ phase: "changes", take: 1 });
                 expect((yield* internal.Photo.get(PHOTO_A)).likes).toBe(2);
+
                 const beforeFence = yield* source.addComment(
                     PHOTO_A,
                     VISITOR_A,
                     "Acknowledged just before the fence",
                 );
+
                 expect(beforeFence.id).toBe(43);
                 const fenced = yield* migration.fence;
                 expect(fenced).toMatchObject({ mode: "fenced", fence_seq: 3, checkpoint: 1 });
@@ -88,8 +104,8 @@ it("imports an online baseline, retries durable replay, fences old writers and h
                 expect((yield* source.heart(PHOTO_B, VISITOR_A).pipe(Effect.flip))._tag).toBe(
                     "Hearts.Error",
                 );
-                yield* migration.importPage("changes", 1);
-                yield* migration.importPage("changes", 1);
+                yield* migration.importPage({ phase: "changes", take: 1 });
+                yield* migration.importPage({ phase: "changes", take: 1 });
                 expect(yield* migration.status).toMatchObject({
                     checkpoint: 3,
                     differences: 0,
@@ -107,13 +123,15 @@ it("imports an online baseline, retries durable replay, fences old writers and h
                     createdAt: ORIGINAL_TIME,
                 });
                 const heart = yield* HeartService;
-                expect((yield* heart.heart(PHOTO_A, VISITOR_A, "ip-a")).likes).toBe(2);
+                expect(
+                    (yield* heart.heart({ key: PHOTO_A }, requester(VISITOR_A, "ip-a"))).likes,
+                ).toBe(2);
+
                 const after = yield* heart.comment(
-                    PHOTO_A,
-                    VISITOR_A,
-                    "ip-a",
-                    "Written only to the new authority",
+                    { key: PHOTO_A, body: "Written only to the new authority" },
+                    requester(VISITOR_A, "ip-a"),
                 );
+
                 expect(after.comment).toMatchObject({ id: 44, mine: true });
                 expect(
                     world.db.sqlite.prepare("SELECT COUNT(*) AS count FROM photo_comments").get(),
@@ -124,15 +142,21 @@ it("imports an online baseline, retries durable replay, fences old writers and h
                         .get(),
                 ).toEqual({ count: 4 });
                 expect((yield* migration.status).capturedThrough).toBe(3);
-                const exportPage = yield* migration.exportPage("changes", 0, 1);
+
+                const exportPage = yield* migration.exportPage({
+                    phase: "changes",
+                    after: 0,
+                    take: 1,
+                });
+
                 expect(exportPage).toMatchObject({ cursor: 1, through: 3, complete: false });
                 expect(
-                    (yield* migration.exportPage(
-                        "changes",
-                        exportPage.cursor,
-                        100,
-                        exportPage.through,
-                    )).facts,
+                    (yield* migration.exportPage({
+                        phase: "changes",
+                        after: exportPage.cursor,
+                        take: 100,
+                        through: exportPage.through,
+                    })).facts,
                 ).toHaveLength(2);
                 expect(() =>
                     world.db.sqlite
@@ -153,6 +177,7 @@ it("imports an online baseline, retries durable replay, fences old writers and h
 it("allows a fenced migration to resume source writes only before handoff", async () => {
     const world = catsWorld();
     world.installCapture();
+
     try {
         await Effect.runPromise(
             Effect.gen(function* () {
@@ -163,7 +188,7 @@ it("allows a fenced migration to resume source writes only before handoff", asyn
                 const source = yield* HeartsService;
                 expect(yield* source.heart(PHOTO_A, VISITOR_A)).toBe(1);
                 expect((yield* migration.status).capturedThrough).toBe(1);
-                yield* migration.importPage("changes", 100);
+                yield* migration.importPage({ phase: "changes", take: 100 });
                 yield* migration.fence;
                 expect((yield* migration.handoff).mode).toBe("domain");
             }).pipe(Effect.scoped, Effect.provide(world.layer)),
@@ -181,8 +206,10 @@ it("rejects an old-source write that read source mode before the atomic fence", 
     world.db.beforeWrite = (sql) => {
         if (!sql.startsWith("INSERT INTO photo_hearts")) return Promise.resolve();
         reachedInsert.resolve();
+
         return releaseInsert.promise;
     };
+
     try {
         await Effect.runPromise(
             Effect.gen(function* () {
@@ -217,17 +244,21 @@ it("rejects an old-source comment that read source mode before the atomic fence"
     world.db.beforeWrite = (sql) => {
         if (!sql.startsWith("INSERT INTO photo_comments")) return Promise.resolve();
         reachedInsert.resolve();
+
         return releaseInsert.promise;
     };
+
     try {
         await Effect.runPromise(
             Effect.gen(function* () {
                 const migration = yield* MigrationService;
                 yield* migration.prepare;
                 const source = yield* HeartsService;
+
                 const racingWriter = yield* Effect.forkScoped(
                     source.addComment(PHOTO_A, VISITOR_A, "Written across the fence"),
                 );
+
                 yield* Effect.promise(() => reachedInsert.promise);
                 expect((yield* migration.fence).mode).toBe("fenced");
                 releaseInsert.resolve();

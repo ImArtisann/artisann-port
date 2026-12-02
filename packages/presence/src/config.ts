@@ -4,39 +4,71 @@
  * touches a credential.
  */
 
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+
 export const PORTFOLIO_API_ORIGIN = "https://presence.artisann.dev";
+
 export const PRESENCE_WEBSOCKET_PATH = "/presence";
 
+/** A bare origin over HTTPS, or over HTTP on an explicitly port-qualified loopback host. */
+const isOriginLocation = Schema.is(
+    Schema.Union([
+        Schema.Struct({
+            protocol: Schema.Literal("https:"),
+            hostname: Schema.NonEmptyString,
+            pathname: Schema.Literal("/"),
+            username: Schema.Literal(""),
+            password: Schema.Literal(""),
+            search: Schema.Literal(""),
+            hash: Schema.Literal(""),
+        }),
+        Schema.Struct({
+            protocol: Schema.Literal("http:"),
+            hostname: Schema.Literals(["localhost", "127.0.0.1"]),
+            pathname: Schema.Literal("/"),
+            username: Schema.Literal(""),
+            password: Schema.Literal(""),
+            search: Schema.Literal(""),
+            hash: Schema.Literal(""),
+            authority: Schema.String.check(
+                Schema.isPattern(/^(?:localhost|127\.0\.0\.1):[0-9]+$/iu),
+            ),
+        }),
+    ]),
+);
+
 /**
- * Accept the base origin used by typed clients. Production origins must use
- * HTTPS; local verification may use HTTP only for an explicitly-port-qualified
- * loopback origin. The value itself must already be trimmed and root-pathed.
+ * The base origin typed clients target. Production origins must use HTTPS; local
+ * verification may use HTTP only for an explicitly-port-qualified loopback origin. The
+ * value itself must already be trimmed and root-pathed.
  */
-export function isPortfolioApiOrigin(value: string): boolean {
-    if (value.length === 0 || value !== value.trim()) return false;
-    let parsed: URL;
-    try {
-        parsed = new URL(value);
-    } catch {
-        return false;
-    }
-    return (
-        parsed.pathname === "/" &&
-        parsed.username === "" &&
-        parsed.password === "" &&
-        parsed.search === "" &&
-        parsed.hash === "" &&
-        parsed.hostname.length > 0 &&
-        (parsed.protocol === "https:" ||
-            (parsed.protocol === "http:" &&
-                (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1") &&
-                // URL normalizes the default :80 away, so inspect the
-                // authority to require that local HTTP always names a port.
-                /^(?:localhost|127\.0\.0\.1):[0-9]+$/iu.test(
-                    value.slice(value.indexOf("//") + 2).split("/")[0] ?? "",
-                )))
-    );
-}
+export const PortfolioApiOrigin = Schema.String.check(
+    Schema.isNonEmpty(),
+    Schema.isTrimmed(),
+    Schema.makeFilter<string>(
+        (value) =>
+            Option.exists(Option.liftThrowable(() => new URL(value))(), (url) =>
+                isOriginLocation({
+                    protocol: url.protocol,
+                    hostname: url.hostname,
+                    pathname: url.pathname,
+                    username: url.username,
+                    password: url.password,
+                    search: url.search,
+                    hash: url.hash,
+                    // URL normalizes the default :80 away, so local HTTP is checked on the
+                    // raw authority, which must always name a port.
+                    authority: value.slice(value.indexOf("//") + 2).split("/")[0] ?? "",
+                }),
+            ),
+        { identifier: "Presence.PortfolioApiOrigin" },
+    ),
+).pipe(Schema.brand("Presence.PortfolioApiOrigin"));
+
+export type PortfolioApiOrigin = typeof PortfolioApiOrigin.Type;
+
+export const isPortfolioApiOrigin = Schema.is(PortfolioApiOrigin);
 
 export const GITHUB_CRON = "*/15 * * * *";
 

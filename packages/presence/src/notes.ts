@@ -11,7 +11,7 @@
  * is the same-name twin of its schema, following `schema.ts` and `content.ts`.
  */
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import {
     EntryId,
@@ -23,44 +23,44 @@ import {
 
 /** Visitor display-name limit; a blank or missing name is anonymous. */
 export const NOTE_NAME_MAX = 40;
+
 /** Visitor note body limit in characters, shared by composer/Worker/bot. */
 export const NOTE_BODY_MAX = MAX_NOTE_BODY;
+
 /** Hard byte cap for one canonical submission input at the service boundary. */
 export const NOTE_BODY_BYTES_MAX = 4096;
+
 /** Turnstile `action` the Worker requires on every siteverify response. */
 export const TURNSTILE_ACTION = "submit-note";
+
 /** Version prefix every review-payload footer carries. */
 export const NOTE_PAYLOAD_PREFIX = "note.v1:";
 
 /**
  * A stable, non-authoritative submission id: exactly 32 lowercase hex
- * characters. Length, trim and pattern are all schema constraints, so the
- * decoder itself cannot be bypassed with a padded or newline-suffixed id.
+ * characters. Without the `m` flag, `$` matches only at the end of input, so
+ * the decoder itself cannot be bypassed with a padded or newline-suffixed id.
  */
 export const NoteSubmissionId = Schema.String.check(
-    Schema.makeFilter<string>(
-        (value) =>
-            value.length === 32 && value === value.trim() && /^[0-9a-f]{32}$/u.test(value)
-                ? undefined
-                : false,
-        { identifier: "Presence.NoteSubmissionId" },
-    ),
+    Schema.isPattern(/^[0-9a-f]{32}$/u, { identifier: "Presence.NoteSubmissionId" }),
 );
 
 export type NoteSubmissionId = Schema.Schema.Type<typeof NoteSubmissionId>;
 
 const boundedName = Schema.String.check(
     Schema.isMaxLength(NOTE_NAME_MAX),
-    Schema.makeFilter<string>((value) => (normalizeNoteText(value) === null ? false : undefined), {
-        identifier: "Presence.NoteName",
-    }),
+    Schema.makeFilter<string>(
+        (value) => (Option.isNone(normalizeNoteText(value)) ? false : undefined),
+        { identifier: "Presence.NoteName" },
+    ),
 );
 
 const boundedBody = Schema.String.check(
     Schema.isMaxLength(NOTE_BODY_MAX),
-    Schema.makeFilter<string>((value) => (normalizeNoteText(value) === null ? false : undefined), {
-        identifier: "Presence.NoteBody",
-    }),
+    Schema.makeFilter<string>(
+        (value) => (Option.isNone(normalizeNoteText(value)) ? false : undefined),
+        { identifier: "Presence.NoteBody" },
+    ),
 );
 
 /**
@@ -92,16 +92,21 @@ export type NoteSubmissionInput = Schema.Json | RawNoteSubmission;
 const decodeRawSubmission = Schema.decodeUnknownEffect(RawNoteSubmission, {
     onExcessProperty: "error",
 });
+
 const canonicalSubmission = Schema.decodeUnknownEffect(NoteSubmission, {
     onExcessProperty: "error",
 });
 
 type DecodedRawSubmission = Schema.Schema.Type<typeof RawNoteSubmission>;
+
 const normalizeSubmission = (raw: DecodedRawSubmission) =>
     canonicalSubmission({
         id: raw.id,
-        name: raw.name === null || raw.name === undefined ? null : normalizeNoteName(raw.name),
-        body: normalizeNoteText(raw.body),
+        name:
+            raw.name === null || raw.name === undefined
+                ? null
+                : Option.getOrNull(normalizeNoteName(raw.name)),
+        body: Option.getOrNull(normalizeNoteText(raw.body)),
         turnstileToken: raw.turnstileToken,
     });
 
@@ -130,7 +135,9 @@ export type NoteSubmissionAccepted = typeof NoteSubmissionAccepted.Type;
 export function newSubmissionId(): NoteSubmissionId {
     const bytes = crypto.getRandomValues(new Uint8Array(16));
     let hex = "";
+
     for (const byte of bytes) hex += byte.toString(16).padStart(2, "0");
+
     return hex;
 }
 
@@ -162,13 +169,16 @@ export const NoteReviewPayload = Schema.Struct({
 export type NoteReviewPayload = typeof NoteReviewPayload.Type;
 
 const NoteReviewPayloadDocument = Schema.fromJsonString(NoteReviewPayload);
+
 const decodePayloadText = Schema.decodeUnknownEffect(NoteReviewPayloadDocument, {
     onExcessProperty: "error",
 });
 
 function bytesToBase64Url(bytes: Uint8Array): string {
     let binary = "";
+
     for (const byte of bytes) binary += String.fromCharCode(byte);
+
     return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/u, "");
 }
 
@@ -176,50 +186,68 @@ function base64UrlToBytes(encoded: string): Uint8Array {
     const padded = encoded.replaceAll("-", "+").replaceAll("_", "/");
     const binary = atob(padded + "=".repeat((4 - (padded.length % 4)) % 4));
     const bytes = new Uint8Array(binary.length);
+
     for (let index = 0; index < binary.length; index += 1) {
         bytes[index] = binary.charCodeAt(index);
     }
+
     return bytes;
 }
 
 /**
- * Encode the payload into its footer form (`note.v1:<base64url JSON>`).
- * The JSON text is validated by decoding it back through the schema, so an
- * out-of-contract payload never becomes a footer. Returns `null` then.
+ * A review footer or payload outside the contract. It carries no cause, because a cause
+ * could quote unpublished note text.
  */
-export function encodeNotePayload(payload: NoteReviewPayload): string | null {
-    try {
-        const jsonText = JSON.stringify(payload);
-        const validated = Effect.runSyncExit(decodePayloadText(jsonText));
-        if (Exit.isFailure(validated)) return null;
-        return NOTE_PAYLOAD_PREFIX + bytesToBase64Url(new TextEncoder().encode(jsonText));
-    } catch {
-        return null;
-    }
-}
+export class NotePayloadMismatch extends Schema.TaggedError<
+    NotePayloadMismatch,
+    { readonly brand: unique symbol }
+>()("NotePayloadMismatch", {}) {}
 
 /**
- * Decode a footer back into the payload, or `null` on any mismatch: wrong
- * prefix, bad base64, malformed JSON, unknown version/state or field
- * violations. Untrusted input becomes `null` for fail-closed handling,
- * never an exception.
+ * Encode the payload into its footer form (`note.v1:<base64url JSON>`). The JSON text is
+ * validated by decoding it back through the schema, so an out-of-contract payload never
+ * becomes a footer.
  */
-export function decodeNotePayload(encoded: string): NoteReviewPayload | null {
-    if (!encoded.startsWith(NOTE_PAYLOAD_PREFIX)) return null;
-    try {
-        const jsonText = new TextDecoder().decode(
-            base64UrlToBytes(encoded.slice(NOTE_PAYLOAD_PREFIX.length)),
-        );
-        const decoded = Effect.runSyncExit(decodePayloadText(jsonText));
-        return Exit.isSuccess(decoded) ? decoded.value : null;
-    } catch {
-        return null;
-    }
-}
+export const encodeNotePayload = (payload: NoteReviewPayload) =>
+    Effect.gen(function* () {
+        const jsonText = yield* Effect.try({
+            try: () => JSON.stringify(payload),
+            catch: () => new NotePayloadMismatch(),
+        });
 
-// ---------------------------------------------------------------------------
-// Presentation: escaping and message shapes
-// ---------------------------------------------------------------------------
+        yield* decodePayloadText(jsonText).pipe(
+            Effect.tapError((error) =>
+                Effect.logWarning("Notes.encodeNotePayload failed", error._tag),
+            ),
+            Effect.mapError(() => new NotePayloadMismatch()),
+        );
+
+        return NOTE_PAYLOAD_PREFIX + bytesToBase64Url(new TextEncoder().encode(jsonText));
+    });
+
+/**
+ * Decode an untrusted footer back into its payload. A wrong prefix, bad base64, malformed
+ * JSON, an unknown version or state, or a field violation fails, never throws.
+ */
+export const decodeNotePayload = (encoded: string) =>
+    Effect.gen(function* () {
+        if (!encoded.startsWith(NOTE_PAYLOAD_PREFIX)) return yield* new NotePayloadMismatch();
+
+        const jsonText = yield* Effect.try({
+            try: () =>
+                new TextDecoder().decode(
+                    base64UrlToBytes(encoded.slice(NOTE_PAYLOAD_PREFIX.length)),
+                ),
+            catch: () => new NotePayloadMismatch(),
+        });
+
+        return yield* decodePayloadText(jsonText).pipe(
+            Effect.tapError((error) =>
+                Effect.logWarning("Notes.decodeNotePayload failed", error._tag),
+            ),
+            Effect.mapError(() => new NotePayloadMismatch()),
+        );
+    });
 
 /**
  * Escape Discord presentation formatting so visitor text renders as plain
@@ -228,9 +256,11 @@ export function decodeNotePayload(encoded: string): NoteReviewPayload | null {
  */
 export function escapeNoteText(text: string): string {
     let escaped = "";
+
     for (const character of text) {
         escaped += "\\/`*_~|<>".includes(character) ? `\\${character}` : character;
     }
+
     return escaped;
 }
 
@@ -246,18 +276,28 @@ export function noteRejectCustomId(id: EntryId): string {
 
 const CUSTOM_ID_PATTERN = /^note:(approve|reject):([a-z0-9-]{1,32})$/u;
 
-/** Parse a custom id, or `null` when it is not a valid decision target. */
-export function parseNoteCustomId(
-    customId: string,
-): { action: "approve" | "reject"; id: string } | null {
-    const match = CUSTOM_ID_PATTERN.exec(customId);
-    if (match === null) return null;
-    const action = match[1];
-    const id = match[2];
-    if (action !== "approve" && action !== "reject") return null;
-    if (id === undefined) return null;
-    return { action, id };
-}
+/** The decision a review button asks for. */
+export const NoteDecisionAction = Schema.Literals(["approve", "reject"]);
+
+export type NoteDecisionAction = typeof NoteDecisionAction.Type;
+
+const decodeNoteDecisionTarget = Schema.decodeUnknownEffect(
+    Schema.Struct({ action: NoteDecisionAction, id: EntryId }),
+);
+
+/** A component custom id that is not a review decision. */
+export class NoteCustomIdMismatch extends Schema.TaggedError<
+    NoteCustomIdMismatch,
+    { readonly brand: unique symbol }
+>()("NoteCustomIdMismatch", {}) {}
+
+/** Decode a review button's custom id into its decision target. */
+export const parseNoteCustomId = (customId: string) =>
+    Effect.fromNullishOr(CUSTOM_ID_PATTERN.exec(customId)).pipe(
+        Effect.flatMap((match) => decodeNoteDecisionTarget({ action: match[1], id: match[2] })),
+        Effect.tapError((error) => Effect.logWarning("Notes.parseNoteCustomId failed", error._tag)),
+        Effect.mapError(() => new NoteCustomIdMismatch()),
+    );
 
 /** One Discord action row with the Ok/Delete pair. */
 export interface NoteActionRow {
@@ -298,10 +338,8 @@ export interface NoteReviewMessage {
  * dedicated embed fields, escaped; the footer carries the lossless codec.
  * The submission id never appears in a control or link.
  */
-export function noteReviewMessage(payload: NoteReviewPayload): NoteReviewMessage | null {
-    const footer = encodeNotePayload(payload);
-    if (footer === null) return null;
-    return {
+export function noteReviewMessage(payload: NoteReviewPayload) {
+    return Effect.map(encodeNotePayload(payload), (footer): NoteReviewMessage => ({
         embeds: [
             {
                 description: escapeNoteText(payload.body),
@@ -345,7 +383,7 @@ export function noteReviewMessage(payload: NoteReviewPayload): NoteReviewMessage
                   ]
                 : [],
         allowed_mentions: { parse: [] },
-    };
+    }));
 }
 
 /** A finalized message: status text, both buttons removed, no embeds. */
@@ -362,9 +400,12 @@ const FINALIZED_LABELS = {
     malformed: (id: string) => `Review message for ${id} is malformed and cannot be processed.`,
 } as const;
 
+/** How a review message is finalized once its decision is settled. */
+export type NoteFinalizedOutcome = keyof typeof FINALIZED_LABELS;
+
 /** Build the finalized replacement for one decision outcome. */
 export function noteFinalizedMessage(
-    outcome: keyof typeof FINALIZED_LABELS,
+    outcome: NoteFinalizedOutcome,
     id: string,
 ): NoteFinalizedMessage {
     return {
@@ -388,38 +429,64 @@ export interface ParsedWebhookUrl {
     readonly token: string;
 }
 
-const WEBHOOK_TOKEN_PATTERN = /^[A-Za-z0-9_-]+$/u;
+/**
+ * The parts of a Discord webhook execution URL. The host is validated rather than
+ * rewritten: a URL pointing somewhere else is a misconfiguration, not something to
+ * normalize into a Discord request.
+ */
+const decodeWebhookLocation = Schema.decodeUnknownEffect(
+    Schema.Struct({
+        protocol: Schema.Literal("https:"),
+        port: Schema.Literal(""),
+        search: Schema.Literal(""),
+        hash: Schema.Literal(""),
+        hostname: Schema.Literals(["discord.com", "discordapp.com"]),
+        path: Schema.Tuple([
+            Schema.Literal("api"),
+            Schema.Literal("webhooks"),
+            Schema.String.check(Schema.isPattern(/^[0-9]{17,20}$/u)),
+            Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]+$/u)),
+        ]),
+    }),
+);
 
 /**
- * Hosts Discord serves webhook execution URLs from. The host is validated
- * rather than rewritten: a URL pointing somewhere else is a misconfiguration,
- * not something to normalize into a Discord request.
+ * A configured URL that is not a Discord webhook execution URL. It carries no cause,
+ * because a cause could quote the webhook token.
  */
-const DISCORD_WEBHOOK_HOSTS: readonly string[] = ["discord.com", "discordapp.com"];
+export class DiscordWebhookUrlMismatch extends Schema.TaggedError<
+    DiscordWebhookUrlMismatch,
+    { readonly brand: unique symbol }
+>()("DiscordWebhookUrlMismatch", {}) {}
 
 /**
- * Parse `https://discord.com/api/webhooks/<id>/<token>`. Returns `null` on
- * any mismatch; the token is never logged or exposed by the caller.
+ * Decode `https://discord.com/api/webhooks/<id>/<token>` into its parts. The token is
+ * never logged or exposed by the caller.
  */
-export function parseDiscordWebhookUrl(url: string): ParsedWebhookUrl | null {
-    let parsed: URL;
-    try {
-        parsed = new URL(url);
-    } catch {
-        return null;
-    }
-    if (parsed.protocol !== "https:" || parsed.port !== "" || parsed.search !== "") {
-        return null;
-    }
-    if (parsed.hash !== "" || !DISCORD_WEBHOOK_HOSTS.includes(parsed.hostname)) return null;
-    const parts = parsed.pathname.split("/").filter((part) => part !== "");
-    if (parts.length !== 4 || parts[0] !== "api" || parts[1] !== "webhooks") return null;
-    const id = parts[2];
-    const token = parts[3];
-    if (id === undefined || token === undefined) return null;
-    if (!/^[0-9]{17,20}$/u.test(id) || !WEBHOOK_TOKEN_PATTERN.test(token)) return null;
-    return { id, token };
-}
+export const parseDiscordWebhookUrl = (
+    url: string,
+): Effect.Effect<ParsedWebhookUrl, DiscordWebhookUrlMismatch> =>
+    Effect.try({
+        try: () => new URL(url),
+        catch: () => new DiscordWebhookUrlMismatch(),
+    }).pipe(
+        Effect.flatMap((parsed) =>
+            decodeWebhookLocation({
+                protocol: parsed.protocol,
+                port: parsed.port,
+                search: parsed.search,
+                hash: parsed.hash,
+                hostname: parsed.hostname,
+                path: parsed.pathname.split("/").filter((part) => part !== ""),
+            }).pipe(
+                Effect.tapError((error) =>
+                    Effect.logWarning("Notes.parseDiscordWebhookUrl failed", error._tag),
+                ),
+                Effect.mapError(() => new DiscordWebhookUrlMismatch()),
+            ),
+        ),
+        Effect.map(({ path: [, , id, token] }) => ({ id, token })),
+    );
 
 /** Recompose an execution URL from parsed parts (never embeds into messages). */
 export function discordWebhookExecutionUrl(parsed: ParsedWebhookUrl): string {

@@ -8,6 +8,7 @@
  * Music "listening" activity, and an unexpected shape decodes to a failure
  * instead of a half-filled song.
  */
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import {
     ARTWORK_URL_HOSTS,
@@ -80,29 +81,54 @@ export interface SongCandidate {
  * orders activities by recency of update, not by kind, so a custom status or a
  * game can sit at index 0 while music plays behind it.
  */
-export function findSongCandidate(presence: DiscordPresence): SongCandidate | null {
+export function findSongCandidate(presence: DiscordPresence): Option.Option<SongCandidate> {
     for (const activity of presence.activities) {
         const candidate = songFromActivity(activity);
-        if (candidate !== null) return candidate;
+
+        if (Option.isSome(candidate)) return candidate;
     }
-    return null;
+
+    return Option.none();
 }
 
-function songFromActivity(activity: DiscordActivity): SongCandidate | null {
-    if (activity.name !== YOUTUBE_MUSIC_ACTIVITY_NAME) return null;
-    if (activity.type !== DISCORD_LISTENING_ACTIVITY_TYPE) return null;
+/** Title and artist as Discord sends them, trimmed; a blank value is not a song. */
+const SongText = Schema.Trim.check(Schema.isNonEmpty());
 
-    const title = activity.details?.trim() ?? "";
-    const artist = activity.state?.trim() ?? "";
-    if (title === "" || artist === "") return null;
+/** A genuine YouTube Music "Listening to" activity that names a title and an artist. */
+const decodeListeningActivity = Schema.decodeUnknownOption(
+    Schema.Struct({
+        name: Schema.Literal(YOUTUBE_MUSIC_ACTIVITY_NAME),
+        type: Schema.Literal(DISCORD_LISTENING_ACTIVITY_TYPE),
+        details: SongText,
+        state: SongText,
+    }),
+);
 
-    const url = safeUrl(activity.details_url, SONG_URL_HOSTS);
-    if (url === null) return null;
+const decodePlaybackLabel = Schema.decodeUnknownOption(Schema.Literals(["playing", "paused"]));
 
-    return {
-        song: { title, artist, url, artworkUrl: artworkUrl(activity.assets?.large_image) },
-        playback: isPaused(activity) ? "paused" : "playing",
-    };
+const decodePauseIcon = Schema.decodeUnknownOption(
+    Schema.String.check(Schema.isIncluding("pause")),
+);
+
+function songFromActivity(activity: DiscordActivity): Option.Option<SongCandidate> {
+    return Option.all({
+        listening: decodeListeningActivity(activity),
+        url: Option.flatMap(Option.fromNullishOr(activity.details_url), (value) =>
+            safeUrl(value, SONG_URL_HOSTS),
+        ),
+    }).pipe(
+        Option.map(({ listening, url }) => ({
+            song: {
+                title: listening.details,
+                artist: listening.state,
+                url,
+                artworkUrl: Option.getOrNull(
+                    artworkUrl(Option.fromNullishOr(activity.assets?.large_image)),
+                ),
+            },
+            playback: playbackOf(activity),
+        })),
+    );
 }
 
 /**
@@ -110,11 +136,16 @@ function songFromActivity(activity: DiscordActivity): SongCandidate | null {
  * asset: the rich-presence client sets `small_text` to "Paused" and swaps the
  * icon, so the text is authoritative and the icon name is the fallback.
  */
-function isPaused(activity: DiscordActivity): boolean {
-    const label = activity.assets?.small_text?.trim().toLowerCase();
-    if (label === "paused") return true;
-    if (label === "playing") return false;
-    return (activity.assets?.small_image ?? "").toLowerCase().includes("pause");
+function playbackOf(activity: DiscordActivity): SongCandidate["playback"] {
+    return decodePlaybackLabel(activity.assets?.small_text?.trim().toLowerCase()).pipe(
+        Option.orElse(() =>
+            Option.as(
+                decodePauseIcon(activity.assets?.small_image?.toLowerCase()),
+                "paused" as const,
+            ),
+        ),
+        Option.getOrElse(() => "playing" as const),
+    );
 }
 
 /**
@@ -123,25 +154,31 @@ function isPaused(activity: DiscordActivity): boolean {
  * Preserve Discord's proxy path, including optional encoded query segments
  * before `/https/`. Reconstructing the source URL loses those segments.
  */
-export function artworkUrl(reference: string | null | undefined): string | null {
-    if (reference === null || reference === undefined) return null;
-    if (!reference.startsWith("mp:")) return safeUrl(reference, ARTWORK_URL_HOSTS);
+export function artworkUrl(reference: Option.Option<string>): Option.Option<string> {
+    return Option.flatMap(reference, (value) => {
+        if (!value.startsWith("mp:")) return safeUrl(value, ARTWORK_URL_HOSTS);
 
-    if (!reference.startsWith("mp:external/")) return null;
-    return safeUrl(`https://media.discordapp.net/${reference.slice(3)}`, ARTWORK_URL_HOSTS);
+        if (!value.startsWith("mp:external/")) return Option.none();
+
+        return safeUrl(`https://media.discordapp.net/${value.slice(3)}`, ARTWORK_URL_HOSTS);
+    });
 }
 
 /** Parse, require HTTPS, and require a known host. Percent-encoding is kept. */
-function safeUrl(value: string | null | undefined, hosts: readonly string[]): string | null {
-    if (value === null || value === undefined) return null;
+function safeUrl(value: string, hosts: readonly string[]): Option.Option<string> {
     let parsed: URL;
+
     try {
         parsed = new URL(value);
     } catch {
-        return null;
+        return Option.none();
     }
-    if (parsed.protocol !== "https:") return null;
-    if (parsed.username || parsed.password || parsed.port) return null;
-    if (!hosts.includes(parsed.hostname)) return null;
-    return parsed.toString();
+
+    if (parsed.protocol !== "https:") return Option.none();
+
+    if (parsed.username || parsed.password || parsed.port) return Option.none();
+
+    if (!hosts.includes(parsed.hostname)) return Option.none();
+
+    return Option.some(parsed.toString());
 }

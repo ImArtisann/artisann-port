@@ -2,6 +2,7 @@ import { expect, it } from "vite-plus/test";
 import { Story } from "@alchemy.run/domain/Story";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 import { DEFAULT_SITE_CONTENT, type SiteContent } from "../src/content.ts";
 import { Portfolio, PortfolioHandlers } from "../src/portfolio.model.ts";
 import { CurrentPortfolioActor } from "../src/portfolio-actor.context.ts";
@@ -41,13 +42,20 @@ import {
 import { SiteContentAggregate } from "../src/content/site-content.aggregate.ts";
 import { SITE_CONTENT_ID } from "../src/content/site-content.id.ts";
 import { PublishedContent, PublicContentChanged } from "../src/content/published-content.view.ts";
-import { NoteReview } from "../src/notes/note-review.aggregate.ts";
+import {
+    ApprovedNote,
+    ClaimedNote,
+    NoteReview,
+    NoteReviewState,
+    UnclaimedNote,
+} from "../src/notes/note-review.aggregate.ts";
 import {
     ConfirmNoteReviewQueued,
     NoteReviewQueued,
 } from "../src/notes/confirm-note-review-queued.command.ts";
 
 const contentRef = SiteContentAggregate.ref(SITE_CONTENT_ID);
+
 const snapshot = {
     content: { ...DEFAULT_SITE_CONTENT, updatedAt: "2026-09-08T03:01:00.000Z" },
     revision: 17,
@@ -57,15 +65,18 @@ const snapshot = {
 it("keeps imported authority inactive, checks migration actors and rejects conflicting replay without changing public state", async () => {
     const projected: SiteContent[] = [];
     const pending = { ...snapshot, publishedRevision: 16 };
+
     const documents = Layer.succeed(ContentDocumentStore, {
         write: (content) =>
             Effect.sync(() => {
                 projected.push(content);
             }),
     });
+
     const story = Story.make(Portfolio, {
         layer: PortfolioHandlers.pipe(Layer.provide(documents)),
     });
+
     await Effect.runPromise(
         story(
             Story.clock("2026-11-12T04:00:00.000Z"),
@@ -202,15 +213,22 @@ it("keeps imported authority inactive, checks migration actors and rejects confl
     expect(projected).toEqual([]);
 });
 
-const noReview = { queued: false, approval: "none", rejected: false, deleted: false } as const;
+const noReview = { queued: false, approval: UnclaimedNote.make({}), finalDecisions: [] };
 
 it("records a review identifier once only for the notes capability, without retaining the visitor payload", async () => {
+    const projected: SiteContent[] = [];
+
     const documents = Layer.succeed(ContentDocumentStore, {
-        write: () => Effect.die(new Error("Review queue must not publish content")),
+        write: (content) =>
+            Effect.sync(() => {
+                projected.push(content);
+            }).pipe(Effect.andThen(Effect.die(new Error("Review queue must not publish content")))),
     });
+
     const story = Story.make(Portfolio, {
         layer: PortfolioHandlers.pipe(Layer.provide(documents)),
     });
+
     const review = NoteReview.ref("00000000000000000000000000000201");
     await Effect.runPromise(
         story(
@@ -232,13 +250,23 @@ it("records a review identifier once only for the notes capability, without reta
             Story.state(review, { ...noReview, queued: true }),
         ),
     );
+    expect(projected).toEqual([]);
 });
 
 it("keeps each note decision final in its own review and activates only after every decision imports", async () => {
-    const documents = Layer.succeed(ContentDocumentStore, { write: () => Effect.void });
+    const projected: SiteContent[] = [];
+
+    const documents = Layer.succeed(ContentDocumentStore, {
+        write: (content) =>
+            Effect.sync(() => {
+                projected.push(content);
+            }),
+    });
+
     const story = Story.make(Portfolio, {
         layer: PortfolioHandlers.pipe(Layer.provide(documents)),
     });
+
     const published = "00000000000000000000000000000301";
     const rejected = "00000000000000000000000000000302";
     const approval = NoteReview.ref(published);
@@ -268,7 +296,7 @@ it("keeps each note decision final in its own review and activates only after ev
             Story.when(rejection, new ClaimNoteApproval()),
             Story.rejected(new ReviewFinal({ id: rejected, decision: "rejected" })),
             Story.then(rejection),
-            Story.state(rejection, { ...noReview, rejected: true }),
+            Story.state(rejection, { ...noReview, finalDecisions: ["rejected"] }),
             Story.provide(CurrentPortfolioActor, "migration"),
             Story.when(
                 contentRef,
@@ -312,4 +340,24 @@ it("keeps each note decision final in its own review and activates only after ev
             ),
         ),
     );
+    expect(projected).toEqual([snapshot.content]);
+});
+
+it("reads and writes note review snapshots in their stored flag shape", () => {
+    const stored = { queued: true, approval: "approved", rejected: true, deleted: true };
+    const review = Schema.decodeUnknownSync(NoteReviewState)(stored);
+
+    expect(review).toEqual({
+        queued: true,
+        approval: ApprovedNote.make({}),
+        finalDecisions: ["rejected", "deleted"],
+    });
+    expect(JSON.stringify(Schema.encodeSync(NoteReviewState)(review))).toBe(JSON.stringify(stored));
+    expect(
+        Schema.encodeSync(NoteReviewState)({
+            queued: false,
+            approval: ClaimedNote.make({}),
+            finalDecisions: [],
+        }),
+    ).toEqual({ queued: false, approval: "claimed", rejected: false, deleted: false });
 });

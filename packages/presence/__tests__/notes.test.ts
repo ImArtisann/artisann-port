@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vite-plus/test";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Match from "effect/Match";
+import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as Layer from "effect/Layer";
@@ -25,8 +28,11 @@ import {
 } from "../src/notes-service.ts";
 
 const submissionId = "0123456789abcdef0123456789abcdef";
+
 const channelId = "100000000000000004";
+
 const messageId = "100000000000000009";
+
 const websiteOrigin = "https://www.artisann.dev";
 
 const submission = () => ({
@@ -38,29 +44,34 @@ const submission = () => ({
 
 function transport(siteverify: Response, webhook: Response) {
     const requests: Array<{ url: string; body: string }> = [];
+
     const client = HttpClient.make((request, url) =>
         Effect.sync(() => {
             requests.push({
                 url: url.toString(),
-                body:
-                    request.body._tag === "Uint8Array"
-                        ? new TextDecoder().decode(request.body.body)
-                        : "",
+                body: Predicate.isTagged(request.body, "Uint8Array")
+                    ? new TextDecoder().decode(request.body.body)
+                    : "",
             });
+
             const response = Match.value(url.hostname).pipe(
                 Match.when("challenges.cloudflare.com", () => siteverify),
                 Match.when("discord.com", () => webhook),
                 Match.orElse(() => new Response(null, { status: 404 })),
             );
+
             return HttpClientResponse.fromWeb(request, response);
         }),
     );
+
     return { client, requests };
 }
 
 const successfulVerification = () =>
     Response.json({ success: true, hostname: "www.artisann.dev", action: "submit-note" });
+
 const confirmedMessage = () => Response.json({ id: messageId, channel_id: channelId });
+
 const decodeDeliveredReview = Schema.decodeUnknownSync(
     Schema.fromJsonString(
         Schema.Struct({
@@ -82,7 +93,10 @@ function config() {
 
 function submit(
     raw: NoteSubmissionInput,
-    context: NotesSubmissionContext = { origin: websiteOrigin, ip: "192.0.2.1" },
+    context: NotesSubmissionContext = {
+        origin: Option.some(websiteOrigin),
+        ip: Option.some("192.0.2.1"),
+    },
     options: {
         readonly client?: HttpClient.HttpClient;
         readonly limiter?: NotesRateLimitBinding;
@@ -90,10 +104,12 @@ function submit(
     } = {},
 ) {
     const requests: Array<{ url: string; body: string }> = [];
+
     const peer =
         options.client === undefined
             ? transport(successfulVerification(), confirmedMessage())
             : { client: options.client, requests };
+
     const layer = Layer.provide(
         NotesLive,
         Layer.mergeAll(
@@ -107,10 +123,13 @@ function submit(
             Layer.succeed(HttpClient.HttpClient, peer.client),
         ),
     );
+
     const effect = Effect.gen(function* () {
         const service = yield* NotesService;
+
         return yield* service.submit(raw, context);
     }).pipe(Effect.provide(layer));
+
     return { effect, peer };
 }
 
@@ -120,6 +139,7 @@ async function runSubmit(
     options?: Parameters<typeof submit>[2],
 ) {
     const invocation = submit(raw, context, options);
+
     return { result: await Effect.runPromise(invocation.effect), peer: invocation.peer };
 }
 
@@ -128,6 +148,7 @@ describe("visitor submission contract", () => {
         const blank = await Effect.runPromise(
             decodeNoteSubmission({ ...submission(), name: "  ", body: `  ${"a".repeat(120)}  ` }),
         );
+
         const omitted = submission();
         const { name: _name, ...withoutName } = omitted;
         const anonymous = await Effect.runPromise(decodeNoteSubmission(withoutName));
@@ -159,13 +180,15 @@ describe("visitor submission contract", () => {
             submittedAt: "2026-09-08T03:00:00.000Z",
             state: "pending",
         };
-        const encoded = encodeNotePayload(payload);
-        expect(encoded).not.toBeNull();
-        expect(decodeNotePayload(encoded ?? "")).toEqual(payload);
-        const review = noteReviewMessage(payload);
-        expect(decodeNotePayload(review?.embeds[0]?.footer?.text ?? "")).toEqual(payload);
-        expect(review?.allowed_mentions.parse).toEqual([]);
-        expect(review?.components[0]?.components).toEqual([
+
+        const encoded = Effect.runSync(encodeNotePayload(payload));
+        expect(Effect.runSync(decodeNotePayload(encoded))).toEqual(payload);
+        const review = Effect.runSync(noteReviewMessage(payload));
+        expect(Effect.runSync(decodeNotePayload(review.embeds[0]?.footer?.text ?? ""))).toEqual(
+            payload,
+        );
+        expect(review.allowed_mentions.parse).toEqual([]);
+        expect(review.components[0]?.components).toEqual([
             expect.objectContaining({
                 label: "Ok",
                 style: 3,
@@ -175,7 +198,9 @@ describe("visitor submission contract", () => {
                 style: 4,
             }),
         ]);
-        expect(decodeNotePayload("note.v1:invalid-base64%")).toBeNull();
+        expect(
+            Exit.isFailure(Effect.runSyncExit(decodeNotePayload("note.v1:invalid-base64%"))),
+        ).toBe(true);
     });
 
     it("round-trips a footer whose base64url encoding contains - and _", () => {
@@ -187,17 +212,19 @@ describe("visitor submission contract", () => {
             submittedAt: "2026-09-08T03:00:00.000Z",
             state: "pending",
         };
-        const hyphenEncoded = encodeNotePayload(withHyphen);
+
+        const hyphenEncoded = Effect.runSync(encodeNotePayload(withHyphen));
         expect(hyphenEncoded).toContain("-");
-        expect(decodeNotePayload(hyphenEncoded ?? "")).toEqual(withHyphen);
+        expect(Effect.runSync(decodeNotePayload(hyphenEncoded))).toEqual(withHyphen);
 
         const withUnderscore: NoteReviewPayload = {
             ...withHyphen,
             body: "?????????????",
         };
-        const underscoreEncoded = encodeNotePayload(withUnderscore);
+
+        const underscoreEncoded = Effect.runSync(encodeNotePayload(withUnderscore));
         expect(underscoreEncoded).toContain("_");
-        expect(decodeNotePayload(underscoreEncoded ?? "")).toEqual(withUnderscore);
+        expect(Effect.runSync(decodeNotePayload(underscoreEncoded))).toEqual(withUnderscore);
     });
 });
 
@@ -205,15 +232,18 @@ describe("notes service", () => {
     it("accepts only Discord webhook hosts and rejects fragments", () => {
         const path = "/api/webhooks/100000000000000005/isolated-webhook-fixture";
 
-        expect(parseDiscordWebhookUrl(`https://discord.com${path}`)).toEqual({
+        const accepts = (url: string) =>
+            Exit.isSuccess(Effect.runSyncExit(parseDiscordWebhookUrl(url)));
+
+        expect(Effect.runSync(parseDiscordWebhookUrl(`https://discord.com${path}`))).toEqual({
             id: "100000000000000005",
             token: "isolated-webhook-fixture",
         });
-        expect(parseDiscordWebhookUrl(`https://discordapp.com${path}`)).not.toBeNull();
+        expect(accepts(`https://discordapp.com${path}`)).toBe(true);
         // A URL pointing at another host is a misconfiguration: rewriting it to
         // discord.com would hide the mistake.
-        expect(parseDiscordWebhookUrl(`https://attacker.example${path}`)).toBeNull();
-        expect(parseDiscordWebhookUrl(`https://discord.com${path}#fragment`)).toBeNull();
+        expect(accepts(`https://attacker.example${path}`)).toBe(false);
+        expect(accepts(`https://discord.com${path}#fragment`)).toBe(false);
     });
 
     it("confirms the private review before returning the pending value", async () => {
@@ -222,10 +252,13 @@ describe("notes service", () => {
             name: "  Visitor  ",
             body: "  **Hello** 雪  ",
         });
+
         expect(result).toEqual({ status: "pending", id: submissionId });
+
         const reviewRequest = peer.requests.find(
             (request) => new URL(request.url).hostname === "discord.com",
         );
+
         expect(
             new URL(reviewRequest?.url ?? "https://invalid.local").searchParams.get("wait"),
         ).toBe("true");
@@ -235,12 +268,14 @@ describe("notes service", () => {
             ),
         ).toBe("true");
         const delivered = decodeDeliveredReview(reviewRequest?.body ?? "");
-        const note = decodeNotePayload(delivered.embeds[0]?.footer.text ?? "");
-        expect(note?.name).toBe("Visitor");
-        expect(note?.body).toBe("**Hello** 雪");
+        const note = Effect.runSync(decodeNotePayload(delivered.embeds[0]?.footer.text ?? ""));
+        expect(note.name).toBe("Visitor");
+        expect(note.body).toBe("**Hello** 雪");
+
         const verificationRequest = peer.requests.find(
             (request) => new URL(request.url).hostname === "challenges.cloudflare.com",
         );
+
         expect(JSON.parse(verificationRequest?.body ?? "{}")).toMatchObject({
             response: "isolated-turnstile-fixture",
             remoteip: "192.0.2.1",
@@ -265,41 +300,48 @@ describe("notes service", () => {
 
     it("rejects an unrelated or missing origin before provider access", async () => {
         let limiterCalls = 0;
-        for (const origin of ["https://attacker.example", null]) {
+
+        for (const origin of [Option.some("https://attacker.example"), Option.none<string>()]) {
             const invocation = submit(
                 { ...submission() },
-                { origin, ip: "192.0.2.1" },
+                { origin, ip: Option.some("192.0.2.1") },
                 {
                     limiter: {
                         limit: async () => {
                             limiterCalls += 1;
+
                             return { success: true };
                         },
                     },
                 },
             );
+
             await expect(Effect.runPromise(invocation.effect)).rejects.toMatchObject({
                 reason: "forbidden",
             });
             expect(invocation.peer.requests).toEqual([]);
         }
+
         expect(limiterCalls).toBe(0);
     });
 
     it("refuses a localhost origin when the deployment is not local", async () => {
         let limiterCalls = 0;
+
         const invocation = submit(
             { ...submission() },
-            { origin: "http://localhost:3000", ip: null },
+            { origin: Option.some("http://localhost:3000"), ip: Option.none() },
             {
                 limiter: {
                     limit: async () => {
                         limiterCalls += 1;
+
                         return { success: true };
                     },
                 },
             },
         );
+
         await expect(Effect.runPromise(invocation.effect)).rejects.toMatchObject({
             reason: "forbidden",
         });
@@ -317,11 +359,13 @@ describe("notes service", () => {
             }),
             confirmedMessage(),
         );
+
         const invocation = submit(
             { ...submission(), turnstileToken: "XXXX.DUMMY.TOKEN.XXXX" },
-            { origin: websiteOrigin, ip: "192.0.2.1" },
+            { origin: Option.some(websiteOrigin), ip: Option.some("192.0.2.1") },
             { client: peer.client },
         );
+
         await expect(Effect.runPromise(invocation.effect)).rejects.toMatchObject({
             reason: "forbidden",
         });
@@ -336,32 +380,37 @@ describe("notes service", () => {
             Response.json({ success: true, hostname: "localhost", action: "submit-note" }),
             confirmedMessage(),
         );
-        let capturedKey: string | null = null;
+
+        let capturedKey = Option.none<string>();
+
         const invocation = submit(
             { ...submission() },
-            { origin: "http://localhost:3000", ip: null },
+            { origin: Option.some("http://localhost:3000"), ip: Option.none() },
             {
                 websiteOrigin: "http://localhost:3000",
                 client: peer.client,
                 limiter: {
                     limit: async (options) => {
-                        capturedKey = options.key;
+                        capturedKey = Option.some(options.key);
+
                         return { success: true };
                     },
                 },
             },
         );
+
         expect(await Effect.runPromise(invocation.effect)).toEqual({
             status: "pending",
             id: submissionId,
         });
-        expect(capturedKey).toBe("note:local-dev");
+        expect(capturedKey).toEqual(Option.some("note:local-dev"));
     });
 
     it("throttles before forwarding a submission", async () => {
         const invocation = submit({ ...submission() }, undefined, {
             limiter: { limit: () => Promise.resolve({ success: false }) },
         });
+
         await expect(Effect.runPromise(invocation.effect)).rejects.toMatchObject({
             reason: "throttled",
         });
@@ -372,14 +421,17 @@ describe("notes service", () => {
         const failed = submit({ ...submission() }, undefined, {
             limiter: { limit: () => Promise.reject(new Error("limiter down")) },
         });
+
         await expect(Effect.runPromise(failed.effect)).rejects.toMatchObject({
             reason: "unavailable",
         });
+
         const malformed = submit({ ...submission() }, undefined, {
             limiter: {
                 limit: () => Promise.resolve("yes"),
             },
         });
+
         await expect(Effect.runPromise(malformed.effect)).rejects.toMatchObject({
             reason: "unavailable",
         });

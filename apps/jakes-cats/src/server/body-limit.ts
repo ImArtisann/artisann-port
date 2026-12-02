@@ -4,10 +4,14 @@
  * guard. `Request.formData()` buffers everything it is given, so the cap must
  * live underneath the parser, not after it.
  */
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 
 /** Raised inside the stream the moment the byte ceiling is crossed. */
-export class BodyTooLarge extends Schema.TaggedError<BodyTooLarge>()("Body.TooLarge", {
+export class BodyTooLarge extends Schema.TaggedError<
+    BodyTooLarge,
+    { readonly brand: unique symbol }
+>()("Body.TooLarge", {
     limit: Schema.Int,
 }) {}
 
@@ -16,10 +20,12 @@ const isLimitError = Schema.is(BodyTooLarge);
 /** Whether a thrown value is the cap tripping, possibly wrapped by a parser. */
 export function isBodyTooLarge(cause: unknown): boolean {
     let current: unknown = cause;
-    while (current instanceof Error) {
+
+    while (Predicate.isError(current)) {
         if (isLimitError(current)) return true;
         current = current.cause;
     }
+
     return false;
 }
 
@@ -32,25 +38,31 @@ export function isBodyTooLarge(cause: unknown): boolean {
  */
 export function capRequestBody(request: Request, limit: number): Request {
     const body = request.body;
+
     if (body === null) return request;
 
     let received = 0;
     let tripped = false;
+
     const capped = body.pipeThrough(
         new TransformStream<Uint8Array, Uint8Array>({
             transform(chunk, controller) {
                 if (tripped) return;
                 received += chunk.byteLength;
+
                 if (received > limit) {
                     tripped = true;
                     controller.error(new BodyTooLarge({ limit }));
+
                     return;
                 }
+
                 controller.enqueue(chunk);
             },
         }),
     );
 
     const init: RequestInit & { readonly duplex: "half" } = { body: capped, duplex: "half" };
+
     return new Request(request, init);
 }

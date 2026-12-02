@@ -10,7 +10,7 @@
  * 1. the handler authorizes, validates and builds its mutation as a closed
  *    job, then stores it with {@link queueJob};
  * 2. the handler returns one deferred response;
- * 3. {@link makePostHandler} — dfx's `postHandler` — awaits the successful
+ * 3. {@link postHandlerForkingInto} — dfx's `postHandler` — awaits the successful
  *    response POST and only then forks the queued job into the application
  *    scope. A failed ACK starts no job.
  */
@@ -24,9 +24,9 @@ import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import { DiscordREST } from "dfx";
 import { Interaction } from "dfx/Interactions/index";
-import type { DiscordRestService } from "dfx/DiscordREST";
 import * as Discord from "dfx/types";
-import { BotConfig } from "./config.ts";
+import { BotConfig, type BotConfigService } from "./config.ts";
+import { GuildId, UserId } from "./discord-schema.ts";
 
 /**
  * Per-interaction slot for one queued job effect. Provided around the whole
@@ -45,7 +45,7 @@ export class PendingInteractionJob extends Context.Service<
 /**
  * Store the job to run after the deferred response has been POSTed
  * successfully. The job must already have every service requirement resolved
- * by its closure and must never fail (see {@link asJob}).
+ * by its closure and must never fail (see {@link queueReportedJob}).
  */
 export const queueJob = (job: Effect.Effect<void>) =>
     Effect.gen(function* () {
@@ -76,30 +76,34 @@ export const deferredComponentAck = {
     type: Discord.InteractionCallbackTypes.DEFERRED_UPDATE_MESSAGE,
 } satisfies Discord.CreateInteractionResponseRequest;
 
+const decodeGuildId = Schema.decodeUnknownOption(GuildId);
+
+const decodeUserId = Schema.decodeUnknownOption(UserId);
+
 /**
- * Both owner checks: the interaction happened in the configured guild, from
- * the configured owner. Denied interactions must touch no storage.
+ * Both owner checks against an interaction the caller already holds: it
+ * happened in the configured guild, from the configured owner. An id Discord
+ * sent that is not a snowflake never matches.
+ */
+export const isOwnerInteraction = (
+    interaction: Discord.APIInteraction,
+    config: BotConfigService,
+): boolean =>
+    Option.contains(decodeGuildId(interaction.guild_id), config.serverId) &&
+    Option.contains(
+        decodeUserId(interaction.member?.user.id ?? interaction.user?.id),
+        config.userId,
+    );
+
+/**
+ * Both owner checks for the current interaction. Denied interactions must
+ * touch no storage.
  */
 export const authorizeOwner = Effect.gen(function* () {
     const interaction = yield* Interaction;
     const config = yield* BotConfig;
-    const userId = interaction.member?.user.id ?? interaction.user?.id;
-    return interaction.guild_id === config.serverId && userId === config.userId;
-});
 
-/**
- * PATCH the interaction's original response. Used by queued jobs to report
- * their outcome; failures are the caller's responsibility to log.
- */
-export const editOriginalResponse = Effect.fn("Commands.editOriginalResponse")(function* (
-    interaction: Discord.APIInteraction,
-    payload: Discord.IncomingWebhookUpdateRequestPartial,
-) {
-    const rest = yield* DiscordREST;
-    const config = yield* BotConfig;
-    yield* rest.updateOriginalWebhookMessage(config.clientId, interaction.token, {
-        payload: { allowed_mentions: { parse: [] }, ...payload },
-    });
+    return isOwnerInteraction(interaction, config);
 });
 
 /**
@@ -108,10 +112,11 @@ export const editOriginalResponse = Effect.fn("Commands.editOriginalResponse")(f
  * authenticated request, the response body, or an upstream URL, so its text
  * is never shown or logged.
  */
-const UserFacingError = Schema.Struct({
-    _tag: Schema.Literals(["Discord.AttachmentError", "Discord.ContentValidationError"]),
-    message: Schema.String,
-});
+const UserFacingError = Schema.Union([
+    Schema.TaggedStruct("Discord.AttachmentError", { message: Schema.String }),
+    Schema.TaggedStruct("Discord.ContentValidationError", { message: Schema.String }),
+]);
+
 const decodeUserFacing = Schema.decodeUnknownOption(UserFacingError);
 
 /** Storage's own sanitized failure: an operation name, HTTP status, and reconcile identity. */
@@ -120,6 +125,7 @@ const StorageError = Schema.TaggedStruct("Discord.BotStorageError", {
     status: Schema.NullOr(Schema.Finite),
     operationId: Schema.optional(Schema.String),
 });
+
 const decodeStorageError = Schema.decodeUnknownOption(StorageError);
 
 /** Discord message content is bounded; owner-facing messages are one line. */
@@ -127,7 +133,9 @@ const MAX_DESCRIPTION = 200;
 
 const oneLine = (message: string): string => {
     const collapsed = message.replaceAll(/\s+/gu, " ").trim();
+
     if (collapsed === "") return "an unexpected error";
+
     return collapsed.length > MAX_DESCRIPTION
         ? `${collapsed.slice(0, MAX_DESCRIPTION - 1)}…`
         : collapsed;
@@ -141,58 +149,60 @@ const oneLine = (message: string): string => {
 export const describeError = (cause: unknown): string => {
     if (Cause.isTimeoutError(cause)) return "the operation took too long";
     const userFacing = decodeUserFacing(cause);
+
     if (Option.isSome(userFacing)) return oneLine(userFacing.value.message);
     const storage = decodeStorageError(cause);
+
     if (Option.isSome(storage)) {
         const { operation, status, operationId } = storage.value;
+
         if (operationId !== undefined)
             return `the ${operation} outcome is unknown; reconcile operation ${operationId} before retrying`;
+
         return status === null
             ? `storage rejected the ${operation}`
             : `storage rejected the ${operation} (HTTP ${status})`;
     }
+
     return "an unexpected error";
 };
 
-interface JobReporter {
-    readonly rest: DiscordRestService;
-    readonly clientId: string;
-}
-
-const reportJobFailure = (
-    reporter: JobReporter,
-    interaction: Discord.APIInteraction,
-    message: string,
-) =>
-    reporter.rest
-        .updateOriginalWebhookMessage(reporter.clientId, interaction.token, {
-            payload: {
-                content: `Something went wrong: ${message}`,
-                allowed_mentions: { parse: [] },
-            },
-        })
-        .pipe(
-            Effect.catchCause(() =>
-                Effect.logError("Failed to report the job error on the original response"),
-            ),
-        );
-
 /**
- * Bound a queued mutation to 120 seconds and turn every outcome into a safe
- * follow-up edit of the original response. Expected failures PATCH a
- * sanitized message; defects and the failure to PATCH itself are logged, not
- * retried.
+ * Queue `work` as this interaction's job, bounded to 120 seconds, with every
+ * outcome turned into a safe follow-up edit of the original response.
+ * Expected failures PATCH a sanitized message; defects and the failure to
+ * PATCH itself are logged, not retried.
  */
-export const asJob = <E>(
-    reporter: JobReporter,
+export const queueReportedJob = <E>(
     interaction: Discord.APIInteraction,
     work: Effect.Effect<void, E, never>,
-): Effect.Effect<void> =>
-    work.pipe(
-        Effect.timeout("120 seconds"),
-        Effect.catch((error) => reportJobFailure(reporter, interaction, describeError(error))),
-        Effect.catchCause(() => Effect.logError("Job ended unexpectedly")),
-    );
+) =>
+    Effect.gen(function* () {
+        const rest = yield* DiscordREST;
+        const config = yield* BotConfig;
+
+        const reportFailure = (message: string) =>
+            rest
+                .updateOriginalWebhookMessage(config.clientId, interaction.token, {
+                    payload: {
+                        content: `Something went wrong: ${message}`,
+                        allowed_mentions: { parse: [] },
+                    },
+                })
+                .pipe(
+                    Effect.catchCause(() =>
+                        Effect.logError("Failed to report the job error on the original response"),
+                    ),
+                );
+
+        yield* queueJob(
+            work.pipe(
+                Effect.timeout("120 seconds"),
+                Effect.catch((error) => reportFailure(describeError(error))),
+                Effect.catchCause(() => Effect.logError("Job ended unexpectedly")),
+            ),
+        );
+    });
 
 /**
  * Build dfx's `postHandler`. The returned wrapper allocates the interaction's
@@ -201,20 +211,25 @@ export const asJob = <E>(
  * launched. A failed or defecting response POST starts no job and is logged
  * instead of killing the interaction loop.
  */
-export const makePostHandler =
+export const postHandlerForkingInto =
     (appScope: Scope.Scope) =>
     <R, TE>(
         respond: Effect.Effect<void, TE, R>,
     ): Effect.Effect<void, never, Exclude<R, PendingInteractionJob>> =>
         Effect.gen(function* () {
             const ref = yield* Ref.make(Option.none<Effect.Effect<void>>());
+
             const outcome = yield* Effect.exit(
                 Effect.provideService(respond, PendingInteractionJob, { ref }),
             );
+
             if (!Exit.isSuccess(outcome)) {
                 yield* Effect.logError("Interaction response failed; no queued job was started");
+
                 return;
             }
+
             const job = yield* Ref.get(ref);
+
             if (Option.isSome(job)) yield* Effect.forkIn(job.value, appScope);
         });

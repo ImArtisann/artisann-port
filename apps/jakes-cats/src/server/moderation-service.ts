@@ -18,11 +18,13 @@ const MODERATION_URL = "https://vector.profanity.dev";
 
 /** Provider limit: at most this many whitespace-separated words per request. */
 const MAX_WORDS_PER_REQUEST = 35;
+
 /**
  * Adjacent windows share this many words so a phrase spanning a boundary is
  * still seen whole by the provider.
  */
 const WINDOW_OVERLAP_WORDS = 5;
+
 const WINDOW_STRIDE = MAX_WORDS_PER_REQUEST - WINDOW_OVERLAP_WORDS;
 
 const ModerationVerdict = Schema.Struct({
@@ -30,14 +32,13 @@ const ModerationVerdict = Schema.Struct({
     score: Schema.Finite,
 });
 
-export class ModerationError extends Schema.TaggedError<ModerationError>()("Moderation.Error", {
+export class ModerationError extends Schema.TaggedError<
+    ModerationError,
+    { readonly brand: unique symbol }
+>()("Moderation.Error", {
     reason: Schema.Literals(["Unavailable"]),
+    cause: Schema.optional(Schema.Defect()),
 }) {}
-
-export class ModerationService extends Context.Service<
-    ModerationService,
-    { readonly isProfane: (body: string) => Effect.Effect<boolean, ModerationError> }
->()("Moderation.Service") {}
 
 /**
  * Split a comment into provider-sized requests: whitespace is normalized,
@@ -49,25 +50,33 @@ export class ModerationService extends Context.Service<
 const moderationWindows = (body: string): ReadonlyArray<string> => {
     const normalized = body.trim().replace(/\s+/g, " ");
     const words = normalized.length === 0 ? [] : normalized.split(" ");
+
     if (words.length <= MAX_WORDS_PER_REQUEST) return [normalized];
     const windows: Array<string> = [];
+
     for (let start = 0; start < words.length; start += WINDOW_STRIDE) {
         windows.push(words.slice(start, start + MAX_WORDS_PER_REQUEST).join(" "));
+
         if (start + MAX_WORDS_PER_REQUEST >= words.length) break;
     }
+
     return windows;
 };
 
 /** Fixed profanity.dev provider; the comment body is the only caller input. */
-export const ModerationLive = Layer.effect(
+export class ModerationService extends Context.Service<
     ModerationService,
-    Effect.gen(function* () {
+    { readonly isProfane: (body: string) => Effect.Effect<boolean, ModerationError> }
+>()("Moderation.Service", {
+    make: Effect.gen(function* () {
         const client = yield* HttpClient.HttpClient;
+
         const isProfane = Effect.fn("Moderation.isProfane")(function* (body: string) {
             const judge = (message: string) => {
                 const request = HttpClientRequest.post(MODERATION_URL, {
                     headers: { accept: "application/json" },
                 }).pipe(HttpClientRequest.bodyJsonUnsafe({ message }));
+
                 return client
                     .execute(request)
                     .pipe(
@@ -75,6 +84,7 @@ export const ModerationLive = Layer.effect(
                         Effect.flatMap(HttpClientResponse.schemaBodyJson(ModerationVerdict)),
                     );
             };
+
             const verdicts = yield* Effect.forEach(moderationWindows(body), judge, {
                 concurrency: 2,
             }).pipe(
@@ -82,10 +92,16 @@ export const ModerationLive = Layer.effect(
                 Effect.timeout("8 seconds"),
                 // The provider does not need this site's trace context.
                 Effect.provideService(HttpClient.TracerPropagationEnabled, false),
-                Effect.mapError(() => new ModerationError({ reason: "Unavailable" })),
+                Effect.mapError(
+                    (error) => new ModerationError({ reason: "Unavailable", cause: error }),
+                ),
             );
+
             return verdicts.some((verdict) => verdict.isProfanity);
         });
-        return ModerationService.of({ isProfane });
+
+        return { isProfane };
     }),
-);
+}) {
+    static readonly layer = Layer.effect(this, this.make);
+}

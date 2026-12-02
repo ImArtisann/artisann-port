@@ -22,6 +22,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Predicate from "effect/Predicate";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -34,9 +35,10 @@ import { collectAssets, hashedKey, type CollectedAsset } from "../src/sources.ts
 
 const CONCURRENCY = 8;
 
-class UploadError extends Schema.TaggedError<UploadError>()("UploadError", {
-    message: Schema.String,
-}) {}
+class UploadError extends Schema.TaggedError<UploadError, { readonly brand: unique symbol }>()(
+    "UploadError",
+    { message: Schema.String },
+) {}
 
 /**
  * Object-level R2 access. `head` answers "does this key already hold bytes",
@@ -67,11 +69,6 @@ function encodeKey(key: string): string {
     return key.split("/").map(encodeURIComponent).join("/");
 }
 
-const execute = (request: HttpClientRequest.HttpClientRequest) =>
-    HttpClient.execute(request).pipe(
-        Effect.mapError((error) => new UploadError({ message: error.message })),
-    );
-
 const executeSigned = (client: AwsClient, request: HttpClientRequest.HttpClientRequest) =>
     HttpClientRequest.toWeb(request).pipe(
         Effect.mapError((error) => new UploadError({ message: error.message })),
@@ -80,7 +77,7 @@ const executeSigned = (client: AwsClient, request: HttpClientRequest.HttpClientR
                 try: (signal) => client.fetch(webRequest, { signal }),
                 catch: (cause) =>
                     new UploadError({
-                        message: cause instanceof Error ? cause.message : String(cause),
+                        message: Predicate.isError(cause) ? cause.message : String(cause),
                     }),
             }),
         ),
@@ -99,6 +96,7 @@ const s3Transport = Effect.fn("Assets.s3Transport")(function* (bucketName: strin
         accessKeyId: yield* optionalText("R2_ACCESS_KEY_ID"),
         secretAccessKey: yield* optionalSecret("R2_SECRET_ACCESS_KEY"),
     });
+
     return Option.map(credentials, ({ accountId, accessKeyId, secretAccessKey }) => {
         const client = new AwsClient({
             service: "s3",
@@ -106,7 +104,9 @@ const s3Transport = Effect.fn("Assets.s3Transport")(function* (bucketName: strin
             accessKeyId,
             secretAccessKey: Redacted.value(secretAccessKey),
         });
+
         const base = `https://${accountId}.r2.cloudflarestorage.com/${bucketName}`;
+
         return {
             name: "R2 S3 API",
             head: (key) =>
@@ -128,10 +128,15 @@ const cloudflareTransport = Effect.fn("Assets.cloudflareTransport")(function* (b
         accountId: yield* optionalText("CLOUDFLARE_ACCOUNT_ID"),
         apiToken: yield* optionalSecret("CLOUDFLARE_API_TOKEN"),
     });
+
     return Option.map(credentials, ({ accountId, apiToken }) => {
         const base = `https://api.cloudflare.com/client/v4/accounts/${accountId}/r2/buckets/${bucketName}/objects`;
+
         const authorized = (request: HttpClientRequest.HttpClientRequest) =>
-            execute(HttpClientRequest.bearerToken(request, apiToken));
+            HttpClient.execute(HttpClientRequest.bearerToken(request, apiToken)).pipe(
+                Effect.mapError((error) => new UploadError({ message: error.message })),
+            );
+
         return {
             name: "Cloudflare REST API",
             // The REST endpoint rejects HEAD with 405, so existence is probed with a
@@ -155,8 +160,10 @@ const cloudflareTransport = Effect.fn("Assets.cloudflareTransport")(function* (b
 
 const resolveTransport = Effect.fn("Assets.resolveTransport")(function* (bucketName: string) {
     const s3 = yield* s3Transport(bucketName);
+
     if (Option.isSome(s3)) return s3.value;
     const cloudflare = yield* cloudflareTransport(bucketName);
+
     if (Option.isNone(cloudflare)) {
         return yield* new UploadError({
             message:
@@ -164,6 +171,7 @@ const resolveTransport = Effect.fn("Assets.resolveTransport")(function* (bucketN
                 "or CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN.",
         });
     }
+
     return cloudflare.value;
 });
 
@@ -172,49 +180,62 @@ const uploadOne = Effect.fn("Assets.uploadObject")(function* (
     asset: CollectedAsset,
 ) {
     const existing = yield* transport.head(asset.key);
+
     if (existing.status >= 200 && existing.status < 300) {
         yield* discardBody(existing);
+
         return { uploaded: false, bytes: 0 } as const;
     }
+
     if (existing.status !== 404) {
         const body = yield* existing.text.pipe(
             Effect.mapError((error) => new UploadError({ message: error.message })),
         );
+
         return yield* new UploadError({
             message: `HEAD ${asset.key} failed with ${existing.status}: ${body}`,
         });
     }
+
     yield* discardBody(existing);
 
     const data = yield* Effect.tryPromise({
         try: () => Bun.file(asset.file).bytes(),
         catch: (cause) =>
             new UploadError({
-                message: cause instanceof Error ? cause.message : String(cause),
+                message: Predicate.isError(cause) ? cause.message : String(cause),
             }),
     });
+
     if (hashedKey(asset.path, data) !== asset.key) {
         return yield* new UploadError({
             message: `Image ${asset.path} changed during upload; run the command again.`,
         });
     }
+
     const response = yield* transport.put(asset.key, data, asset.contentType);
+
     if (response.status < 200 || response.status >= 300) {
         const body = yield* response.text.pipe(
             Effect.mapError((error) => new UploadError({ message: error.message })),
         );
+
         return yield* new UploadError({
             message: `PUT ${asset.key} failed with ${response.status}: ${body}`,
         });
     }
+
     yield* discardBody(response);
+
     return { uploaded: true, bytes: asset.bytes } as const;
 });
 
 const upload = Effect.gen(function* () {
     const assets = yield* collectAssets;
+
     if (assets.length === 0) {
         yield* Console.log("images/ is empty, nothing to upload");
+
         return;
     }
 
@@ -229,16 +250,20 @@ const upload = Effect.gen(function* () {
             { discard: true },
         );
         yield* Console.log(`${assets.length} object(s) planned for ${bucketName}`);
+
         return;
     }
 
     const transport = yield* resolveTransport(bucketName);
+
     const results = yield* Effect.forEach(assets, (asset) => uploadOne(transport, asset), {
         concurrency: CONCURRENCY,
     });
+
     let uploaded = 0;
     let skipped = 0;
     let uploadedBytes = 0;
+
     for (const result of results) {
         if (result.uploaded) {
             uploaded += 1;
@@ -247,6 +272,7 @@ const upload = Effect.gen(function* () {
             skipped += 1;
         }
     }
+
     yield* Console.log(
         `uploaded ${uploaded}, skipped ${skipped}, bytes ${uploadedBytes} ` +
             `(${bucketName} via ${transport.name})`,

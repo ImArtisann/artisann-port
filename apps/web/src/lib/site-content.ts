@@ -1,21 +1,23 @@
-import type { SiteContent } from "@artisann-port/portfolio-domain/content";
 import { PORTFOLIO_API_ORIGIN, isPortfolioApiOrigin } from "@artisann-port/presence/config";
+import { readSiteContent } from "#queries/GetSiteContent";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
-import { PortfolioHttp, portfolioHttpLayer } from "./api-client.ts";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
-export const loadSiteContent = (): Promise<SiteContent> => {
+export const loadSiteContent = Effect.fn("loadSiteContent")(function* () {
     const configured = (import.meta.env.PUBLIC_PORTFOLIO_API_URL ?? PORTFOLIO_API_ORIGIN).trim();
+
     if (!isPortfolioApiOrigin(configured))
-        throw new Error("PUBLIC_PORTFOLIO_API_URL must be a valid portfolio API origin");
-    return Effect.runPromise(
-        PortfolioHttp.use((http) => http.content).pipe(
-            Effect.provide(
-                portfolioHttpLayer(new URL(configured).origin).pipe(
-                    Layer.provide(FetchHttpClient.layer),
-                ),
-            ),
+        return yield* Effect.die(
+            new Error("PUBLIC_PORTFOLIO_API_URL must be a valid portfolio API origin"),
+        );
+
+    return yield* readSiteContent.pipe(
+        Effect.updateService(
+            HttpClient.HttpClient,
+            HttpClient.mapRequest(HttpClientRequest.prependUrl(new URL(configured).origin)),
         ),
+        Effect.provide(FetchHttpClient.layer),
     );
-};
+});

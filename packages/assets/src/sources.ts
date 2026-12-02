@@ -9,13 +9,15 @@
 import { imageSize } from "image-size";
 import * as Effect from "effect/Effect";
 import * as Path from "effect/Path";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { ASSET_CONTENT_TYPES, ASSET_SOURCE_DIRECTORY, type AssetEntry } from "./config.ts";
 
-export class AssetError extends Schema.TaggedError<AssetError>()("AssetError", {
-    message: Schema.String,
-}) {}
+export class AssetError extends Schema.TaggedError<AssetError, { readonly brand: unique symbol }>()(
+    "AssetError",
+    { message: Schema.String },
+) {}
 
 export interface CollectedAsset extends AssetEntry {
     /** Absolute path of the source file on disk. */
@@ -35,6 +37,7 @@ export const sourceDirectory = Bun.fileURLToPath(
 export function hashedKey(path: string, data: Uint8Array): string {
     const digest = new Bun.CryptoHasher("sha256").update(data).digest("hex").slice(0, 16);
     const dot = path.lastIndexOf(".");
+
     return `${path.slice(0, dot)}.${digest}${path.slice(dot)}`;
 }
 
@@ -47,6 +50,7 @@ export function hashedKey(path: string, data: Uint8Array): string {
  */
 export const collectAssets = Effect.gen(function* () {
     const paths = yield* Path.Path;
+
     const relativePaths = yield* Stream.fromAsyncIterable(
         new Bun.Glob("**/*").scan({
             cwd: sourceDirectory,
@@ -56,7 +60,7 @@ export const collectAssets = Effect.gen(function* () {
         }),
         (cause) =>
             new AssetError({
-                message: cause instanceof Error ? cause.message : String(cause),
+                message: Predicate.isError(cause) ? cause.message : String(cause),
             }),
     ).pipe(
         Stream.map((relativePath) => relativePath.split(paths.sep).join("/")),
@@ -66,6 +70,7 @@ export const collectAssets = Effect.gen(function* () {
     return yield* Effect.forEach(relativePaths.toSorted(), (path) =>
         Effect.gen(function* () {
             const extension = path.slice(path.lastIndexOf(".")).toLowerCase();
+
             if (!Object.hasOwn(ASSET_CONTENT_TYPES, extension)) {
                 return yield* new AssetError({
                     message: `Unsupported asset images/${path}: accepted extensions are ${Object.keys(
@@ -73,29 +78,34 @@ export const collectAssets = Effect.gen(function* () {
                     ).join(", ")}`,
                 });
             }
+
             // SAFETY: the own-key check above narrows extension to a declared key.
             const contentType = ASSET_CONTENT_TYPES[extension as keyof typeof ASSET_CONTENT_TYPES];
 
             const file = paths.join(sourceDirectory, path);
+
             const data = yield* Effect.tryPromise({
                 try: () => Bun.file(file).bytes(),
                 catch: (cause) =>
                     new AssetError({
-                        message: cause instanceof Error ? cause.message : String(cause),
+                        message: Predicate.isError(cause) ? cause.message : String(cause),
                     }),
             });
+
             const { width, height, orientation } = yield* Effect.try({
                 try: () => imageSize(data),
                 catch: (cause) =>
                     new AssetError({
-                        message: cause instanceof Error ? cause.message : String(cause),
+                        message: Predicate.isError(cause) ? cause.message : String(cause),
                     }),
             });
+
             if (!(width > 0 && height > 0)) {
                 return yield* new AssetError({
                     message: `Image images/${path} must have positive intrinsic dimensions.`,
                 });
             }
+
             // EXIF orientations 5-8 rotate a quarter turn, so the displayed image is
             // the stored one transposed.
             const transposed = orientation !== undefined && orientation >= 5 && orientation <= 8;

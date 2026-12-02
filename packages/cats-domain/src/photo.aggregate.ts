@@ -1,21 +1,68 @@
 import * as Domain from "@alchemy.run/domain";
 import * as DateTime from "effect/DateTime";
+import * as Match from "effect/Match";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import { PhotoKey } from "./photo.id.ts";
 import { HeartPhoto, HeartRecorded } from "./heart-photo.command.ts";
 import {
     AcceptComment,
     CommentAccepted,
+    CommentBody,
     InvalidComment,
     StoredComment,
 } from "./accept-comment.command.ts";
-import { ImportPhotoFact, ImportConflict } from "./import-photo-fact.command.ts";
+import {
+    ImportPhotoFact,
+    ImportConflict,
+    ImportedComment,
+    ImportedHeart,
+} from "./import-photo-fact.command.ts";
+
 export const PhotoState = Schema.Struct({
     hearts: Schema.Record(Schema.String, Schema.String),
     likes: Schema.Int,
     comments: Schema.Array(StoredComment),
     nextCommentId: Schema.Int,
 });
+
+export type PhotoState = typeof PhotoState.Type;
+
+const isCommentBody = Schema.is(CommentBody);
+
+const sameComment = Schema.toEquivalence(StoredComment);
+
+/** A replayed heart is a no-op; the same visitor with another time is a conflict. */
+function importHeart(state: PhotoState, heart: ImportedHeart) {
+    const existing = state.hearts[heart.visitorId];
+
+    if (existing !== undefined) return existing === heart.createdAt ? [] : new ImportConflict();
+
+    return [
+        new HeartRecorded({
+            visitorId: heart.visitorId,
+            createdAt: heart.createdAt,
+            likesAfter: state.likes + 1,
+        }),
+    ];
+}
+
+/** A replayed comment is a no-op; another comment under the same ID is a conflict. */
+function importComment(state: PhotoState, imported: ImportedComment) {
+    const comment = {
+        id: imported.commentId,
+        visitorId: imported.visitorId,
+        body: imported.body,
+        createdAt: imported.createdAt,
+    };
+
+    const existing = state.comments.find((stored) => stored.id === comment.id);
+
+    if (existing !== undefined) return sameComment(existing, comment) ? [] : new ImportConflict();
+
+    return [new CommentAccepted({ comment })];
+}
+
 export class Photo extends Domain.Aggregate("Photo", {
     id: PhotoKey,
     state: PhotoState,
@@ -34,7 +81,9 @@ export class Photo extends Domain.Aggregate("Photo", {
                   ],
         AcceptComment: (state, command, { now }) => {
             const body = command.body.trim();
-            if (body.length === 0 || body.length > 280) return new InvalidComment();
+
+            if (!isCommentBody(body)) return new InvalidComment();
+
             return [
                 new CommentAccepted({
                     comment: {
@@ -46,47 +95,12 @@ export class Photo extends Domain.Aggregate("Photo", {
                 }),
             ];
         },
-        ImportPhotoFact: (state, command) => {
-            if (command.kind === "heart") {
-                if (command.commentId !== null || command.body !== null)
-                    return new ImportConflict();
-                const existing = state.hearts[command.visitorId];
-                if (existing !== undefined)
-                    return existing === command.createdAt ? [] : new ImportConflict();
-                return [
-                    new HeartRecorded({
-                        visitorId: command.visitorId,
-                        createdAt: command.createdAt,
-                        likesAfter: state.likes + 1,
-                    }),
-                ];
-            }
-            if (
-                command.commentId === null ||
-                command.commentId < 1 ||
-                command.body === null ||
-                command.body.length === 0 ||
-                command.body.length > 280
-            )
-                return new ImportConflict();
-            const existing = state.comments.find((comment) => comment.id === command.commentId);
-            if (existing !== undefined)
-                return existing.visitorId === command.visitorId &&
-                    existing.createdAt === command.createdAt &&
-                    existing.body === command.body
-                    ? []
-                    : new ImportConflict();
-            return [
-                new CommentAccepted({
-                    comment: {
-                        id: command.commentId,
-                        visitorId: command.visitorId,
-                        body: command.body,
-                        createdAt: command.createdAt,
-                    },
-                }),
-            ];
-        },
+        ImportPhotoFact: (state, command) =>
+            Match.value(command).pipe(
+                Match.when(Schema.is(ImportedHeart), (heart) => importHeart(state, heart)),
+                Match.when(Schema.is(ImportedComment), (comment) => importComment(state, comment)),
+                Match.orElse(() => new ImportConflict()),
+            ),
     },
     evolve: {
         HeartRecorded: (state, event) => ({
@@ -103,7 +117,9 @@ export class Photo extends Domain.Aggregate("Photo", {
     reply: {
         HeartPhoto: (state) => ({ likes: state.likes }),
         AcceptComment: (_state, events) => ({
-            comment: events.find((event) => event._tag === "CommentAccepted")?.comment ?? null,
+            comment:
+                events.find((event) => Predicate.isTagged(event, "CommentAccepted"))?.comment ??
+                null,
         }),
     },
     read: {},

@@ -2,6 +2,7 @@ import * as Context from "effect/Context";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Match from "effect/Match";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as HttpClient from "effect/http/HttpClient";
@@ -22,24 +23,25 @@ import {
 import { PhotoPage, type PhotoTag, type PhotosError } from "@artisann-port/presence/photos";
 import { PresenceSnapshot } from "@artisann-port/presence/schema";
 import { PhotoMutationError } from "@artisann-port/presence/photo-owner-client";
-import { BotConfig } from "./config.ts";
+import { BotConfig, contentWriterToken } from "./config.ts";
 
-export class BotStorageError extends Schema.TaggedError<BotStorageError>()(
-    "Discord.BotStorageError",
-    {
-        operation: Schema.String,
-        status: Schema.NullOr(Schema.Finite),
-        reason: Schema.String,
-        /** Present when the owner must reconcile this photo operation before retrying. */
-        operationId: Schema.optional(Schema.String),
-    },
-) {}
-export class ContentValidationError extends Schema.TaggedError<ContentValidationError>()(
-    "Discord.ContentValidationError",
-    {
-        message: Schema.String,
-    },
-) {}
+export class BotStorageError extends Schema.TaggedError<
+    BotStorageError,
+    { readonly brand: unique symbol }
+>()("Discord.BotStorageError", {
+    operation: Schema.String,
+    status: Schema.NullOr(Schema.Finite),
+    reason: Schema.String,
+    /** Present when the owner must reconcile this photo operation before retrying. */
+    operationId: Schema.optional(Schema.String),
+}) {}
+
+export class ContentValidationError extends Schema.TaggedError<
+    ContentValidationError,
+    { readonly brand: unique symbol }
+>()("Discord.ContentValidationError", {
+    message: Schema.String,
+}) {}
 
 export type ApiStorageFailure =
     | ApiUnavailable
@@ -48,6 +50,7 @@ export type ApiStorageFailure =
     | PhotoWriteError
     | PhotosError
     | Cause.TimeoutError;
+
 type ClientFailure = ApiUnavailable | ContentWriteError | WriterUnauthorized | PhotoWriteError;
 
 export interface BotPortfolioClientService {
@@ -72,109 +75,134 @@ export interface BotPortfolioClientService {
         snapshot: PresenceSnapshot,
     ) => Effect.Effect<PresenceSnapshot, ClientFailure>;
 }
+
+const UploadedPhoto = Schema.Struct({ key: ManagedPhotoKey });
+
+const DeletedPhoto = Schema.Struct({ key: Schema.String, operationId: Schema.String });
+
+/**
+ * Reads a route's own typed refusal from a non-2xx response. `Option.none()`
+ * falls back to the generic unavailable failure.
+ */
+type RefusalReader = (
+    response: HttpClientResponse.HttpClientResponse,
+) => Effect.Effect<Option.Option<ContentWriteError | PhotoWriteError>>;
+
+const contentRefusal: RefusalReader = HttpClientResponse.matchStatus({
+    413: () => Effect.succeedSome(new ContentWriteError({ kind: "capacity" })),
+    orElse: (response) =>
+        HttpClientResponse.schemaBodyJson(ContentWriteError)(response).pipe(Effect.option),
+});
+
+const isPhotoWriteReason = Schema.is(PhotoWriteError.fields.reason);
+
+const photoRefusal: RefusalReader = HttpClientResponse.matchStatus({
+    413: () => Effect.succeedSome(new PhotoWriteError({ reason: "TooLarge" })),
+    orElse: (response) =>
+        HttpClientResponse.schemaBodyJson(PhotoMutationError)(response).pipe(
+            Effect.option,
+            Effect.map(
+                Option.flatMap((failure) =>
+                    isPhotoWriteReason(failure.reason)
+                        ? Option.some(new PhotoWriteError({ reason: failure.reason }))
+                        : Option.none(),
+                ),
+            ),
+        ),
+});
+
+/** Presence routes define no typed refusal of their own. */
+const noRefusal: RefusalReader = () => Effect.succeedNone;
+
 export class BotPortfolioClient extends Context.Service<
     BotPortfolioClient,
     BotPortfolioClientService
->()("Discord.PortfolioClient") {}
-
-const UploadedPhoto = Schema.Struct({ key: ManagedPhotoKey });
-const DeletedPhoto = Schema.Struct({ key: Schema.String, operationId: Schema.String });
-
-export const BotPortfolioClientLive = Layer.effect(
-    BotPortfolioClient,
-    Effect.gen(function* () {
+>()("Discord.PortfolioClient") {
+    static readonly make = Effect.gen(function* () {
         const config = yield* BotConfig;
+        const writerToken = yield* contentWriterToken;
         const client = yield* HttpClient.HttpClient;
         const base = new URL(config.portfolioApiUrl);
         const endpoint = (path: string) => new URL(path, base).href;
         const unavailable = () => new ApiUnavailable({ operation: "portfolio.request" });
+
         const auth = (request: HttpClientRequest.HttpClientRequest) =>
-            request.pipe(
-                HttpClientRequest.bearerToken(config.contentWriterToken),
-                HttpClientRequest.acceptJson,
-            );
+            request.pipe(HttpClientRequest.bearerToken(writerToken), HttpClientRequest.acceptJson);
 
         const execute = Effect.fn("BotPortfolio.request")(function* (
             request: HttpClientRequest.HttpClientRequest,
-            scope: "content" | "photo" | "presence",
+            readRefusal: RefusalReader,
         ) {
             const response = yield* client.execute(request).pipe(Effect.mapError(unavailable));
-            if (response.status === 401 || response.status === 403)
-                return yield* new WriterUnauthorized();
-            if (response.status < 200 || response.status >= 300) {
-                if (scope === "content") {
-                    if (response.status === 413)
-                        return yield* new ContentWriteError({ kind: "capacity" });
-                    const failure = yield* HttpClientResponse.schemaBodyJson(ContentWriteError)(
-                        response,
-                    ).pipe(Effect.option);
-                    if (Option.isSome(failure)) return yield* failure.value;
-                }
-                if (scope === "photo") {
-                    if (response.status === 413)
-                        return yield* new PhotoWriteError({ reason: "TooLarge" });
-                    const failure = yield* HttpClientResponse.schemaBodyJson(PhotoMutationError)(
-                        response,
-                    ).pipe(Effect.option);
-                    if (
-                        Option.isSome(failure) &&
-                        (failure.value.reason === "InvalidKey" ||
-                            failure.value.reason === "InvalidImage" ||
-                            failure.value.reason === "TooLarge")
-                    )
-                        return yield* new PhotoWriteError({ reason: failure.value.reason });
-                }
-                return yield* unavailable();
-            }
-            return response;
+            const unauthorized = () => Effect.fail(new WriterUnauthorized());
+
+            return yield* HttpClientResponse.matchStatus(response, {
+                "2xx": (ok) => Effect.succeed(ok),
+                401: unauthorized,
+                403: unauthorized,
+                orElse: (refused) =>
+                    Effect.flatMap(readRefusal(refused), (refusal) =>
+                        Effect.fail(Option.getOrElse(refusal, unavailable)),
+                    ),
+            });
         });
+
         const decode = <A, I>(
             request: HttpClientRequest.HttpClientRequest,
             schema: Schema.Codec<A, I>,
-            scope: "content" | "photo" | "presence",
+            readRefusal: RefusalReader,
         ) =>
-            execute(request, scope).pipe(
-                Effect.flatMap(HttpClientResponse.schemaBodyJson(schema)),
-                Effect.mapError((error) =>
-                    Schema.is(ContentWriteError)(error) ||
-                    Schema.is(WriterUnauthorized)(error) ||
-                    Schema.is(PhotoWriteError)(error)
-                        ? error
-                        : unavailable(),
+            execute(request, readRefusal).pipe(
+                Effect.flatMap((response) =>
+                    HttpClientResponse.schemaBodyJson(schema)(response).pipe(
+                        Effect.mapError(unavailable),
+                    ),
                 ),
             );
+
         const contentUrl = endpoint("/api/writer/content");
         const presenceUrl = endpoint("/api/writer/presence");
         const photosUrl = endpoint("/api/writer/photos");
+
         const contentState = decode(
             auth(HttpClientRequest.get(contentUrl)),
             ContentWriterState,
-            "content",
+            contentRefusal,
         );
+
         const applyContent = Effect.fn("BotPortfolio.applyContent")(function* (
             action: ContentWriterAction,
         ) {
             const id = yield* Effect.sync(() => crypto.randomUUID());
+
             const request = yield* HttpClientRequest.schemaBodyJson(ContentWriterAction)(
                 auth(HttpClientRequest.post(contentUrl)).pipe(
                     HttpClientRequest.setHeader("x-command-id", id),
                 ),
                 action,
             ).pipe(Effect.mapError(unavailable));
-            return yield* decode(request, ContentWriterResult, "content");
+
+            return yield* decode(request, ContentWriterResult, contentRefusal);
         });
+
         const photoPage = Effect.fn("BotPortfolio.photoPage")(function* (
             tag: PhotoTag,
             cursor?: string,
         ) {
-            let request = HttpClientRequest.get(endpoint("/api/photos")).pipe(
+            const request = HttpClientRequest.get(endpoint("/api/photos")).pipe(
                 HttpClientRequest.setUrlParam("tag", tag),
                 HttpClientRequest.acceptJson,
             );
-            if (cursor !== undefined)
-                request = HttpClientRequest.setUrlParam(request, "cursor", cursor);
-            return yield* decode(request, PhotoPage, "photo");
+
+            return yield* decode(
+                cursor === undefined
+                    ? request
+                    : HttpClientRequest.setUrlParam(request, "cursor", cursor),
+                PhotoPage,
+                photoRefusal,
+            );
         });
+
         const uploadPhoto = Effect.fn("BotPortfolio.uploadPhoto")(function* (
             tag: PhotoTag,
             interactionId: string,
@@ -189,8 +217,10 @@ export const BotPortfolioClientLive = Layer.effect(
                 HttpClientRequest.setHeader("x-photo-writer", "discord"),
                 HttpClientRequest.bodyUint8Array(bytes, "image/webp"),
             );
-            return (yield* decode(request, UploadedPhoto, "photo")).key;
+
+            return (yield* decode(request, UploadedPhoto, photoRefusal)).key;
         });
+
         const deletePhoto = Effect.fn("BotPortfolio.deletePhoto")(function* (
             tag: PhotoTag,
             photoId: string,
@@ -204,13 +234,16 @@ export const BotPortfolioClientLive = Layer.effect(
                 // The owner refuses deletion when the object changed after it was confirmed.
                 HttpClientRequest.setHeader("if-match", etag),
             );
-            yield* decode(request, DeletedPhoto, "photo");
+
+            yield* decode(request, DeletedPhoto, photoRefusal);
         });
+
         const presence = decode(
             auth(HttpClientRequest.get(presenceUrl)),
             PresenceSnapshot,
-            "presence",
+            noRefusal,
         );
+
         const publishPresence = Effect.fn("BotPortfolio.publishPresence")(function* (
             snapshot: PresenceSnapshot,
         ) {
@@ -218,8 +251,10 @@ export const BotPortfolioClientLive = Layer.effect(
                 auth(HttpClientRequest.post(presenceUrl)),
                 snapshot,
             ).pipe(Effect.mapError(unavailable));
-            return yield* decode(request, PresenceSnapshot, "presence");
+
+            return yield* decode(request, PresenceSnapshot, noRefusal);
         });
+
         return BotPortfolioClient.of({
             contentState,
             applyContent,
@@ -229,24 +264,37 @@ export const BotPortfolioClientLive = Layer.effect(
             presence,
             publishPresence,
         });
-    }),
-);
+    });
 
-export function apiStorageError(operation: string, error: ApiStorageFailure): BotStorageError {
-    if (Cause.isTimeoutError(error))
-        return new BotStorageError({ operation, status: null, reason: "Timeout" });
-    if (Schema.is(ContentWriteError)(error)) {
-        if (error.kind === "conflict")
-            return new BotStorageError({ operation, status: 409, reason: "Conflict" });
-        if (error.kind === "validation" || error.kind === "capacity")
-            return new BotStorageError({ operation, status: 422, reason: "Validation" });
-    }
-    if (Schema.is(WriterUnauthorized)(error))
-        return new BotStorageError({ operation, status: 401, reason: "Unauthorized" });
-    if (Schema.is(PhotoWriteError)(error))
-        return new BotStorageError({ operation, status: 422, reason: error.reason });
-    return new BotStorageError({ operation, status: null, reason: "Unavailable" });
+    static readonly layer = Layer.effect(this, this.make);
 }
+
+/** The HTTP status and reason a content writer refusal is reported with, per kind. */
+const CONTENT_WRITE_REFUSALS: Readonly<
+    Record<ContentWriteError["kind"], Pick<BotStorageError, "status" | "reason">>
+> = {
+    conflict: { status: 409, reason: "Conflict" },
+    validation: { status: 422, reason: "Validation" },
+    capacity: { status: 422, reason: "Validation" },
+    unavailable: { status: null, reason: "Unavailable" },
+};
+
+/** The sanitized storage error for every way a bounded Portfolio API call can fail. */
+export function apiStorageError(operation: string, error: ApiStorageFailure): BotStorageError {
+    return Match.valueTags(error, {
+        TimeoutError: () => new BotStorageError({ operation, status: null, reason: "Timeout" }),
+        ContentWriteError: ({ kind }) =>
+            new BotStorageError({ operation, ...CONTENT_WRITE_REFUSALS[kind] }),
+        WriterUnauthorized: () =>
+            new BotStorageError({ operation, status: 401, reason: "Unauthorized" }),
+        PhotoWriteError: ({ reason }) => new BotStorageError({ operation, status: 422, reason }),
+        ApiUnavailable: () =>
+            new BotStorageError({ operation, status: null, reason: "Unavailable" }),
+        "Photos.Error": () =>
+            new BotStorageError({ operation, status: null, reason: "Unavailable" }),
+    });
+}
+
 export const boundedApiOperation = <A, R>(
     operation: string,
     effect: Effect.Effect<A, ApiStorageFailure, R>,

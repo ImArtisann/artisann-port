@@ -4,12 +4,18 @@ interface ImportMetaEnv {
     readonly PUBLIC_ASSETS_TRANSFORM?: string;
     readonly PUBLIC_TURNSTILE_SITE_KEY?: string;
     readonly PUBLIC_NOTES_COMPOSER?: string;
-    readonly TRAKS_SITE_KEY?: string;
 }
+
 interface ImportMeta {
     readonly env: ImportMetaEnv;
 }
-declare module "virtual:foldkit/fetch" {
-    const handler: { fetch(request: Request): Promise<Response> };
-    export default handler;
+
+/** The server entry `HtmlServerVite` builds from `src/entry.server.ts`. */
+declare module "virtual:effect/ui/server" {
+    import type { Context } from "effect/Context";
+
+    export const handler: (request: Request, context?: Context<never>) => Promise<Response>;
+    export const dispose: () => Promise<void>;
+    export const prerender: () => Promise<ReadonlyArray<string>>;
+    export const prerenderContext: Context<never>;
 }

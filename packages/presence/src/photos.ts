@@ -5,12 +5,14 @@
  *
  * R2 is authoritative. There is no KV photo index and no sidecar manifest: a
  * page is one native `list` call, filtered to managed keys. URL normalization
- * follows the existing null-on-invalid pattern — untrusted input becomes
- * `null` for the caller to translate into a validation response, never an
- * exception and never a storage access.
+ * follows the existing none-on-invalid pattern — untrusted input becomes
+ * `Option.none()` for the caller to translate into a validation response,
+ * never an exception and never a storage access.
  */
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as SchemaTransformation from "effect/SchemaTransformation";
 import { HttpsUrl, IsoTimestamp } from "@artisann-port/portfolio-domain/content";
 
 /** The two public photo collections. */
@@ -21,41 +23,66 @@ export type PhotoTag = typeof PhotoTag.Type;
 /** Every tag literal, for pickers that must offer the full set. */
 export const PHOTO_TAGS: readonly PhotoTag[] = ["life", "cats"];
 
-/** Discord interaction ids are 17–20 digit snowflakes. */
-const SNOWFLAKE_PATTERN = /^[0-9]{17,20}$/u;
+/** A photo is named after its uploading Discord interaction: a 17–20 digit snowflake. */
+export const PhotoId = Schema.String.check(Schema.isPattern(/^[0-9]{17,20}$/u)).pipe(
+    Schema.brand("Presence.PhotoId"),
+);
+
+export type PhotoId = typeof PhotoId.Type;
 
 /** Managed photo key: one collection prefix plus the uploading interaction id. */
 const MANAGED_PHOTO_KEY_PATTERN = /^(life|cats)\/[0-9]{17,20}\.webp$/u;
 
+/** The R2 key of one managed photo. */
+export const PhotoKey = Schema.String.check(Schema.isPattern(MANAGED_PHOTO_KEY_PATTERN)).pipe(
+    Schema.brand("Presence.PhotoKey"),
+);
+
+export type PhotoKey = typeof PhotoKey.Type;
+
+const decodePhotoKey = Schema.decodeUnknownOption(PhotoKey);
+
+/** The configured assets host: a bare hostname that public photo URLs are built on. */
+const AssetsHost = Schema.String.check(
+    Schema.isNonEmpty(),
+    Schema.isTrimmed(),
+    Schema.makeFilter<string>((host) =>
+        Option.exists(
+            Option.liftThrowable(() => new URL(`https://${host}`))(),
+            Schema.is(
+                Schema.Struct({
+                    hostname: Schema.Literal(host),
+                    pathname: Schema.Literal("/"),
+                    port: Schema.Literal(""),
+                }),
+            ),
+        ),
+    ),
+).pipe(Schema.brand("Presence.AssetsHost"));
+
+type AssetsHost = typeof AssetsHost.Type;
+
+const decodeAssetsHost = Schema.decodeUnknownOption(AssetsHost);
+
 /**
- * The managed R2 key of one uploaded photo, or `null` when either part is
- * invalid. Command callers translate `null` into a validation response
- * without touching storage; a raw arbitrary R2 prefix is never accepted.
+ * The managed R2 key of one uploaded photo. Callers decode the interaction id
+ * as a `PhotoId` first, so a raw arbitrary R2 prefix is never accepted.
  */
-export function photoKey(tag: PhotoTag, id: string): string | null {
-    if (!SNOWFLAKE_PATTERN.test(id)) return null;
-    return `${tag}/${id}.webp`;
-}
-
-function isHttpsHost(host: string): boolean {
-    if (host === "" || host !== host.trim()) return false;
-    let parsed: URL;
-    try {
-        parsed = new URL(`https://${host}`);
-    } catch {
-        return false;
-    }
-    return parsed.hostname === host && parsed.pathname === "/" && parsed.port === "";
+export function photoKey(tag: PhotoTag, id: PhotoId): PhotoKey {
+    return PhotoKey.make(`${tag}/${id}.webp`);
 }
 
 /**
- * The public URL of one managed photo, or `null` when the key or the
+ * The public URL of one managed photo, or `Option.none()` when the key or the
  * configured host is invalid. URLs are always generated from the configured
  * assets host, never copied from untrusted object metadata.
  */
-export function photoUrl(key: string, host: string): string | null {
-    if (!MANAGED_PHOTO_KEY_PATTERN.test(key) || !isHttpsHost(host)) return null;
-    return `https://${host}/${key}`;
+export function photoUrl(key: string, host: string): Option.Option<HttpsUrl> {
+    return Option.zipWith(
+        decodePhotoKey(key),
+        decodeAssetsHost(host),
+        (photoKey, assetsHost) => `https://${assetsHost}/${photoKey}`,
+    );
 }
 
 export const Photo = Schema.Struct({
@@ -96,7 +123,7 @@ export type PhotosR2Page =
     | {
           readonly objects: readonly PhotosR2Object[];
           readonly truncated: true;
-          readonly cursor?: string | undefined;
+          readonly cursor?: string;
       };
 
 /** The subset of an R2 bucket binding the gallery read uses. */
@@ -104,25 +131,58 @@ export interface PhotosR2Binding {
     list(options: { prefix: string; cursor?: string; limit: number }): Promise<PhotosR2Page>;
 }
 
-const PhotosR2PageBoundary = Schema.Struct({
-    objects: Schema.Array(
+const PhotosR2Objects = Schema.Array(
+    Schema.Struct({
+        key: Schema.String,
+        uploaded: Schema.Date,
+        etag: Schema.String,
+    }),
+);
+
+/**
+ * One native page, decoded to the continuation the gallery hands back: a truncated page
+ * must carry a non-empty cursor, and a complete one ends the traversal.
+ */
+const PhotosR2PageBoundary = Schema.Union([
+    // Native R2 includes `cursor: undefined` on a completed listing.
+    Schema.Struct({
+        objects: PhotosR2Objects,
+        truncated: Schema.Literal(false),
+        cursor: Schema.optional(Schema.String),
+    }),
+    Schema.Struct({
+        objects: PhotosR2Objects,
+        truncated: Schema.Literal(true),
+        cursor: Schema.NonEmptyString,
+    }),
+]).pipe(
+    Schema.decodeTo(
         Schema.Struct({
-            key: Schema.String,
-            uploaded: Schema.Date,
-            etag: Schema.String,
+            objects: PhotosR2Objects,
+            nextCursor: Schema.NullOr(Schema.NonEmptyString),
+        }),
+        SchemaTransformation.transform({
+            decode: (page) => ({
+                objects: page.objects,
+                nextCursor: page.truncated ? page.cursor : null,
+            }),
+            encode: ({ objects, nextCursor }) =>
+                nextCursor === null
+                    ? { objects, truncated: false as const }
+                    : { objects, truncated: true as const, cursor: nextCursor },
         }),
     ),
-    truncated: Schema.Boolean,
-    // Native R2 includes `cursor: undefined` on a completed listing.
-    cursor: Schema.optional(Schema.String),
-});
+);
 
 const decodePhotosR2Page = Schema.decodeUnknownEffect(PhotosR2PageBoundary, {
     onExcessProperty: "ignore",
 });
 
 /** R2 refused to answer, or answered in a shape the gallery cannot honor. */
-export class PhotosError extends Schema.TaggedError<PhotosError>()("Photos.Error", {
+export class PhotosError extends Schema.TaggedError<
+    PhotosError,
+    { readonly brand: unique symbol }
+>()("Photos.Error", {
     operation: Schema.String,
     cause: Schema.Defect(),
 }) {}
@@ -133,35 +193,69 @@ export const PHOTOS_PAGE_LIMIT = 100;
 /** A complete traversal or a failure, never a partially successful gallery. */
 export const collectPhotos = Effect.fn("Photos.collect")(function* <E, R>(
     tag: PhotoTag,
-    readPage: (cursor: string | undefined) => Effect.Effect<PhotoPage, E, R>,
+    readPage: (cursor: Option.Option<string>) => Effect.Effect<PhotoPage, E, R>,
 ) {
     const photos: Photo[] = [];
     const cursors = new Set<string>();
-    let cursor: string | undefined;
-    for (;;) {
-        const page = yield* readPage(cursor);
-        if (page.tag !== tag || page.photos.some((photo) => !photo.key.startsWith(`${tag}/`))) {
-            return yield* new PhotosError({
-                operation: "photos.collect",
-                cause: "Page contains another collection",
-            });
-        }
-        photos.push(...page.photos);
-        if (page.nextCursor === null) {
-            return photos.sort(
-                (a, b) => b.uploadedAt.localeCompare(a.uploadedAt) || a.key.localeCompare(b.key),
-            );
-        }
-        if (page.nextCursor === "" || cursors.has(page.nextCursor)) {
-            return yield* new PhotosError({
-                operation: "photos.collect",
-                cause: "Invalid or repeated continuation cursor",
-            });
-        }
-        cursors.add(page.nextCursor);
-        cursor = page.nextCursor;
-    }
+
+    const collectFrom = (
+        cursor: Option.Option<string>,
+    ): Effect.Effect<Photo[], E | PhotosError, R> =>
+        Effect.gen(function* () {
+            const page = yield* readPage(cursor);
+
+            if (page.tag !== tag || page.photos.some((photo) => !photo.key.startsWith(`${tag}/`))) {
+                return yield* new PhotosError({
+                    operation: "photos.collect",
+                    cause: "Page contains another collection",
+                });
+            }
+
+            photos.push(...page.photos);
+
+            if (page.nextCursor === null) {
+                return photos.sort(
+                    (a, b) =>
+                        b.uploadedAt.localeCompare(a.uploadedAt) || a.key.localeCompare(b.key),
+                );
+            }
+
+            if (page.nextCursor === "" || cursors.has(page.nextCursor)) {
+                return yield* new PhotosError({
+                    operation: "photos.collect",
+                    cause: "Invalid or repeated continuation cursor",
+                });
+            }
+
+            cursors.add(page.nextCursor);
+
+            return yield* collectFrom(Option.some(page.nextCursor));
+        });
+
+    return yield* collectFrom(Option.none());
 });
+
+const decodePhoto = Schema.decodeUnknownOption(Photo);
+
+const managedPhoto = (object: PhotosR2Object, host: AssetsHost) =>
+    Effect.fromOption(
+        Option.flatMap(photoUrl(object.key, host), (url) =>
+            decodePhoto({
+                key: object.key,
+                url,
+                uploadedAt: object.uploaded.toISOString(),
+                etag: object.etag,
+            }),
+        ),
+    ).pipe(
+        Effect.mapError(
+            () =>
+                new PhotosError({
+                    operation: "r2.list",
+                    cause: `R2 object ${object.key} is not a usable managed photo`,
+                }),
+        ),
+    );
 
 /**
  * Read one gallery page: one native R2 `list` call with the exact collection
@@ -173,22 +267,27 @@ export const collectPhotos = Effect.fn("Photos.collect")(function* <E, R>(
 export const readPhotos = Effect.fn("Photos.read")(function* (
     namespace: PhotosR2Binding,
     tag: PhotoTag,
-    cursor: string | undefined,
+    cursor: Option.Option<string>,
     host: string,
 ) {
     // Reject an invalid configured host before serving any data.
-    if (photoUrl(`${tag}/${"0".repeat(17)}.webp`, host) === null) {
-        return yield* new PhotosError({
-            operation: "r2.list",
-            cause: `Configured assets host is invalid: ${host}`,
-        });
-    }
+    const assetsHost = yield* Effect.fromOption(decodeAssetsHost(host)).pipe(
+        Effect.mapError(
+            () =>
+                new PhotosError({
+                    operation: "r2.list",
+                    cause: `Configured assets host is invalid: ${host}`,
+                }),
+        ),
+    );
 
     const listOptions: Parameters<PhotosR2Binding["list"]>[0] = {
         prefix: `${tag}/`,
         limit: PHOTOS_PAGE_LIMIT,
     };
-    if (cursor !== undefined) listOptions.cursor = cursor;
+
+    if (Option.isSome(cursor)) listOptions.cursor = cursor.value;
+
     const page = yield* Effect.tryPromise({
         try: () => namespace.list(listOptions),
         catch: (cause) => new PhotosError({ operation: "r2.list", cause }),
@@ -196,33 +295,15 @@ export const readPhotos = Effect.fn("Photos.read")(function* (
         Effect.flatMap(decodePhotosR2Page),
         Effect.mapError((cause) => new PhotosError({ operation: "r2.list", cause })),
     );
-    const photos: Photo[] = [];
-    for (const object of page.objects) {
-        if (!object.key.startsWith(`${tag}/`)) continue;
-        if (!MANAGED_PHOTO_KEY_PATTERN.test(object.key)) continue;
-        const url = photoUrl(object.key, host);
-        if (url === null || object.etag === "") {
-            return yield* new PhotosError({
-                operation: "r2.list",
-                cause: `R2 object ${object.key} is not a usable managed photo`,
-            });
-        }
-        photos.push({
-            key: object.key,
-            url,
-            uploadedAt: object.uploaded.toISOString(),
-            etag: object.etag,
-        });
-    }
-    if (page.truncated && (page.cursor === undefined || page.cursor === "")) {
-        return yield* new PhotosError({
-            operation: "r2.list",
-            cause: "R2 reported a truncated page without a continuation cursor",
-        });
-    }
-    return {
-        tag,
-        photos,
-        nextCursor: page.truncated ? (page.cursor ?? null) : null,
-    } satisfies PhotoPage;
+
+    const isCollectionKey = Schema.is(
+        PhotoKey.check(Schema.isPattern(new RegExp(`^${tag}/`, "u"))),
+    );
+
+    const photos = yield* Effect.forEach(
+        page.objects.filter((object) => isCollectionKey(object.key)),
+        (object) => managedPhoto(object, assetsHost),
+    );
+
+    return { tag, photos, nextCursor: page.nextCursor } satisfies PhotoPage;
 });

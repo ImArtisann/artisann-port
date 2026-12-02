@@ -14,30 +14,39 @@ export const CONTENT_PUBLICATION_EVENTS = [
     VisitorNoteDeleted,
     ContentAuthorityActivated,
 ] as const;
+
 export class ContentPublication extends Domain.Projection("ContentPublication", {
     from: [SiteContentAggregate],
     key: SiteContentAggregate,
     on: CONTENT_PUBLICATION_EVENTS,
     writes: [PublicationReceipts],
 }) {}
+
 export const ContentPublicationLive = ContentPublication.toLayer(
     Effect.gen(function* () {
         const documents = yield* ContentDocumentStore;
         const content = yield* SiteContentAggregate;
         const receipts = yield* PublicationReceipts;
+
         return Effect.fn("Portfolio.projectContent")(function* (batch) {
-            for (const input of batch) {
-                const state = yield* content.state(input.source);
-                if (!state.active) continue;
-                yield* documents.write(state.content).pipe(Effect.orDie);
-                yield* receipts.append(
-                    input,
-                    new ContentProjectionSucceeded({
-                        content: state.content,
-                        revision: state.revision,
+            yield* Effect.forEach(
+                batch,
+                (input) =>
+                    Effect.gen(function* () {
+                        const state = yield* content.state(input.source);
+
+                        if (!state.active) return;
+                        yield* documents.write(state.content).pipe(Effect.orDie);
+                        yield* receipts.append(
+                            input,
+                            new ContentProjectionSucceeded({
+                                content: state.content,
+                                revision: state.revision,
+                            }),
+                        );
                     }),
-                );
-            }
+                { discard: true },
+            );
         });
     }),
 );

@@ -2,6 +2,11 @@
     "name": "@artisann-port/web",
     "private": true,
     "type": "module",
+    "imports": {
+        "#components/*": "./src/components/*.ts",
+        "#domain/*": "./src/domain/*.ts",
+        "#queries/*": "./src/queries/*.ts"
+    },
     "scripts": {
         "dev": "vite",
         "build": "vite build",
@@ -18,12 +23,10 @@
         "@hugeicons-pro/core-solid-rounded": "catalog:",
         "cn": "catalog:",
         "effect": "catalog:",
-        "foldkit": "catalog:",
         "tailwindcss": "catalog:"
     },
     "devDependencies": {
         "@artisann-port/typescript-config": "workspace:*",
-        "@foldkit/vite-plugin": "catalog:",
         "@tailwindcss/vite": "catalog:",
         "@types/node": "^26.6.5",
         "vite": "catalog:"

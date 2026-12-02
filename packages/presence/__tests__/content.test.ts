@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vite-plus/test";
+import { assert, describe, expect, it } from "vite-plus/test";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { CONTENT_KEY } from "../src/config.ts";
 import {
@@ -14,7 +15,7 @@ import {
     parseUseLines,
 } from "@artisann-port/portfolio-domain/content";
 import { readContent } from "../src/content-store.ts";
-import { photoKey, photoUrl } from "../src/photos.ts";
+import { PhotoId, photoKey, photoUrl } from "../src/photos.ts";
 import type { PresenceKvBinding } from "../src/store.ts";
 
 const HOST = "assets.artisann.dev";
@@ -46,11 +47,16 @@ describe("site content document decode", () => {
             facts: _facts,
             ...withoutNewFields
         } = DEFAULT_SITE_CONTENT;
-        const { ogImageHosts: _hosts, ...oldApp } = DEFAULT_SITE_CONTENT.apps[0]!;
+
+        const [firstApp] = DEFAULT_SITE_CONTENT.apps;
+        assert(firstApp !== undefined);
+        const { ogImageHosts: _hosts, ...oldApp } = firstApp;
+
         const old = {
             ...withoutNewFields,
             apps: [{ ...oldApp, screenshots: [] }],
         };
+
         const document = await Effect.runPromise(decodeContentDocument(JSON.stringify(old)));
 
         expect(document.notes).toEqual([]);
@@ -152,24 +158,30 @@ describe("site content document decode", () => {
             years: "2025",
             title: "Engineer",
         }));
+
         const facts = Array.from({ length: MAX_FACTS }, (_, index) => ({
             id: `fact-${index}`,
             icon: "cats" as const,
             label: "Fact",
         }));
+
+        const [firstExperience] = experience;
+        const [firstFact] = facts;
+        assert(firstExperience !== undefined && firstFact !== undefined);
+
         await expect(
             validate({ ...DEFAULT_SITE_CONTENT, experience, facts }),
         ).resolves.toBeTruthy();
         await expect(
             validate({
                 ...DEFAULT_SITE_CONTENT,
-                experience: [...experience, { ...experience[0]!, id: "experience-overflow" }],
+                experience: [...experience, { ...firstExperience, id: "experience-overflow" }],
             }),
         ).rejects.toThrow();
         await expect(
             validate({
                 ...DEFAULT_SITE_CONTENT,
-                facts: [...facts, { ...facts[0]!, id: "fact-overflow" }],
+                facts: [...facts, { ...firstFact, id: "fact-overflow" }],
             }),
         ).rejects.toThrow();
     });
@@ -253,13 +265,17 @@ describe("site content document decode", () => {
                 },
             ],
         };
+
         const migrated = await Effect.runPromise(decodeContentDocument(JSON.stringify(old)));
         expect(migrated).toMatchObject({ apps: [{ ogImageHosts: [] }] });
         expect(migrated.apps[0]).not.toHaveProperty("screenshots");
     });
 
     it("rejects an invalid legacy screenshot rather than repairing it", async () => {
-        const { ogImageHosts: _hosts, ...withoutHosts } = DEFAULT_SITE_CONTENT.apps[0]!;
+        const [firstApp] = DEFAULT_SITE_CONTENT.apps;
+        assert(firstApp !== undefined);
+        const { ogImageHosts: _hosts, ...withoutHosts } = firstApp;
+
         const old = {
             ...DEFAULT_SITE_CONTENT,
             apps: [
@@ -277,6 +293,7 @@ describe("site content document decode", () => {
                 },
             ],
         };
+
         await expect(
             Effect.runPromise(decodeContentDocument(JSON.stringify(old))),
         ).rejects.toThrow();
@@ -285,45 +302,57 @@ describe("site content document decode", () => {
 
 describe("what I use modal text", () => {
     it("parses one label per line, dropping blank lines", () => {
-        expect(parseUseLines("JS / TS\n\nGo")).toEqual([{ label: "JS / TS" }, { label: "Go" }]);
+        expect(Option.getOrNull(parseUseLines("JS / TS\n\nGo"))).toEqual([
+            { label: "JS / TS" },
+            { label: "Go" },
+        ]);
     });
 
     it("round-trips through formatUseLines", async () => {
-        const items = parseUseLines("JS / TS\nGo")!;
-        expect(formatUseLines(items)).toBe("JS / TS\nGo");
-        expect(parseUseLines(formatUseLines(items))).toEqual(items);
+        const items = parseUseLines("JS / TS\nGo");
+        const parsed = Option.getOrThrow(items);
+        expect(formatUseLines(parsed)).toBe("JS / TS\nGo");
+        expect(parseUseLines(formatUseLines(parsed))).toEqual(Option.some(parsed));
     });
 
-    it("returns null for a 61-character label or too many lines", async () => {
-        expect(parseUseLines("a".repeat(61))).toBeNull();
+    it("returns none for a 61-character label or too many lines", async () => {
+        expect(Option.isNone(parseUseLines("a".repeat(61)))).toBe(true);
         expect(
-            parseUseLines(Array.from({ length: 26 }, (_, i) => `Item ${i}`).join("\n")),
-        ).toBeNull();
+            Option.isNone(
+                parseUseLines(Array.from({ length: 26 }, (_, i) => `Item ${i}`).join("\n")),
+            ),
+        ).toBe(true);
     });
 });
 
+const decodePhotoId = Schema.decodeUnknownOption(PhotoId);
+
 describe("managed photo keys and urls", () => {
     it("builds a managed key from a valid tag and interaction id", async () => {
-        expect(photoKey("life", "1234567890123456789")).toBe("life/1234567890123456789.webp");
-        expect(photoKey("cats", "1234567890123456789")).toBe("cats/1234567890123456789.webp");
+        const id = PhotoId.make("1234567890123456789");
+
+        expect(photoKey("life", id)).toBe("life/1234567890123456789.webp");
+        expect(photoKey("cats", id)).toBe("cats/1234567890123456789.webp");
     });
 
-    it("returns null for invalid tags, ids, keys, or hosts", async () => {
-        expect(photoKey("life", "123")).toBeNull();
-        expect(photoUrl("dogs/1234567890123456789.webp", HOST)).toBeNull();
-        expect(photoUrl("life/1234567890123456789.webp", "http://evil.example")).toBeNull();
-        expect(photoUrl("life/1234567890123456789.webp", HOST)).toBe(
-            `https://${HOST}/life/1234567890123456789.webp`,
+    it("returns none for invalid tags, ids, keys, or hosts", async () => {
+        expect(decodePhotoId("123")).toEqual(Option.none());
+        expect(photoUrl("dogs/1234567890123456789.webp", HOST)).toEqual(Option.none());
+        expect(photoUrl("life/1234567890123456789.webp", "http://evil.example")).toEqual(
+            Option.none(),
+        );
+        expect(photoUrl("life/1234567890123456789.webp", HOST)).toEqual(
+            Option.some(`https://${HOST}/life/1234567890123456789.webp`),
         );
     });
 });
 
 describe("full-string key and id validation", () => {
     it("rejects line terminators in ids and keys", async () => {
-        expect(photoKey("life", "1234567890123456789\n")).toBeNull();
-        expect(photoKey("life", "1234567890123456789\n" + "0")).toBeNull();
-        expect(photoUrl("life/1234567890123456789.webp\n", HOST)).toBeNull();
-        expect(photoUrl("life/123456789012345678\n.webp", HOST)).toBeNull();
+        expect(decodePhotoId("1234567890123456789\n")).toEqual(Option.none());
+        expect(decodePhotoId("1234567890123456789\n" + "0")).toEqual(Option.none());
+        expect(photoUrl("life/1234567890123456789.webp\n", HOST)).toEqual(Option.none());
+        expect(photoUrl("life/123456789012345678\n.webp", HOST)).toEqual(Option.none());
     });
 
     it("rejects padded entry ids and urls at the schema boundary", async () => {
@@ -354,11 +383,13 @@ function memoryNamespace(documents: Record<string, string>): PresenceKvBinding &
     writes: number;
 } {
     let writes = 0;
+
     return {
-        get: (key) => Promise.resolve(documents[key] ?? null),
+        get: (key) => Promise.resolve(Option.fromUndefinedOr(documents[key])),
         put: (key, value) => {
             writes += 1;
             documents[key] = value;
+
             return Promise.resolve();
         },
         get writes() {

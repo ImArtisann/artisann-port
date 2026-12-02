@@ -1,5 +1,9 @@
 import * as Domain from "@alchemy.run/domain";
 import * as Match from "effect/Match";
+import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
+import * as Record from "effect/Record";
+import * as Schema from "effect/Schema";
 import { AuthorizePhotoExecution } from "./authorize-photo-execution.command.ts";
 import {
     CompletePhotoOperation,
@@ -9,14 +13,20 @@ import { InvalidPhotoOperation, PhotoOperationConflict } from "./photo-operation
 import { PhotoOperationResumed } from "./photo-operation-resumed.event.ts";
 import {
     ManagedPhotoKey,
+    PhotoOperationRequest,
+    PhotoOperationStatus,
     PhotoOperationsState,
-    type PhotoOperationRequest,
+    PhotoUploadMode,
+    PhotoUploadRequest,
+    type PhotoOperationId,
+    type PhotoOperationOutcome,
     type PhotoOperationState,
 } from "./photo-operation.ts";
 import { PhotoDeletionPrepared, PreparePhotoDeletion } from "./prepare-photo-deletion.command.ts";
 import {
     PhotoOperationUncertain,
     RecordPhotoUncertainty,
+    type PhotoUncertaintyStage,
 } from "./record-photo-uncertainty.command.ts";
 import { PhotoDeletionRequested, RequestPhotoDeletion } from "./request-photo-deletion.command.ts";
 import { PhotoUploadRequested, RequestPhotoUpload } from "./request-photo-upload.command.ts";
@@ -25,24 +35,63 @@ import {
     ReconcilePhotoOperation,
 } from "./reconcile-photo-operation.command.ts";
 
-function sameRequest(left: PhotoOperationRequest, right: PhotoOperationRequest): boolean {
-    if (left._tag !== right._tag || left.key !== right.key || left.actor !== right.actor)
-        return false;
-    if (left._tag === "Upload" && right._tag === "Upload") {
-        return (
-            left.tag === right.tag &&
-            left.mode === right.mode &&
-            left.digest === right.digest &&
-            left.size === right.size
-        );
-    }
-    return (
-        left._tag === "Delete" &&
-        right._tag === "Delete" &&
-        left.expectedEtag === right.expectedEtag &&
-        left.expectedUploadOperationId === right.expectedUploadOperationId
-    );
+const sameRequest = Schema.toEquivalence(PhotoOperationRequest);
+
+/** Statuses that still hold the key's reservation, awaiting completion or reconciliation. */
+const isUnsettled = Schema.is(PhotoOperationStatus.pick(["pending", "uncertain", "resumable"]));
+
+/** An upload that refuses to overwrite an existing object. */
+const isCreateOnlyUpload = Schema.is(
+    PhotoUploadRequest.mapFields((fields) => ({
+        ...fields,
+        mode: PhotoUploadMode.pick(["create-only"]),
+    })),
+);
+
+/** The R2 call a request makes, which is the only stage it can leave uncertain. */
+const uncertaintyStage = Match.type<PhotoOperationRequest>().pipe(
+    Match.tagsExhaustive({
+        Upload: (): PhotoUncertaintyStage => "r2-upload",
+        Delete: (): PhotoUncertaintyStage => "r2-delete",
+    }),
+);
+
+/** What an outcome records on its operation, and which operations may report it. */
+interface Settlement {
+    readonly status: PhotoOperationStatus;
+    readonly etag: PhotoOperationState["etag"];
+    readonly reportedBy: (operation: PhotoOperationState) => boolean;
 }
+
+/** A deletion reports its result only after it inspected the object it may remove. */
+function isInspectedDeletion(operation: PhotoOperationState): boolean {
+    return Predicate.isTagged(operation.request, "Delete") && operation.deletionInspected;
+}
+
+const settlement = Match.type<PhotoOperationOutcome>().pipe(
+    Match.tagsExhaustive({
+        Uploaded: ({ etag }): Settlement => ({
+            status: "uploaded",
+            etag,
+            reportedBy: (operation) => Predicate.isTagged(operation.request, "Upload"),
+        }),
+        Deleted: (): Settlement => ({
+            status: "deleted",
+            etag: null,
+            reportedBy: isInspectedDeletion,
+        }),
+        Changed: (): Settlement => ({
+            status: "changed",
+            etag: null,
+            reportedBy: isInspectedDeletion,
+        }),
+        Collision: (): Settlement => ({
+            status: "collision",
+            etag: null,
+            reportedBy: (operation) => isCreateOnlyUpload(operation.request),
+        }),
+    }),
+);
 
 function pending(request: PhotoOperationRequest): PhotoOperationState {
     return {
@@ -56,18 +105,48 @@ function pending(request: PhotoOperationRequest): PhotoOperationState {
 }
 
 function update(
-    state: typeof PhotoOperationsState.Type,
-    operationId: string,
+    state: PhotoOperationsState,
+    operationId: PhotoOperationId,
     operation: PhotoOperationState,
 ) {
     return { ...state, operations: { ...state.operations, [operationId]: operation } };
 }
 
 function operationAt(
-    state: typeof PhotoOperationsState.Type,
-    operationId: string,
-): PhotoOperationState | undefined {
-    return Object.hasOwn(state.operations, operationId) ? state.operations[operationId] : undefined;
+    state: PhotoOperationsState,
+    operationId: PhotoOperationId,
+): Option.Option<PhotoOperationState> {
+    return Record.get(state.operations, operationId);
+}
+
+/**
+ * Reserves the key for a new operation. A retry of the same request replays it, and only
+ * the owner's confirmed resume makes an uncertain operation executable again.
+ */
+function reserve<Requested>(
+    state: PhotoOperationsState,
+    operationId: PhotoOperationId,
+    request: PhotoOperationRequest,
+    requested: () => Requested,
+) {
+    const previous = operationAt(state, operationId);
+
+    if (Option.isSome(previous)) {
+        if (!sameRequest(previous.value.request, request)) return new PhotoOperationConflict();
+
+        return previous.value.status === "resumable"
+            ? [
+                  new PhotoOperationResumed({
+                      operationId,
+                      generationAfter: previous.value.generation + 1,
+                  }),
+              ]
+            : [];
+    }
+
+    if (state.active !== null) return new PhotoOperationConflict();
+
+    return [requested()];
 }
 
 /** Per-key reservations fence owner writes. Receipts never determine live R2 availability. */
@@ -87,101 +166,88 @@ export class PhotoOperations extends Domain.Aggregate("PhotoOperations", {
     decide: {
         RequestPhotoUpload: (state, command, context) => {
             const request = command.request;
+
+            // Cats may only add photos, never replace one.
             if (
                 context.id !== request.key ||
                 !request.key.startsWith(`${request.tag}/`) ||
-                (request.actor === "cats" && request.mode !== "create-only")
+                (request.actor === "cats" && !isCreateOnlyUpload(request))
             )
                 return new InvalidPhotoOperation();
-            const previous = operationAt(state, command.operationId);
-            if (previous !== undefined) {
-                if (!sameRequest(previous.request, request)) return new PhotoOperationConflict();
-                // Only the owner's confirmed resume makes an uncertain operation executable again.
-                return previous.status === "resumable"
-                    ? [
-                          new PhotoOperationResumed({
-                              operationId: command.operationId,
-                              generationAfter: previous.generation + 1,
-                          }),
-                      ]
-                    : [];
-            }
-            if (state.active !== null) return new PhotoOperationConflict();
-            return [new PhotoUploadRequested({ operationId: command.operationId, request })];
+
+            return reserve(
+                state,
+                command.operationId,
+                request,
+                () => new PhotoUploadRequested({ operationId: command.operationId, request }),
+            );
         },
         RequestPhotoDeletion: (state, command, context) => {
             if (context.id !== command.request.key) return new PhotoOperationConflict();
-            const previous = operationAt(state, command.operationId);
-            if (previous !== undefined) {
-                if (!sameRequest(previous.request, command.request))
-                    return new PhotoOperationConflict();
-                return previous.status === "resumable"
-                    ? [
-                          new PhotoOperationResumed({
-                              operationId: command.operationId,
-                              generationAfter: previous.generation + 1,
-                          }),
-                      ]
-                    : [];
-            }
-            if (state.active !== null) return new PhotoOperationConflict();
-            return [
-                new PhotoDeletionRequested({
-                    operationId: command.operationId,
-                    request: command.request,
-                }),
-            ];
+
+            return reserve(
+                state,
+                command.operationId,
+                command.request,
+                () =>
+                    new PhotoDeletionRequested({
+                        operationId: command.operationId,
+                        request: command.request,
+                    }),
+            );
         },
         PreparePhotoDeletion: (state, command) => {
-            const operation = operationAt(state, command.operationId);
+            const found = operationAt(state, command.operationId);
+
             if (
-                operation === undefined ||
-                operation.request._tag !== "Delete" ||
-                operation.generation !== command.generation
+                Option.isNone(found) ||
+                !Predicate.isTagged(found.value.request, "Delete") ||
+                found.value.generation !== command.generation
             )
                 return new PhotoOperationConflict();
-            if (operation.deletionInspected) return [];
+
+            if (found.value.deletionInspected) return [];
+
             if (state.active !== command.operationId) return new PhotoOperationConflict();
+
             return [
                 new PhotoDeletionPrepared({ operationId: command.operationId, etag: command.etag }),
             ];
         },
         CompletePhotoOperation: (state, command) => {
-            const operation = operationAt(state, command.operationId);
-            if (operation === undefined || operation.generation !== command.generation)
+            const found = operationAt(state, command.operationId);
+
+            if (Option.isNone(found) || found.value.generation !== command.generation)
                 return new PhotoOperationConflict();
-            const outcome = command.outcome;
-            if (outcome._tag === "Uploaded") {
-                if (operation.request._tag !== "Upload") return new PhotoOperationConflict();
-                if (operation.status === "uploaded" && operation.etag === outcome.etag) return [];
-            } else if (outcome._tag === "Deleted" || outcome._tag === "Changed") {
-                if (operation.request._tag !== "Delete" || !operation.deletionInspected)
-                    return new PhotoOperationConflict();
-                if (operation.status === (outcome._tag === "Deleted" ? "deleted" : "changed"))
-                    return [];
-            } else {
-                if (operation.request._tag !== "Upload" || operation.request.mode !== "create-only")
-                    return new PhotoOperationConflict();
-                if (operation.status === "collision") return [];
-            }
-            if (
-                state.active !== command.operationId ||
-                (operation.status !== "pending" &&
-                    operation.status !== "uncertain" &&
-                    operation.status !== "resumable")
-            )
+            const operation = found.value;
+            const outcome = settlement(command.outcome);
+
+            if (!outcome.reportedBy(operation)) return new PhotoOperationConflict();
+
+            // A retried report of the outcome already recorded changes nothing.
+            if (operation.status === outcome.status && operation.etag === outcome.etag) return [];
+
+            if (state.active !== command.operationId || !isUnsettled(operation.status))
                 return new PhotoOperationConflict();
-            return [new PhotoOperationCompleted({ operationId: command.operationId, outcome })];
+
+            return [
+                new PhotoOperationCompleted({
+                    operationId: command.operationId,
+                    outcome: command.outcome,
+                }),
+            ];
         },
         RecordPhotoUncertainty: (state, command) => {
-            const operation = operationAt(state, command.operationId);
+            const found = operationAt(state, command.operationId);
+
             if (
-                operation === undefined ||
-                operation.generation !== command.generation ||
-                (operation.request._tag === "Upload" ? "r2-upload" : "r2-delete") !== command.stage
+                Option.isNone(found) ||
+                found.value.generation !== command.generation ||
+                uncertaintyStage(found.value.request) !== command.stage
             )
                 return new PhotoOperationConflict();
-            return operation.status === "pending"
+
+            return found.value.status === "pending"
                 ? [
                       new PhotoOperationUncertain({
                           operationId: command.operationId,
@@ -192,32 +258,33 @@ export class PhotoOperations extends Domain.Aggregate("PhotoOperations", {
         },
         AuthorizePhotoExecution: (state, command) => {
             const operation = operationAt(state, command.operationId);
-            return operation !== undefined &&
-                operation.generation === command.generation &&
-                operation.status === "pending" &&
+
+            return Option.isSome(operation) &&
+                operation.value.generation === command.generation &&
+                operation.value.status === "pending" &&
                 state.active === command.operationId
                 ? []
                 : new PhotoOperationConflict();
         },
         ReconcilePhotoOperation: (state, command) => {
             if (command.actor !== "owner") return new InvalidPhotoOperation();
-            const operation = operationAt(state, command.operationId);
+            const found = operationAt(state, command.operationId);
+
             if (
-                operation === undefined ||
-                operation.generation !== command.expectedGeneration ||
+                Option.isNone(found) ||
+                found.value.generation !== command.expectedGeneration ||
                 state.active !== command.operationId ||
-                (operation.status !== "pending" &&
-                    operation.status !== "uncertain" &&
-                    operation.status !== "resumable")
+                !isUnsettled(found.value.status)
             )
                 return new PhotoOperationConflict();
+
             return [
                 new PhotoOperationReconciled({
                     operationId: command.operationId,
                     disposition: command.disposition,
                     observedEtag: command.observedEtag,
                     confirmation: command.confirmation,
-                    generationAfter: operation.generation + 1,
+                    generationAfter: found.value.generation + 1,
                 }),
             ];
         },
@@ -231,65 +298,60 @@ export class PhotoOperations extends Domain.Aggregate("PhotoOperations", {
             ...update(state, event.operationId, pending(event.request)),
             active: event.operationId,
         }),
-        PhotoDeletionPrepared: (state, event) => {
-            const operation = operationAt(state, event.operationId);
-            return operation === undefined
-                ? state
-                : update(state, event.operationId, {
-                      ...operation,
-                      deletionInspected: true,
-                      deletionEtag: event.etag,
-                  });
-        },
-        PhotoOperationCompleted: (state, event) => {
-            const operation = operationAt(state, event.operationId);
-            if (operation === undefined) return state;
-            return {
-                ...update(state, event.operationId, {
-                    ...operation,
-                    status: Match.value(event.outcome._tag).pipe(
-                        Match.when("Uploaded", (): PhotoOperationState["status"] => "uploaded"),
-                        Match.when("Deleted", (): PhotoOperationState["status"] => "deleted"),
-                        Match.when("Changed", (): PhotoOperationState["status"] => "changed"),
-                        Match.when("Collision", (): PhotoOperationState["status"] => "collision"),
-                        Match.exhaustive,
-                    ),
-                    etag: event.outcome._tag === "Uploaded" ? event.outcome.etag : null,
-                }),
-                active: state.active === event.operationId ? null : state.active,
-            };
-        },
-        PhotoOperationUncertain: (state, event) => {
-            const operation = operationAt(state, event.operationId);
-            return operation === undefined
-                ? state
-                : update(state, event.operationId, { ...operation, status: "uncertain" });
-        },
-        PhotoOperationResumed: (state, event) => {
-            const operation = operationAt(state, event.operationId);
-            return operation === undefined
-                ? state
-                : update(state, event.operationId, {
-                      ...operation,
-                      status: "pending",
-                      generation: event.generationAfter,
-                  });
-        },
-        PhotoOperationReconciled: (state, event) => {
-            const operation = operationAt(state, event.operationId);
-            if (operation === undefined) return state;
-            return {
-                ...update(state, event.operationId, {
-                    ...operation,
-                    generation: event.generationAfter,
-                    status: event.disposition === "abort" ? "aborted" : "resumable",
-                }),
-                active:
-                    event.disposition === "abort" && state.active === event.operationId
-                        ? null
-                        : state.active,
-            };
-        },
+        PhotoDeletionPrepared: (state, event) =>
+            Option.match(operationAt(state, event.operationId), {
+                onNone: () => state,
+                onSome: (operation) =>
+                    update(state, event.operationId, {
+                        ...operation,
+                        deletionInspected: true,
+                        deletionEtag: event.etag,
+                    }),
+            }),
+        PhotoOperationCompleted: (state, event) =>
+            Option.match(operationAt(state, event.operationId), {
+                onNone: () => state,
+                onSome: (operation) => {
+                    const { status, etag } = settlement(event.outcome);
+
+                    return {
+                        ...update(state, event.operationId, { ...operation, status, etag }),
+                        active: state.active === event.operationId ? null : state.active,
+                    };
+                },
+            }),
+        PhotoOperationUncertain: (state, event) =>
+            Option.match(operationAt(state, event.operationId), {
+                onNone: () => state,
+                onSome: (operation) =>
+                    update(state, event.operationId, { ...operation, status: "uncertain" }),
+            }),
+        PhotoOperationResumed: (state, event) =>
+            Option.match(operationAt(state, event.operationId), {
+                onNone: () => state,
+                onSome: (operation) =>
+                    update(state, event.operationId, {
+                        ...operation,
+                        status: "pending",
+                        generation: event.generationAfter,
+                    }),
+            }),
+        PhotoOperationReconciled: (state, event) =>
+            Option.match(operationAt(state, event.operationId), {
+                onNone: () => state,
+                onSome: (operation) => {
+                    const aborted = event.disposition === "abort";
+
+                    return {
+                        ...update(state, event.operationId, {
+                            ...operation,
+                            generation: event.generationAfter,
+                            status: aborted ? "aborted" : "resumable",
+                        }),
+                        active: aborted && state.active === event.operationId ? null : state.active,
+                    };
+                },
+            }),
     },
     reply: {
         RequestPhotoUpload: (state) => ({ state }),

@@ -3,6 +3,11 @@
     "version": "0.0.0",
     "private": true,
     "type": "module",
+    "imports": {
+        "#components/*": "./src/components/*.ts",
+        "#domain/*": "./src/domain/*.ts",
+        "#queries/*": "./src/queries/*.ts"
+    },
     "scripts": {
         "dev": "alchemy dev",
         "build": "vite build",
@@ -19,14 +24,12 @@
         "@effect/platform-browser": "catalog:",
         "alchemy": "catalog:",
         "effect": "catalog:",
-        "foldkit": "catalog:",
         "motion": "catalog:"
     },
     "devDependencies": {
         "@artisann-port/typescript-config": "workspace:*",
         "@cloudflare/workers-types": "catalog:",
         "@tailwindcss/vite": "catalog:",
-        "@foldkit/vite-plugin": "catalog:",
         "tailwindcss": "catalog:",
         "vite": "catalog:"
     }

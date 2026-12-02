@@ -1,63 +1,108 @@
-import { DEFAULT_ASSETS_HOST } from "@artisann-port/assets/config";
-import { assetDimensions, assetHost, assetUrl, requireAssetPath } from "@artisann-port/assets/urls";
-import * as Server from "foldkit/experimental/server";
-import { styles as noteStyles } from "./components/notes.ts";
-import { handlePortfolioRequest } from "./ssr.ts";
+/// <reference types="effect/ui/html/HtmlServerViteDocument" />
+import type { SiteContent } from "@artisann-port/portfolio-domain/content";
+import { HtmlServer } from "effect/ui/html";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpMiddleware from "effect/http/HttpMiddleware";
+import * as HttpRouter from "effect/http/HttpRouter";
+import type * as HttpServerError from "effect/http/HttpServerError";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import { document } from "virtual:effect/ui/document";
+import { classifyDocumentRequest, DocumentAnswer, type DocumentVary } from "./document-request.ts";
+import type { ApiError } from "./lib/api-client.ts";
+import { NOTES_SETTINGS } from "./lib/notes-settings.ts";
+import { loadSiteContent } from "./lib/site-content.ts";
+import { PortfolioPage } from "./PortfolioPage.ts";
 
-export const prerenderPaths = ["/"];
-const TITLE = "Artisann | Developer & Automation Architect";
-const DESCRIPTION =
-    "Artisann — a developer and automation architect in Dallas. Projects, open source, and a little about me.";
-const IMAGE_ALT =
-    "Artisann — developer and automation architect in Dallas, with two pixel-art cats on a dark background.";
-const escape = (value: string) =>
-    value.replace(/[&<>"']/gu, (character) => {
-        switch (character) {
-            case "&":
-                return "&amp;";
-            case "<":
-                return "&lt;";
-            case ">":
-                return "&gt;";
-            case '"':
-                return "&quot;";
-            default:
-                return "&#39;";
-        }
-    });
-const socialAsset = requireAssetPath("opengraph/site.png");
-const socialHost = assetHost(import.meta.env.PUBLIC_ASSETS_HOST ?? "") || DEFAULT_ASSETS_HOST;
-const socialImage = assetUrl(socialAsset, `https://${socialHost}`);
-const dimensions = assetDimensions(socialAsset);
-const traksSiteKey = (import.meta.env.TRAKS_SITE_KEY ?? "").trim();
-const head = `
-<meta name="description" content="${escape(DESCRIPTION)}">
-<meta property="og:type" content="website">
-<meta property="og:site_name" content="Artisann">
-<meta property="og:title" content="${escape(TITLE)}">
-<meta property="og:description" content="${escape(DESCRIPTION)}">
-<meta property="og:image" content="${escape(socialImage)}">
-<meta property="og:image:type" content="image/png">
-<meta property="og:image:width" content="${dimensions.width}">
-<meta property="og:image:height" content="${dimensions.height}">
-<meta property="og:image:alt" content="${escape(IMAGE_ALT)}">
-<meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="${escape(TITLE)}">
-<meta name="twitter:description" content="${escape(DESCRIPTION)}">
-<meta name="twitter:image" content="${escape(socialImage)}">
-<meta name="twitter:image:alt" content="${escape(IMAGE_ALT)}">
-<meta name="theme-color" content="#111214">
-<link rel="icon" href="/favicon.ico" sizes="any">
-<script defer src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit"></script>
-${traksSiteKey === "" ? "" : `<script>window.traks=window.traks||function(){(window.traks.q=window.traks.q||[]).push(arguments)}</script><script defer data-site="${escape(traksSiteKey)}" src="https://analytics-collect.artisann.dev/t.js"></script>`}
-<script>try{const dark=localStorage.getItem("theme")!=="light";document.documentElement.classList.toggle("dark",dark);document.querySelector('meta[name="theme-color"]')?.setAttribute("content",dark?"#111214":"#F5F6F7")}catch{}</script>
-<style>${noteStyles}</style>`;
-
-export const renderDocument: Server.DocumentRenderer = (application, assets) =>
-    Server.renderDocument(application, assets, { lang: "en", head }).replace(
-        "<html ",
-        '<html class="dark" ',
+/**
+ * The page, which waits for nothing: the photos, GitHub, weather and presence show their loading
+ * state and the browser fetches them. The props ride along in the state for
+ * `HtmlHydrate.decodeProps`.
+ */
+const renderPage = Effect.fn("renderPage")(function* (initialContent: SiteContent) {
+    const rendered = yield* HtmlServer.renderToHtml(
+        PortfolioPage,
+        {
+            initialContent,
+            year: DateTime.getPartUtc(yield* DateTime.now, "year"),
+            ...NOTES_SETTINGS,
+        },
+        { budget: 0, static: true, includeProps: true },
     );
 
-export const renderPage = (request: Request): Promise<Server.EntryResult> =>
-    handlePortfolioRequest(request);
+    if (rendered.model === undefined || rendered.failures.length > 0) {
+        yield* Effect.logError("The portfolio page failed to render", {
+            failures: rendered.failures.length,
+        });
+
+        return HttpServerResponse.text("Internal server error", { status: 500 });
+    }
+
+    return HttpServerResponse.text(document(rendered), {
+        contentType: "text/html; charset=utf-8",
+    });
+});
+
+const varyHeaders = (vary: Option.Option<DocumentVary>): Readonly<Record<string, string>> =>
+    Option.match(vary, { onNone: () => ({}), onSome: (value) => ({ vary: value }) });
+
+const notFound = (vary: Option.Option<DocumentVary>) =>
+    HttpServerResponse.text("Not found", {
+        status: 404,
+        contentType: "text/plain;charset=UTF-8",
+        headers: varyHeaders(vary),
+    });
+
+/**
+ * Every request the Worker passes on, and every one the dev server doesn't answer: `/` renders
+ * for GET and HEAD, other methods on it get 405, and other paths get a 404 that is bare for an
+ * asset or a fetch that doesn't want HTML.
+ */
+const respond = (initialContent: Effect.Effect<SiteContent, ApiError>) =>
+    Effect.flatMap(HttpServerRequest.HttpServerRequest, (request) =>
+        DocumentAnswer.match(classifyDocumentRequest(request), {
+            Home: () => Effect.flatMap(initialContent, renderPage),
+            MethodNotAllowed: () =>
+                Effect.succeed(
+                    HttpServerResponse.text("Method not allowed", {
+                        status: 405,
+                        contentType: "text/plain;charset=UTF-8",
+                        headers: { allow: "GET, HEAD" },
+                    }),
+                ),
+            MissingPage: ({ vary }) => Effect.succeed(notFound(vary)),
+            MissingResource: ({ vary }) =>
+                Effect.succeed(
+                    HttpServerResponse.empty({ status: 404, headers: varyHeaders(vary) }),
+                ),
+        }),
+    );
+
+/**
+ * `/`, rendered per request in dev and by the Worker, and prerendered in a build, behind the same
+ * request policy everywhere. The content is loaded once per server: once per Worker isolate, and
+ * once for the whole prerender.
+ */
+export default Layer.unwrap(
+    Effect.map(Effect.cached(loadSiteContent()), (initialContent) => {
+        const page = respond(initialContent).pipe(
+            Effect.provide(FetchHttpClient.layer),
+            HttpMiddleware.withLoggerDisabled,
+        );
+
+        // A path with a malformed escape matches no route, as the router decodes it first.
+        const undecodablePaths = HttpRouter.middleware<{
+            handles: HttpServerError.HttpServerError;
+        }>()((app) => Effect.catchReason(app, "HttpServerError", "RouteNotFound", () => page), {
+            global: true,
+        });
+
+        return Layer.merge(HttpRouter.add("*", "*", page), undecodablePaths);
+    }),
+);
+
+export const prerender = ["/"];

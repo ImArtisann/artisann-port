@@ -27,10 +27,20 @@ jobs:
                   # Private registries: `.npmrc` expands these into auth tokens.
                   HUGE_ICONS_TOKEN: ${{ secrets.HUGE_ICONS_TOKEN }}
                   MOTION_TOKEN: ${{ secrets.MOTION_TOKEN }}
+            # Jev answers are cached per code snippet. Model scores near a cutoff vary between
+            # requests, so reusing the last passing run's answers keeps unchanged files stable and
+            # only re-asks changed code. `actions/cache` saves only when the job succeeds.
+            - uses: actions/cache@v6
+              with:
+                  path: node_modules/.cache/oxlint-plugin-jev
+                  key: jev-${{ github.run_id }}
+                  restore-keys: jev-
             - run: bun run check
               env:
-                  # Jev lint rules fail a CI run that has no decision-model credential.
+                  # Jev lint rules fail a CI run that has no decision-model credential. The key is
+                  # an OpenRouter key; OpenRouter serves TypeSafe's Jev decision endpoint.
                   TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
+                  TYPESAFE_BASE_URL: https://openrouter.ai/api
             - run: bun run integrity
               if: github.event_name == 'pull_request'
               env:

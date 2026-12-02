@@ -3,6 +3,9 @@
  * pure arguments only — the asset host comes from each app's own public env, so
  * this module never reaches for configuration or credentials.
  */
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import * as SchemaTransformation from "effect/SchemaTransformation";
 import { assetWidthLadder, type AssetEntry } from "./config.ts";
 import { ASSET_MANIFEST, type AssetPath } from "./manifest.gen.ts";
 
@@ -23,16 +26,18 @@ export interface AssetImageProps {
  * empty, and indexing the literal object with it would then yield `never`, so
  * lookups go through the string index and validate at runtime instead.
  */
-const MANIFEST: Readonly<Record<string, AssetEntry | undefined>> = ASSET_MANIFEST;
+const MANIFEST: Readonly<Record<string, AssetEntry>> = ASSET_MANIFEST;
 
 function entry(path: AssetPath): AssetEntry {
-    const found = MANIFEST[path];
-    if (found === undefined) {
+    const found = Option.fromNullishOr(MANIFEST[path]);
+
+    if (Option.isNone(found)) {
         throw new Error(
             `Unknown asset ${String(path)}: run \`bun run generate\` in packages/assets`,
         );
     }
-    return found;
+
+    return found.value;
 }
 
 /** Content-addressed object key, e.g. `brand/logo.a1b2c3d4.png`. */
@@ -47,11 +52,13 @@ export function assetSrc(path: AssetPath): string {
 
 export function assetDimensions(path: AssetPath): AssetDimensions {
     const { width, height } = entry(path);
+
     return { width, height };
 }
 
 export function assetImageProps(path: AssetPath): AssetImageProps {
     const { key, width, height } = entry(path);
+
     return { src: `/${key.split("/").map(encodeURIComponent).join("/")}`, width, height };
 }
 
@@ -81,22 +88,23 @@ export function assetHost(hostOrOrigin: string): string {
 }
 
 /**
- * Narrow an arbitrary string — a content frontmatter field, a CMS value — to a
- * manifest path. Returns `undefined` for anything the manifest does not have,
- * which is also how a call site stays typecheckable while the manifest is empty.
+ * A manifest path decoded from an arbitrary string — a content frontmatter
+ * field, a CMS value — with an optional leading `/`. Decoding is also how a
+ * call site stays typecheckable while the manifest is empty.
  */
-export function resolveAssetPath(value: string): AssetPath | undefined {
-    const path = value.startsWith("/") ? value.slice(1) : value;
-    if (!Object.hasOwn(ASSET_MANIFEST, path)) return undefined;
-    // SAFETY: the own-key check establishes path as a manifest key.
-    return path as AssetPath;
-}
+const AssetPathFromString = Schema.String.pipe(
+    Schema.decodeTo(
+        Schema.String.pipe(
+            Schema.refine((path): path is AssetPath => Object.hasOwn(ASSET_MANIFEST, path), {
+                message: "Unknown asset: add it under packages/assets/images/",
+            }),
+        ),
+        SchemaTransformation.transform({
+            decode: (value) => value.replace(/^\//u, ""),
+            encode: (path) => path,
+        }),
+    ),
+);
 
-/** Same lookup, but a missing asset is a bug rather than an omitted image. */
-export function requireAssetPath(value: string): AssetPath {
-    const path = resolveAssetPath(value);
-    if (path === undefined) {
-        throw new Error(`Unknown asset ${value}: add it under packages/assets/images/`);
-    }
-    return path;
-}
+/** A missing asset is a bug rather than an omitted image, so it throws. */
+export const requireAssetPath = Schema.decodeSync(AssetPathFromString);

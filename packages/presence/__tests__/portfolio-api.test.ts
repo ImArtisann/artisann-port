@@ -10,18 +10,27 @@ import {
 } from "@artisann-port/portfolio-domain/content";
 import { SiteContentAggregate } from "@artisann-port/portfolio-domain/content/site-content.aggregate";
 import { SITE_CONTENT_ID } from "@artisann-port/portfolio-domain/content/site-content.id";
-import { NoteReview } from "@artisann-port/portfolio-domain/notes/note-review.aggregate";
+import {
+    ApprovedNote,
+    NoteReview,
+} from "@artisann-port/portfolio-domain/notes/note-review.aggregate";
+import { NoteReviewQueued } from "@artisann-port/portfolio-domain/notes/confirm-note-review-queued.command";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as Struct from "effect/Struct";
 import * as TestClock from "effect/testing/TestClock";
 import {
     ContentDocumentUnavailable,
     ContentDocumentStore,
 } from "@artisann-port/portfolio-domain/content/content-document-store";
+import { ApiUnavailable, ContentWriteError } from "../src/api-errors.ts";
 import { ContentWriterResult, ContentWriterState } from "../src/content-writer.ts";
 import { PortfolioMigrationStatus } from "../src/content-migration-service.ts";
-import { ContentMigrationPage } from "../src/content-migration-source.ts";
+import { ContentMigrationFailure, ContentMigrationPage } from "../src/content-migration-source.ts";
+import { HttpRequestFailure } from "../src/http-body.ts";
 import { handlePortfolioHttp } from "../src/http-server.ts";
 import { PhotoUploadReceipt } from "../src/photos-service.ts";
 import { decodeNotePayload } from "../src/notes.ts";
@@ -41,19 +50,23 @@ beforeEach(() => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date(NOW));
 });
+
 afterEach(() => vi.useRealTimers());
 
 function body<A, I>(response: Response, schema: Schema.Codec<A, I>, status = 200) {
     expect(response.status).toBe(status);
+
     return Effect.promise(() => response.json()).pipe(
         Effect.flatMap(Schema.decodeUnknownEffect(schema)),
     );
 }
+
 function write(action: Parameters<typeof ownerRequest>[1], id: string) {
     return ownerRequest("/api/writer/content", action, id).pipe(
         Effect.flatMap((response) => body(response, ContentWriterResult)),
     );
 }
+
 function migration(path: string, input?: Parameters<typeof ownerRequest>[1]) {
     return ownerRequest(`/api/migration/${path}`, input).pipe(
         Effect.flatMap((response) =>
@@ -65,12 +78,14 @@ function migration(path: string, input?: Parameters<typeof ownerRequest>[1]) {
         ),
     );
 }
+
 function publishAtLeast(client: ClientOf<typeof PortfolioApi>, revision: number) {
     return client.PublishedContent.watch(SITE_CONTENT_ID).pipe(
         Stream.filter((snapshot) => snapshot.state !== null && snapshot.state.revision >= revision),
         Stream.runHead,
     );
 }
+
 function activate(waitForPublication: (revision: number) => Effect.Effect<void>) {
     return Effect.gen(function* () {
         yield* migration("prepare", { epoch: EPOCH });
@@ -78,6 +93,7 @@ function activate(waitForPublication: (revision: number) => Effect.Effect<void>)
         yield* waitForPublication(transferred.target.revision);
         const client = yield* PortfolioApi.clientInProcess;
         yield* publishAtLeast(client, transferred.target.revision);
+
         return client;
     });
 }
@@ -114,6 +130,7 @@ it("keeps acknowledged source writes across copy, restart, a racing fence and fo
                 },
             });
             const oldController = world.restartSource();
+
             const copied = yield* write(
                 {
                     action: "replace",
@@ -125,23 +142,30 @@ it("keeps acknowledged source writes across copy, restart, a racing fence and fo
                 },
                 "source-during-copy",
             );
+
             expect(copied.state.revision).toBe(5);
             yield* write(approval(4), "source-during-import");
             const resumed = yield* migration("prepare", { epoch: EPOCH });
             expect(resumed.target.sourceSequence).toBe(0);
             expect(resumed.converged).toBe(false);
+
             const otherEpoch = yield* ownerRequest("/api/migration/prepare", {
                 epoch: `${EPOCH}-other`,
             });
+
             expect(otherEpoch.status).toBe(409);
-            expect(yield* Effect.promise(() => otherEpoch.json())).toEqual({
-                _tag: "ContentMigrationFailure",
-                reason: "conflict",
-            });
+            expect(yield* Effect.promise(() => otherEpoch.json())).toEqual(
+                Struct.pick(new ContentMigrationFailure({ reason: "conflict" }), [
+                    "_tag",
+                    "reason",
+                ]),
+            );
+
             const exported = yield* ownerRequest("/api/migration/export", {
                 after: 0,
                 take: 100,
             }).pipe(Effect.flatMap((response) => body(response, ContentMigrationPage)));
+
             expect(exported.entries.map((entry) => entry.sequence)).toEqual([1, 2, 3, 4]);
             expect(exported.entries[0]?.snapshot).toMatchObject({
                 revision: 5,
@@ -165,9 +189,11 @@ it("keeps acknowledged source writes across copy, restart, a racing fence and fo
                 active: false,
             });
             expect(firstPage.converged).toBe(false);
+
             const sourceRead = yield* publicGet().pipe(
                 Effect.flatMap((response) => body(response, SiteContent)),
             );
+
             expect(sourceRead).toMatchObject({
                 records: { bench: 341, squat: 499, deadlift: 563 },
                 notes: [{ id: noteId(1) }, { id: noteId(4) }],
@@ -189,6 +215,7 @@ it("keeps acknowledged source writes across copy, restart, a racing fence and fo
                     state: { revision: 7, publishedRevision: 7 },
                 });
             };
+
             const raced = yield* ownerRequest("/api/migration/handoff", {});
             // The source moved past the converged sequence: a typed conflict, not an outage.
             expect(raced.status).toBe(409);
@@ -245,8 +272,8 @@ it("keeps acknowledged source writes across copy, restart, a racing fence and fo
             ).toEqual(domainWrite.state.content);
             expect(domainWrite.state.content.updatedAt).toBe("2026-11-12T04:00:00.006Z");
             expect(
-                (yield* world.history("SiteContent", SITE_CONTENT_ID)).filter(
-                    (entry) => entry.event._tag === "VisitorNoteApproved",
+                (yield* world.history("SiteContent", SITE_CONTENT_ID)).filter((entry) =>
+                    Predicate.isTagged(entry.event, "VisitorNoteApproved"),
                 ),
             ).toHaveLength(1);
         }).pipe(Effect.scoped, Effect.provide(world.layer)),
@@ -255,9 +282,11 @@ it("keeps acknowledged source writes across copy, restart, a racing fence and fo
     await Effect.runPromise(
         Effect.gen(function* () {
             const client = yield* PortfolioApi.clientInProcess;
+
             const restarted = yield* ownerRequest("/api/writer/content").pipe(
                 Effect.flatMap((response) => body(response, ContentWriterState)),
             );
+
             expect(restarted).toMatchObject({
                 revision: 8,
                 publishedRevision: 8,
@@ -278,8 +307,8 @@ it("keeps acknowledged source writes across copy, restart, a racing fence and fo
                 revision: 8,
             });
             const reviews = yield* NoteReview;
-            expect(yield* reviews.state(noteId(2))).toMatchObject({ rejected: true });
-            expect(yield* reviews.state(noteId(3))).toMatchObject({ deleted: true });
+            expect((yield* reviews.state(noteId(2))).finalDecisions).toContain("rejected");
+            expect((yield* reviews.state(noteId(3))).finalDecisions).toContain("deleted");
             expect(yield* client.PublishedContent.get(SITE_CONTENT_ID)).toEqual({
                 content: restarted.content,
                 revision: 8,
@@ -287,6 +316,7 @@ it("keeps acknowledged source writes across copy, restart, a racing fence and fo
             expect(yield* Effect.promise(() => world.source.apply(approval(7)))).toEqual({
                 error: "unavailable",
             });
+
             const edited = yield* write(
                 {
                     action: "replace",
@@ -298,6 +328,7 @@ it("keeps acknowledged source writes across copy, restart, a racing fence and fo
                 },
                 "domain-after-restart",
             );
+
             expect(edited.state).toMatchObject({
                 revision: 9,
                 publishedRevision: 9,
@@ -315,8 +346,11 @@ it("migrates a long decision history in bounded pages and keeps every decision f
     const world = portfolioWorld();
     await Effect.runPromise(
         Effect.gen(function* () {
-            for (let number = 1; number <= 150; number++)
-                yield* write({ action: "reject", id: noteId(number) }, `reject-${number}`);
+            yield* Effect.forEach(
+                Array.from({ length: 150 }, (_, index) => index + 1),
+                (number) => write({ action: "reject", id: noteId(number) }, `reject-${number}`),
+                { discard: true },
+            );
             yield* write(approval(151), "approve-151");
             yield* write({ action: "delete", id: noteId(151) }, "delete-151");
             const prepared = yield* migration("prepare", { epoch: EPOCH });
@@ -332,10 +366,12 @@ it("migrates a long decision history in bounded pages and keeps every decision f
             expect((yield* ownerRequest("/api/migration/handoff", {})).status).toBe(409);
             // Captured after the scan passed its key: only the journal entry carries it.
             yield* write({ action: "reject", id: noteId(0) }, "reject-during-capture");
+
             const exported = yield* ownerRequest("/api/migration/export", {
                 after: 0,
                 take: 100,
             }).pipe(Effect.flatMap((response) => body(response, ContentMigrationPage)));
+
             expect(exported.entries.map((entry) => entry.decision)).toEqual([
                 { id: noteId(0), decision: "rejected" },
             ]);
@@ -346,15 +382,23 @@ it("migrates a long decision history in bounded pages and keeps every decision f
             });
             expect((yield* migration("import", { take: 100 })).converged).toBe(true);
             yield* world.published((yield* migration("handoff", {})).target.revision);
-            for (const [id, outcome] of [
-                [noteId(0), "already-rejected"],
-                [noteId(1), "already-rejected"],
-                [noteId(150), "already-rejected"],
-                [noteId(151), "not-found"],
-            ] as const)
-                expect(
-                    (yield* write(approval(Number.parseInt(id, 16)), `stale-${id}`)).outcome,
-                ).toBe(outcome);
+
+            yield* Effect.forEach(
+                [
+                    [noteId(0), "already-rejected"],
+                    [noteId(1), "already-rejected"],
+                    [noteId(150), "already-rejected"],
+                    [noteId(151), "not-found"],
+                ] as const,
+                ([id, outcome]) =>
+                    Effect.gen(function* () {
+                        expect(
+                            (yield* write(approval(Number.parseInt(id, 16)), `stale-${id}`))
+                                .outcome,
+                        ).toBe(outcome);
+                    }),
+                { discard: true },
+            );
         }).pipe(Effect.scoped, Effect.provide(world.layer)),
     );
 });
@@ -367,6 +411,7 @@ it("enforces capacity, CAS and note finality after migrating a nearly full appro
         submittedAt: "2026-09-08T03:00:00.000Z",
         approvedAt: "2026-09-08T03:01:00.000Z",
     }));
+
     const world = portfolioWorld({ ...DEFAULT_SITE_CONTENT, notes: existing });
     await Effect.runPromise(
         Effect.gen(function* () {
@@ -381,19 +426,21 @@ it("enforces capacity, CAS and note finality after migrating a nearly full appro
                 submittedAt: "2026-09-08T03:00:00.000Z",
                 approvedAt: NOW,
             });
+
             const capacity = yield* ownerRequest(
                 "/api/writer/content",
                 approval(101),
                 "over-capacity",
             );
+
             expect(capacity.status).toBe(422);
-            expect(yield* Effect.promise(() => capacity.json())).toEqual({
-                _tag: "ContentWriteError",
-                kind: "capacity",
-            });
+            expect(yield* Effect.promise(() => capacity.json())).toEqual(
+                Struct.pick(new ContentWriteError({ kind: "capacity" }), ["_tag", "kind"]),
+            );
             expect(
                 (yield* client.PublishedContent.get(SITE_CONTENT_ID))?.content.notes,
             ).toHaveLength(100);
+
             const stale = yield* ownerRequest(
                 "/api/writer/content",
                 {
@@ -406,37 +453,39 @@ it("enforces capacity, CAS and note finality after migrating a nearly full appro
                 },
                 "stale-cas",
             );
+
             expect(stale.status).toBe(409);
-            expect(yield* Effect.promise(() => stale.json())).toEqual({
-                _tag: "ContentWriteError",
-                kind: "conflict",
-            });
+            expect(yield* Effect.promise(() => stale.json())).toEqual(
+                Struct.pick(new ContentWriteError({ kind: "conflict" }), ["_tag", "kind"]),
+            );
+
             const forged = yield* ownerRequest(
                 "/api/writer/content",
                 { action: "replace", revision: 2, content: { ...full.state.content, notes: [] } },
                 "forged-notes",
             );
+
             expect(forged.status).toBe(422);
-            expect(yield* Effect.promise(() => forged.json())).toEqual({
-                _tag: "ContentWriteError",
-                kind: "validation",
-            });
+            expect(yield* Effect.promise(() => forged.json())).toEqual(
+                Struct.pick(new ContentWriteError({ kind: "validation" }), ["_tag", "kind"]),
+            );
             expect(
                 (yield* write({ action: "reject", id: noteId(100) }, "reject-published")).outcome,
             ).toBe("already-approved");
             expect((yield* write(approval(100), "approval-retry")).outcome).toBe(
                 "already-approved",
             );
+
             const changed = yield* ownerRequest(
                 "/api/writer/content",
                 approval(100, "Changed review payload"),
                 "changed-approval",
             );
+
             expect(changed.status).toBe(422);
-            expect(yield* Effect.promise(() => changed.json())).toEqual({
-                _tag: "ContentWriteError",
-                kind: "validation",
-            });
+            expect(yield* Effect.promise(() => changed.json())).toEqual(
+                Struct.pick(new ContentWriteError({ kind: "validation" }), ["_tag", "kind"]),
+            );
             yield* write({ action: "delete", id: noteId(100) }, "delete-last-slot");
             world.restartSource();
             expect((yield* write(approval(100), "stale-after-delete")).outcome).toBe("not-found");
@@ -458,11 +507,10 @@ it("enforces capacity, CAS and note finality after migrating a nearly full appro
             );
             expect((yield* (yield* SiteContentAggregate).state(SITE_CONTENT_ID)).revision).toBe(4);
             const reviews = yield* NoteReview;
-            expect(yield* reviews.state(noteId(102))).toMatchObject({ rejected: true });
-            expect(yield* reviews.state(noteId(100))).toMatchObject({
-                approval: "approved",
-                deleted: true,
-            });
+            expect((yield* reviews.state(noteId(102))).finalDecisions).toContain("rejected");
+            const published = yield* reviews.state(noteId(100));
+            expect(published.approval).toEqual(ApprovedNote.make({}));
+            expect(published.finalDecisions).toContain("deleted");
             expect(
                 (yield* client.PublishedContent.get(SITE_CONTENT_ID))?.content.notes.at(-1)?.id,
             ).toBe(noteId(101));
@@ -475,20 +523,23 @@ it("returns unavailable for an acknowledged source approval until restart reconc
     await Effect.runPromise(
         Effect.gen(function* () {
             world.kv.failWrites = true;
+
             const refused = yield* ownerRequest(
                 "/api/writer/content",
                 approval(11),
                 "lost-source-publication",
             );
+
             expect(refused.status).toBe(503);
-            expect(yield* Effect.promise(() => refused.json())).toEqual({
-                _tag: "ContentWriteError",
-                kind: "unavailable",
-            });
+            expect(yield* Effect.promise(() => refused.json())).toEqual(
+                Struct.pick(new ContentWriteError({ kind: "unavailable" }), ["_tag", "kind"]),
+            );
             expect((yield* publicGet()).status).toBe(503);
+
             const state = yield* ownerRequest("/api/writer/content").pipe(
                 Effect.flatMap((response) => body(response, ContentWriterState)),
             );
+
             expect(state).toMatchObject({
                 revision: 2,
                 publishedRevision: 1,
@@ -512,19 +563,25 @@ it("returns unavailable for an acknowledged source approval until restart reconc
 it("never lets a timed-out KV publication land after a newer one", async () => {
     const world = portfolioWorld();
     let release = () => {};
+
     const stalled = new Promise<void>((resolve) => {
         release = resolve;
     });
+
     let puts = 0;
     world.kv.put = (key, value) => {
         puts += 1;
+
         const commit = () => {
             world.kv.documents.set(key, value);
         };
+
         if (puts === 1) return stalled.then(commit);
         commit();
+
         return Promise.resolve();
     };
+
     const older = { ...DEFAULT_SITE_CONTENT, updatedAt: "2026-11-12T01:00:00.000Z" };
     const newer = { ...DEFAULT_SITE_CONTENT, updatedAt: "2026-11-12T02:00:00.000Z" };
     await Effect.runPromise(
@@ -545,7 +602,10 @@ it("never lets a timed-out KV publication land after a newer one", async () => {
                     world.kv.documents.get("site-content"),
                 ),
             ).toEqual(newer);
-        }).pipe(Effect.scoped, Effect.provide(world.layer), Effect.provide(TestClock.layer())),
+        }).pipe(
+            Effect.scoped,
+            Effect.provide(world.layer.pipe(Layer.provideMerge(TestClock.layer()))),
+        ),
     );
 });
 
@@ -557,29 +617,34 @@ it("withholds a failed Domain projection, preserves the committed approval and r
             vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
             vi.setSystemTime(new Date(NOW));
             world.kv.failWrites = true;
+
             const pending = yield* ownerRequest(
                 "/api/writer/content",
                 approval(21),
                 "domain-publication-outage",
             ).pipe(Effect.forkChild);
-            for (
-                let attempt = 0;
-                world.memory.control.failures.length === 0 && attempt < 1000;
-                attempt++
-            )
-                yield* Effect.yieldNow;
+
+            let attempt = 0;
+            yield* Effect.whileLoop({
+                while: () => world.memory.control.failures.length === 0 && attempt < 1000,
+                body: () => Effect.yieldNow,
+                step: () => {
+                    attempt++;
+                },
+            });
             expect(world.memory.control.failures.length).toBeGreaterThan(0);
             yield* Effect.promise(() => vi.advanceTimersByTimeAsync(10_010));
             const unavailable = yield* Fiber.join(pending);
             expect(unavailable.status).toBe(503);
-            expect(yield* Effect.promise(() => unavailable.json())).toEqual({
-                _tag: "ApiUnavailable",
-                operation: "content",
-            });
+            expect(yield* Effect.promise(() => unavailable.json())).toEqual(
+                Struct.pick(new ApiUnavailable({ operation: "content" }), ["_tag", "operation"]),
+            );
             expect((yield* publicGet()).status).toBe(503);
+
             const authority = yield* ownerRequest("/api/writer/content").pipe(
                 Effect.flatMap((response) => body(response, ContentWriterState)),
             );
+
             expect(authority).toMatchObject({
                 revision: 2,
                 publishedRevision: 1,
@@ -593,6 +658,7 @@ it("withholds a failed Domain projection, preserves the committed approval and r
             vi.useRealTimers();
             vi.useFakeTimers({ toFake: ["Date"] });
             vi.setSystemTime(new Date(NOW));
+
             const recovered = yield* write(
                 {
                     action: "replace",
@@ -604,6 +670,7 @@ it("withholds a failed Domain projection, preserves the committed approval and r
                 },
                 "projection-recovery-edit",
             );
+
             expect(recovered.state).toMatchObject({
                 revision: 3,
                 publishedRevision: 3,
@@ -621,8 +688,8 @@ it("withholds a failed Domain projection, preserves the committed approval and r
             ]);
             expect(retried.state.revision).toBe(3);
             expect(
-                (yield* world.history("SiteContent", SITE_CONTENT_ID)).filter(
-                    (entry) => entry.event._tag === "VisitorNoteApproved",
+                (yield* world.history("SiteContent", SITE_CONTENT_ID)).filter((entry) =>
+                    Predicate.isTagged(entry.event, "VisitorNoteApproved"),
                 ),
             ).toHaveLength(1);
             expect(yield* client.PublishedContent.get(SITE_CONTENT_ID)).toEqual({
@@ -642,6 +709,7 @@ it("keeps pending and rejected text in private review delivery and refuses publi
         Effect.gen(function* () {
             const client = yield* activate(world.published);
             const privateText = "Private rejected note, never public.";
+
             const submit = () =>
                 handlePortfolioHttp(
                     new Request("https://portfolio.invalid/api/notes", {
@@ -659,11 +727,14 @@ it("keeps pending and rejected text in private review delivery and refuses publi
                         }),
                     }),
                 );
+
             const submission = yield* submit();
             expect(submission.status).toBe(200);
+
             const reviewPosts = () =>
                 world.outgoing.filter((request) => request.url.startsWith("https://discord.com/"))
                     .length;
+
             expect(reviewPosts()).toBe(1);
             // A retry after a lost response is answered from the recorded review, not reposted.
             const retried = yield* submit();
@@ -673,10 +744,12 @@ it("keeps pending and rejected text in private review delivery and refuses publi
                 id: noteId(201),
             });
             expect(reviewPosts()).toBe(1);
+
             const review = world.outgoing.find((request) =>
                 request.url.startsWith("https://discord.com/"),
             );
-            const delivered = Schema.decodeUnknownSync(
+
+            const delivered = yield* Schema.decodeEffect(
                 Schema.fromJsonString(
                     Schema.Struct({
                         embeds: Schema.Array(
@@ -685,7 +758,8 @@ it("keeps pending and rejected text in private review delivery and refuses publi
                     }),
                 ),
             )(review?.body ?? "");
-            expect(decodeNotePayload(delivered.embeds[0]?.footer.text ?? "")).toMatchObject({
+
+            expect(yield* decodeNotePayload(delivered.embeds[0]?.footer.text ?? "")).toMatchObject({
                 id: noteId(201),
                 name: "Private visitor",
                 body: privateText,
@@ -693,29 +767,37 @@ it("keeps pending and rejected text in private review delivery and refuses publi
                 submittedAt: NOW,
             });
             const queued = yield* world.history("NoteReview", noteId(201));
-            expect(queued.map((entry) => entry.event)).toEqual([{ _tag: "NoteReviewQueued" }]);
+            expect(queued.map((entry) => entry.event)).toEqual([new NoteReviewQueued()]);
             expect(
                 JSON.stringify(yield* client.PublishedContent.get(SITE_CONTENT_ID)),
             ).not.toContain(privateText);
             yield* write({ action: "reject", id: noteId(201) }, "reject-private-review");
             const decisions = yield* world.history("NoteReview", noteId(201));
             expect(decisions.map((entry) => entry.event._tag)).toContain("NoteRejected");
+
             const events = [
                 ...decisions,
                 ...(yield* world.history("SiteContent", SITE_CONTENT_ID)),
             ];
+
             expect(JSON.stringify(events)).not.toContain(privateText);
             expect(JSON.stringify(events)).not.toContain("Private visitor");
             expect(world.kv.writes.every((entry) => !entry.value.includes(privateText))).toBe(true);
             expect(
-                yield* client.PublishedContent.list(SITE_CONTENT_ID).pipe(Effect.flip),
-            ).toMatchObject({ _tag: "ContentHistoryPrivate" });
-            expect(
-                yield* client.PublishedContent.events(SITE_CONTENT_ID).pipe(
-                    Stream.runHead,
-                    Effect.flip,
+                Predicate.isTagged(
+                    yield* client.PublishedContent.list(SITE_CONTENT_ID).pipe(Effect.flip),
+                    "ContentHistoryPrivate",
                 ),
-            ).toMatchObject({ _tag: "ContentHistoryPrivate" });
+            ).toBe(true);
+            expect(
+                Predicate.isTagged(
+                    yield* client.PublishedContent.events(SITE_CONTENT_ID).pipe(
+                        Stream.runHead,
+                        Effect.flip,
+                    ),
+                    "ContentHistoryPrivate",
+                ),
+            ).toBe(true);
             const publicSnapshot = yield* client.PublishedContent.snapshot(SITE_CONTENT_ID);
             expect(publicSnapshot.state).toEqual({ content: DEFAULT_SITE_CONTENT, revision: 1 });
             expect(
@@ -742,6 +824,7 @@ describe("HTTP guards and permanent binary photo route", () => {
                 put: async () => undefined,
             },
         });
+
         try {
             await Effect.runPromise(
                 Effect.gen(function* () {
@@ -764,67 +847,89 @@ describe("HTTP guards and permanent binary photo route", () => {
         const world = portfolioWorld();
         await Effect.runPromise(
             Effect.gen(function* () {
-                for (const [path, headers, expected] of [
-                    ["/api/writer/content", { "x-command-id": "untrusted" }, 401],
-                    ["/api/migration/prepare", { authorization: "Bearer incorrect" }, 401],
+                yield* Effect.forEach(
                     [
-                        "/api/writer/photos?tag=cats&key=cats/12345678901234567.webp",
-                        { authorization: "Bearer incorrect" },
-                        401,
-                    ],
-                    ["/api/notes", { origin: "https://attacker.invalid" }, 403],
-                ] as const) {
-                    let reads = 0;
-                    const request = new Request(`https://portfolio.invalid${path}`, {
-                        method: "POST",
-                        headers,
-                        body: new ReadableStream<Uint8Array>(
-                            {
-                                pull(controller) {
-                                    reads++;
-                                    controller.enqueue(new Uint8Array([0]));
-                                },
-                            },
-                            { highWaterMark: 0 },
-                        ),
-                        duplex: "half",
-                    });
-                    const response = yield* handlePortfolioHttp(request);
-                    expect(response.status).toBe(expected);
-                    expect(reads).toBe(0);
-                    expect(response.headers.get("access-control-allow-origin")).toBeNull();
-                    yield* Effect.promise(() => request.body?.cancel() ?? Promise.resolve());
-                }
-                for (const [path, maximum, headers] of [
-                    [
-                        "/api/writer/content",
-                        1_048_576,
-                        { authorization: `Bearer ${TOKEN}`, "x-command-id": "oversized-content" },
-                    ],
-                    ["/api/migration/prepare", 8 * 1024, { authorization: `Bearer ${TOKEN}` }],
-                    ["/api/notes", 8 * 1024, { origin: ORIGIN }],
-                    [
-                        "/api/writer/photos?tag=cats&key=cats/12345678901234567.webp",
-                        32 * 1024 * 1024,
-                        {
-                            authorization: `Bearer ${TOKEN}`,
-                            "x-photo-operation-id": "oversized-photo",
-                        },
-                    ],
-                ] as const) {
-                    const response = yield* handlePortfolioHttp(
-                        new Request(`https://portfolio.invalid${path}`, {
-                            method: "POST",
-                            headers: { ...headers, "content-length": "1" },
-                            body: new Uint8Array(maximum + 1),
+                        ["/api/writer/content", { "x-command-id": "untrusted" }, 401],
+                        ["/api/migration/prepare", { authorization: "Bearer incorrect" }, 401],
+                        [
+                            "/api/writer/photos?tag=cats&key=cats/12345678901234567.webp",
+                            { authorization: "Bearer incorrect" },
+                            401,
+                        ],
+                        ["/api/notes", { origin: "https://attacker.invalid" }, 403],
+                    ] as const,
+                    ([path, headers, expected]) =>
+                        Effect.gen(function* () {
+                            let reads = 0;
+
+                            const request = new Request(`https://portfolio.invalid${path}`, {
+                                method: "POST",
+                                headers,
+                                body: new ReadableStream<Uint8Array>(
+                                    {
+                                        pull(controller) {
+                                            reads++;
+                                            controller.enqueue(new Uint8Array([0]));
+                                        },
+                                    },
+                                    { highWaterMark: 0 },
+                                ),
+                                duplex: "half",
+                            });
+
+                            const response = yield* handlePortfolioHttp(request);
+                            expect(response.status).toBe(expected);
+                            expect(reads).toBe(0);
+                            expect(response.headers.get("access-control-allow-origin")).toBeNull();
+                            yield* Effect.promise(
+                                () => request.body?.cancel() ?? Promise.resolve(),
+                            );
                         }),
-                    );
-                    expect(response.status).toBe(413);
-                    expect(yield* Effect.promise(() => response.json())).toEqual({
-                        _tag: "HttpRequestFailure",
-                        code: "BodyTooLarge",
-                    });
-                }
+                    { discard: true },
+                );
+
+                yield* Effect.forEach(
+                    [
+                        [
+                            "/api/writer/content",
+                            1_048_576,
+                            {
+                                authorization: `Bearer ${TOKEN}`,
+                                "x-command-id": "oversized-content",
+                            },
+                        ],
+                        ["/api/migration/prepare", 8 * 1024, { authorization: `Bearer ${TOKEN}` }],
+                        ["/api/notes", 8 * 1024, { origin: ORIGIN }],
+                        [
+                            "/api/writer/photos?tag=cats&key=cats/12345678901234567.webp",
+                            32 * 1024 * 1024,
+                            {
+                                authorization: `Bearer ${TOKEN}`,
+                                "x-photo-operation-id": "oversized-photo",
+                            },
+                        ],
+                    ] as const,
+                    ([path, maximum, headers]) =>
+                        Effect.gen(function* () {
+                            const response = yield* handlePortfolioHttp(
+                                new Request(`https://portfolio.invalid${path}`, {
+                                    method: "POST",
+                                    headers: { ...headers, "content-length": "1" },
+                                    body: new Uint8Array(maximum + 1),
+                                }),
+                            );
+
+                            expect(response.status).toBe(413);
+                            expect(yield* Effect.promise(() => response.json())).toEqual(
+                                Struct.pick(
+                                    new HttpRequestFailure({ status: 413, code: "BodyTooLarge" }),
+                                    ["_tag", "code"],
+                                ),
+                            );
+                        }),
+                    { discard: true },
+                );
+
                 expect(world.photos.puts).toBe(0);
                 expect(world.outgoing).toEqual([]);
                 expect(yield* Effect.promise(() => world.source.getState())).toMatchObject({
@@ -859,6 +964,7 @@ describe("HTTP guards and permanent binary photo route", () => {
                             },
                         ),
                     );
+
                 const missingIdentity = yield* handlePortfolioHttp(
                     new Request(`https://portfolio.invalid/api/writer/photos?tag=cats&key=${key}`, {
                         method: "POST",
@@ -866,7 +972,9 @@ describe("HTTP guards and permanent binary photo route", () => {
                         body: bytes,
                     }),
                 );
+
                 expect(missingIdentity.status).toBe(400);
+
                 const invalidActor = yield* handlePortfolioHttp(
                     new Request(`https://portfolio.invalid/api/writer/photos?tag=cats&key=${key}`, {
                         method: "POST",
@@ -878,11 +986,14 @@ describe("HTTP guards and permanent binary photo route", () => {
                         body: bytes,
                     }),
                 );
+
                 expect(invalidActor.status).toBe(400);
                 expect(world.photos.puts).toBe(0);
+
                 const receipt = yield* upload("http-photo-upload").pipe(
                     Effect.flatMap((response) => body(response, PhotoUploadReceipt, 201)),
                 );
+
                 expect(receipt).toEqual({
                     key,
                     url: `https://assets.artisann.dev/${key}`,
@@ -916,6 +1027,7 @@ describe("HTTP guards and permanent binary photo route", () => {
                 });
                 expect((yield* upload("http-photo-collision")).status).toBe(409);
                 expect(world.photos.puts).toBe(1);
+
                 const remove = (id: string, etag: string, expectedUpload: string) =>
                     handlePortfolioHttp(
                         new Request(`https://portfolio.invalid/api/writer/photos?key=${key}`, {
@@ -929,6 +1041,7 @@ describe("HTTP guards and permanent binary photo route", () => {
                             },
                         }),
                     );
+
                 expect(
                     (yield* remove("wrong-object-delete", "stale-etag", "http-photo-upload"))
                         .status,
@@ -937,11 +1050,13 @@ describe("HTTP guards and permanent binary photo route", () => {
                     (yield* remove("wrong-upload-delete", receipt.etag, "another-upload")).status,
                 ).toBe(409);
                 expect(world.photos.deletes).toBe(0);
+
                 const deleted = yield* remove(
                     "http-photo-delete",
                     receipt.etag,
                     "http-photo-upload",
                 );
+
                 expect(deleted.status).toBe(200);
                 expect(world.photos.objects.has(key)).toBe(false);
                 expect(world.photos.deletes).toBe(1);
@@ -952,6 +1067,7 @@ describe("HTTP guards and permanent binary photo route", () => {
                 ).toEqual({ tag: "cats", photos: [], nextCursor: null });
                 const maximum = new Uint8Array(32 * 1024 * 1024);
                 maximum.set(bytes);
+
                 const atCapacity = yield* handlePortfolioHttp(
                     new Request(`https://portfolio.invalid/api/writer/photos?tag=cats&key=${key}`, {
                         method: "POST",
@@ -965,6 +1081,7 @@ describe("HTTP guards and permanent binary photo route", () => {
                         body: maximum,
                     }),
                 );
+
                 expect(atCapacity.status).toBe(201);
                 expect(world.photos.objects.get(key)?.bytes.byteLength).toBe(32 * 1024 * 1024);
                 expect(world.photos.puts).toBe(2);

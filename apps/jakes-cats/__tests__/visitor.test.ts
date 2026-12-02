@@ -1,37 +1,44 @@
 import { describe, expect, it } from "vite-plus/test";
-import { clientKey, resolveVisitor } from "../src/server/visitor.ts";
+import * as Option from "effect/Option";
+import { clientKey, readOrMintVisitor } from "../src/server/visitor.ts";
 
 const KNOWN_ID = "0123456789abcdef0123456789abcdef";
+
 describe("native visitor cookie boundary", () => {
     it("mints a private cookie and reuses its identity on the next request", () => {
-        const first = resolveVisitor(new Request("https://jakes.cat/api/deck"));
+        const first = readOrMintVisitor(new Request("https://jakes.cat/api/deck"));
+        const cookie = Option.getOrThrow(first.cookie);
         expect(first.id).toMatch(/^[0-9a-f]{32}$/u);
-        expect(first.cookie).toContain("HttpOnly");
-        expect(first.cookie).toContain("SameSite=Lax");
-        expect(first.cookie).toContain("Secure");
-        expect(first.cookie).toContain("Max-Age=31536000");
-        const second = resolveVisitor(
+        expect(cookie).toContain("HttpOnly");
+        expect(cookie).toContain("SameSite=Lax");
+        expect(cookie).toContain("Secure");
+        expect(cookie).toContain("Max-Age=31536000");
+
+        const second = readOrMintVisitor(
             new Request("https://jakes.cat/api/hearts", {
-                headers: { cookie: first.cookie ?? "" },
+                headers: { cookie },
             }),
         );
-        expect(second).toEqual({ id: first.id, cookie: null });
+
+        expect(second).toEqual({ id: first.id, cookie: Option.none() });
     });
     it("preserves existing identities and replaces malformed cookies", () => {
         expect(
-            resolveVisitor(
+            readOrMintVisitor(
                 new Request("https://jakes.cat/api/top", {
                     headers: { cookie: `other=x; jc_visitor=${KNOWN_ID}` },
                 }),
             ),
-        ).toEqual({ id: KNOWN_ID, cookie: null });
-        const invalid = resolveVisitor(
+        ).toEqual({ id: KNOWN_ID, cookie: Option.none() });
+
+        const invalid = readOrMintVisitor(
             new Request("http://localhost/api/deck", {
                 headers: { cookie: "jc_visitor=not-valid" },
             }),
         );
+
         expect(invalid.id).toMatch(/^[0-9a-f]{32}$/u);
-        expect(invalid.cookie).not.toContain("Secure");
+        expect(Option.getOrThrow(invalid.cookie)).not.toContain("Secure");
     });
     it("buckets by the trusted edge header, never user supplied forwarded headers", () => {
         expect(

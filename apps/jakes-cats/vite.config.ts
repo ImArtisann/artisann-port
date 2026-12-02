@@ -1,64 +1,59 @@
+import { rmSync } from "node:fs";
+import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { plugin as htmlServer } from "effect/ui/html/HtmlServerVite";
 import tailwindcss from "@tailwindcss/vite";
-import { foldkit } from "@foldkit/vite-plugin";
 import { defineConfig } from "vite";
 
-const workerInput = { fetch: fileURLToPath(new URL("./src/worker.ts", import.meta.url)) };
+const root = fileURLToPath(new URL(".", import.meta.url));
+
+const CLIENT_OUT_DIR = "dist/client";
+
+/**
+ * Effect UI's server rendering, which fills `index.html` from `src/entry.server.ts`. Under Alchemy
+ * the Worker answers every page in dev, so the plugin keeps the document template but leaves the
+ * requests to the Worker.
+ */
+const pages = () => {
+    const plugin = htmlServer({ entry: "/src/entry.server.ts" });
+
+    if (process.env.ALCHEMY_CLOUDFLARE_VITE_INJECTED !== "1") return plugin;
+
+    return {
+        ...plugin,
+        configureServer: (server: Parameters<typeof plugin.configureServer>[0]) => {
+            plugin.configureServer(server);
+        },
+    };
+};
 
 export default defineConfig({
-    // Cloudflare reads the entry before post-plugin config runs to claim the dev SSR environment.
-    environments: {
-        ssr: { build: { rolldownOptions: { input: workerInput } } },
+    builder: {
+        // The plugin builds the client and its own server bundle first; the Worker bundles the same
+        // page router with the built `index.html`.
+        buildApp: async (builder) => {
+            const { worker } = builder.environments;
+
+            if (worker === undefined)
+                throw new Error("vite.config.ts defines no worker environment");
+
+            await builder.build(worker);
+            // The Worker renders `/` per request; a static `index.html` would answer it instead.
+            rmSync(resolve(root, CLIENT_OUT_DIR, "index.html"));
+        },
     },
-    plugins: [
-        tailwindcss(),
-        foldkit({
-            ssr: {
-                clientEntry: "/src/entry.ts",
-                serverEntry: "/src/entry.server.ts",
-                build: true,
-            },
-        }),
-        {
-            // Foldkit generates this entry only for builds; native dev uses the same public renderer.
-            name: "cats:native-dev",
-            apply: "serve",
-            resolveId(id) {
-                return id === "virtual:foldkit/fetch" ? "\0cats:native-dev" : undefined;
-            },
-            load(id) {
-                if (id !== "\0cats:native-dev") return;
-                return `
-                    import { handleRequest } from "foldkit/experimental/server";
-                    import { renderPage, renderDocument } from "/src/entry.server.ts";
-                    export default {
-                        fetch: (request) => handleRequest(request, {
-                            renderPage,
-                            renderDocument: (application) => renderDocument(application, {
-                                entryScript: "/src/entry.ts",
-                                stylesheets: ["/src/styles.css"],
-                                modulePreloads: [],
-                            }).replace("</head>", '<script type="module" src="/@vite/client"></script></head>'),
-                        }),
-                    };
-                `;
+    environments: {
+        client: { build: { outDir: CLIENT_OUT_DIR } },
+        // Alchemy deploys this environment (`viteEnvironments.entry` in alchemy.run.ts).
+        worker: {
+            consumer: "server",
+            resolve: { noExternal: true },
+            build: {
+                ssr: true,
+                outDir: "dist/worker",
+                rolldownOptions: { input: { index: resolve(root, "src/worker.ts") } },
             },
         },
-        {
-            name: "cats:native-worker",
-            enforce: "post",
-            config: () => ({
-                environments: {
-                    ssr: {
-                        build: {
-                            rolldownOptions: {
-                                input: workerInput,
-                            },
-                        },
-                    },
-                },
-            }),
-        },
-    ],
-    build: { rolldownOptions: { external: ["cloudflare:workers"] } },
+    },
+    plugins: [tailwindcss(), pages()],
 });

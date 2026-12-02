@@ -12,15 +12,21 @@ import { PresenceLive } from "./presence-service.ts";
 import { GithubLive } from "./github.ts";
 import { NotesLive } from "./notes-service.ts";
 import { WeatherLive } from "./weather-service.ts";
+import { WriterAuthorization } from "./writer-authorization.ts";
 
 const NativeCapabilities = Layer.mergeAll(
     NativePortfolioBindingsLive,
+    WriterAuthorization.layer,
     FetchHttpClient.layer,
     DomainCloudflare.layerDurableObjects(),
 );
+
 const ContentStorage = KvContentDocumentsLive.pipe(Layer.provideMerge(NativeCapabilities));
+
 const HostedPortfolio = Portfolio.layer(PortfolioHandlers).pipe(Layer.provideMerge(ContentStorage));
+
 const PhotoWorkflows = PhotoDomainLive.pipe(Layer.provideMerge(HostedPortfolio));
+
 export const PortfolioLive = Layer.mergeAll(
     CmsContentLive,
     PortfolioMigrationLive,

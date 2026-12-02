@@ -1,13 +1,12 @@
+import * as Option from "effect/Option";
 import * as React from "react";
+import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import {
-    Dialog,
-    DialogClose,
     DialogContent,
     DialogDescription,
     DialogFooter,
     DialogHeader,
     DialogTitle,
-    DialogTrigger,
 } from "@artisann-port/ui/components/dialog";
 import {
     Drawer,
@@ -36,19 +35,23 @@ interface ResponsiveDialogClassNames {
 
 interface ResponsiveDialogContextValue {
     readonly isDesktop: boolean;
-    readonly classNames: ResponsiveDialogClassNames | undefined;
+    readonly classNames: ResponsiveDialogClassNames;
 }
 
-const ResponsiveDialogContext = React.createContext<ResponsiveDialogContextValue | null>(null);
+const ResponsiveDialogContext = React.createContext<Option.Option<ResponsiveDialogContextValue>>(
+    Option.none(),
+);
 
 function useResponsiveDialogContext() {
     const context = React.useContext(ResponsiveDialogContext);
-    if (context === null) {
+
+    if (Option.isNone(context)) {
         throw new Error(
             "ResponsiveDialog subcomponents must be rendered inside <ResponsiveDialog>",
         );
     }
-    return context;
+
+    return context.value;
 }
 
 export interface ResponsiveDialogProps {
@@ -124,14 +127,18 @@ export function ResponsiveDialog({
     );
 
     return (
-        <ResponsiveDialogContext.Provider value={{ isDesktop, classNames }}>
+        <ResponsiveDialogContext.Provider
+            value={Option.some({ isDesktop, classNames: classNames ?? {} })}
+        >
             {isDesktop ? (
-                <Dialog open={open} onOpenChange={onOpenChange}>
-                    {triggerHost(<DialogTrigger render={trigger} />)}
+                <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
+                    {triggerHost(
+                        <DialogPrimitive.Trigger data-slot="dialog-trigger" render={trigger} />,
+                    )}
                     <DialogContent className={cn(className, classNames?.content)}>
                         {body}
                     </DialogContent>
-                </Dialog>
+                </DialogPrimitive.Root>
             ) : (
                 <Drawer open={open} onOpenChange={onOpenChange}>
                     {triggerHost(<DrawerTrigger render={trigger} />)}
@@ -153,11 +160,16 @@ export function ResponsiveDialogFooter({
 }) {
     const { isDesktop, classNames } = useResponsiveDialogContext();
     const Footer = isDesktop ? DialogFooter : DrawerFooter;
-    return <Footer className={cn(className, classNames?.footer)}>{children}</Footer>;
+
+    return <Footer className={cn(className, classNames.footer)}>{children}</Footer>;
 }
 
 export function ResponsiveClose({ children }: { readonly children: React.ReactElement }) {
     const { isDesktop } = useResponsiveDialogContext();
-    const Close = isDesktop ? DialogClose : DrawerClose;
-    return <Close render={children} />;
+
+    return isDesktop ? (
+        <DialogPrimitive.Close data-slot="dialog-close" render={children} />
+    ) : (
+        <DrawerClose render={children} />
+    );
 }
