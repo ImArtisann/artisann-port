@@ -17,14 +17,17 @@ export class ApiError extends Schema.TaggedError<ApiError, { readonly brand: uni
     },
 ) {}
 
-/** `POST /api/notes` through `client`, decoding the answer once its status is 2xx. */
-export const postNote = (client: HttpClient.HttpClient, submission: NoteSubmission) =>
-    HttpClientRequest.post("/api/notes").pipe(
-        HttpClientRequest.bodyJson(submission),
-        Effect.flatMap(client.execute),
-        Effect.flatMap(HttpClientResponse.filterStatusOk),
-        Effect.flatMap(HttpClientResponse.schemaBodyJson(NoteSubmissionAccepted)),
-        Effect.timeout("15 seconds"),
-        Effect.mapError((cause) => new ApiError({ operation: "notes", cause })),
-        Effect.withSpan("postNote"),
-    );
+/** `POST /api/notes` through the provided client, decoding the answer once its status is 2xx. */
+export const notePoster = Effect.map(
+    HttpClient.HttpClient,
+    (client) => (submission: NoteSubmission) =>
+        HttpClientRequest.post("/api/notes").pipe(
+            HttpClientRequest.bodyJson(submission),
+            Effect.flatMap(client.execute),
+            Effect.flatMap(HttpClientResponse.filterStatusOk),
+            Effect.flatMap(HttpClientResponse.schemaBodyJson(NoteSubmissionAccepted)),
+            Effect.timeout("15 seconds"),
+            Effect.mapError((cause) => new ApiError({ operation: "notes", cause })),
+            Effect.withSpan("postNote"),
+        ),
+);

@@ -20,8 +20,7 @@ import {
 import { Command, Subscription, UiSchema, UiStruct } from "effect/ui";
 import { Html, HtmlSubscription } from "effect/ui/html";
 import { DateTime, Effect, Option, Random, Schema, Stream } from "effect";
-import * as HttpClient from "effect/http/HttpClient";
-import { postNote } from "../../lib/api-client.ts";
+import { notePoster } from "../../lib/api-client.ts";
 import { reconcileOrder } from "../../lib/shuffle.ts";
 
 const LOCAL_NOTES_KEY = "artisann:visitor-notes";
@@ -236,20 +235,23 @@ export const PrepareSubmission = Command.make(
         ),
 );
 
-/** Sends one note; only an answer that accepts this very note succeeds. */
+/**
+ * Sends one note, validates that the answer accepts this very note, and maps the outcome to a
+ * provider message, logging and narrowing any failure to `FailedSubmitNote`.
+ */
 export class SubmitNote extends Command.Service<SubmitNote>()("notes/SubmitNote", {
     args: { submission: NoteSubmission },
     success: NotesProviderMessage,
 }) {
     static readonly layer = this.toLayer(
         Effect.gen(function* () {
-            const client = yield* HttpClient.HttpClient;
+            const postNote = yield* notePoster;
 
             return ({ submission }) =>
                 Effect.gen(function* () {
                     const submittedAt = DateTime.formatIso(yield* DateTime.now);
 
-                    return yield* postNote(client, submission).pipe(
+                    return yield* postNote(submission).pipe(
                         Effect.tapError((error) =>
                             Effect.logWarning("The note submission failed", { error: error._tag }),
                         ),

@@ -14,13 +14,14 @@ export type AppRoute = typeof AppRoute.Type;
 
 /**
  * The route of a URL path, read the same way by the Worker and the browser. Cats pages read no
- * search, so the search plays no part, as before the port. A path no route parses, such as one
- * with a malformed escape, gets the 404.
+ * search, so the search plays no part, as before the port. `AppRoute.parse` returns no route,
+ * rather than an error, for a path such as one with a malformed escape; that path is the 404 page.
  */
 export const resolveAppUrl = (pathname: string): AppRoute =>
-    Option.getOrElse(AppRoute.parse(pathname), () =>
-        AppRoute.NotFound({ params: { "*": pathname.slice(1) } }),
-    );
+    Option.match(AppRoute.parse(pathname), {
+        onNone: () => AppRoute.NotFound({ params: { "*": pathname.slice(1) } }),
+        onSome: (route) => route,
+    });
 
 /**
  * The URL a Router starts on for a path. The Router reads the search too, and resolves
