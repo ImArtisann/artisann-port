@@ -323,12 +323,9 @@ const GalleryDef = Html.component({
 
 type PhotosResult = AsyncResult.AsyncResult<readonly Photo[], ApiError>;
 
-/** One shared empty list, so `deckOf`'s per-list cache keeps its deck while nothing is loaded. */
-const NO_PHOTOS: readonly Photo[] = [];
-
 /** The latest photos, kept through a failed refresh, as the previous gallery kept them. */
 const photosOf = (result: PhotosResult): readonly Photo[] =>
-    AsyncResult.getOrElse(result, () => NO_PHOTOS);
+    AsyncResult.getOrElse(result, (): readonly Photo[] => []);
 
 const deckFor = (model: GalleryModel, result: PhotosResult): PhotoDeck =>
     deckOf(model.order, photosOf(result));

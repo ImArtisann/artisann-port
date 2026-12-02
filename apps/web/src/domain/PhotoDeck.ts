@@ -14,24 +14,8 @@ export interface ReconciledOrder {
     readonly selectedKey: Option.Option<string>;
 }
 
-const decks = new WeakMap<readonly Photo[], WeakMap<readonly string[], PhotoDeck>>();
-
-/**
- * The deck: `order` first, then any photo it doesn't know yet, as fetched. It is cached by
- * both arrays, so animation frames and pointer moves, which change neither, reuse it.
- */
+/** The deck: `order` first, then any photo it doesn't know yet, as fetched. */
 export const deckOf = (order: readonly string[], photos: readonly Photo[]): PhotoDeck => {
-    let byOrder = decks.get(photos);
-
-    if (byOrder === undefined) {
-        byOrder = new WeakMap();
-        decks.set(photos, byOrder);
-    }
-
-    const cached = byOrder.get(order);
-
-    if (cached !== undefined) return cached;
-
     const byKey = new Map(photos.map((photo) => [photo.key, photo]));
     const known = new Set(order);
     const deck: Photo[] = [];
@@ -46,15 +30,7 @@ export const deckOf = (order: readonly string[], photos: readonly Photo[]): Phot
 
     const keys = deck.map(({ key }) => key);
 
-    const built: PhotoDeck = {
-        photos: deck,
-        keys,
-        positions: new Map(keys.map((key, index) => [key, index])),
-    };
-
-    byOrder.set(order, built);
-
-    return built;
+    return { photos: deck, keys, positions: new Map(keys.map((key, index) => [key, index])) };
 };
 
 /** The selected photo's position, or the first photo's when nothing in the deck is selected. */
