@@ -12,12 +12,14 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import type { CatsWorkerEnv } from "../env.ts";
 import { Likes } from "./database.ts";
-import { handleCatsRequest, jsonResponse } from "./http.ts";
-import { authorityMode } from "./hearts-service.ts";
+import { handleCatsRequest } from "./http.ts";
+import { authorityMode, type AuthorityMode } from "./hearts-service.ts";
+import { jsonResponse } from "./json-response.ts";
 import { CatsServerLive } from "./layer.ts";
 import { PhotoIndexLive } from "./photo-index.ts";
 import { readOrMintVisitor } from "./visitor.ts";
@@ -54,6 +56,17 @@ export default class CatsBackend extends Cloudflare.Worker<CatsBackend>()(
             Context.add(PhotoIndex.Progress, yield* PhotoIndex.Progress),
         );
 
+        const countsUnavailable = Effect.sync(() =>
+            HttpServerResponse.fromWeb(jsonResponse({ message: "Hearts unavailable" }, 503)),
+        );
+
+        /** What `/api/domain` answers in each mode: only the Domain authority serves its counts. */
+        const countsView: Readonly<Record<AuthorityMode, typeof publicApi.fetch>> = {
+            source: countsUnavailable,
+            fenced: countsUnavailable,
+            domain: publicApi.fetch,
+        };
+
         return {
             fetch: Effect.gen(function* () {
                 const current = yield* HttpServerRequest.HttpServerRequest;
@@ -63,15 +76,13 @@ export default class CatsBackend extends Cloudflare.Worker<CatsBackend>()(
                 const env = native as CatsWorkerEnv;
                 const path = new URL(request.url).pathname;
 
-                if (path === "/api/domain" || path.startsWith("/api/domain/")) {
-                    const mode = yield* authorityMode(env.LIKES);
-
-                    const response =
-                        mode === "domain"
-                            ? yield* publicApi.fetch
-                            : HttpServerResponse.fromWeb(
-                                  jsonResponse({ message: "Hearts unavailable" }, 503),
-                              );
+                // `/api/domain` and every path below it.
+                if (
+                    Schema.is(Schema.String.check(Schema.isPattern(/^\/api\/domain(?:\/|$)/u)))(
+                        path,
+                    )
+                ) {
+                    const response = yield* countsView[yield* authorityMode(env.LIKES)];
 
                     const visitor = readOrMintVisitor(request);
 

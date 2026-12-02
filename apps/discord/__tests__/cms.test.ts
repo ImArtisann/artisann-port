@@ -42,13 +42,8 @@ import {
     deferredComponentAck,
     deferredEphemeralAck,
 } from "../src/interaction-jobs.ts";
-import {
-    cmsCustomId,
-    handleAppAutocomplete,
-    handleCmsComponent,
-    handleCmsModal,
-    parseCmsCustomId,
-} from "../src/cms.ts";
+import { cmsCustomId, parseCmsCustomId } from "../src/cms-custom-id.ts";
+import { handleAppAutocomplete, handleCmsComponent, handleCmsModal } from "../src/cms.ts";
 import { ApplicationId, ChannelId, GuildId, UserId, WebhookId } from "../src/discord-schema.ts";
 
 // ---------------------------------------------------------------------------

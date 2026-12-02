@@ -3,19 +3,29 @@ import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
 /**
- * Canonical public DNS hostname, never an address literal or local/internal
- * name: lowercase labels whose last one starts with a letter and is not a
- * reserved or special-use suffix.
+ * Syntactically a public DNS name: lowercase labels whose last one starts with
+ * a letter and is not a reserved or special-use suffix, never an address literal.
  */
-export const PublicDnsHostname = Schema.String.check(
+const PublicDnsName = Schema.String.check(
     Schema.isMaxLength(253),
     Schema.isPattern(
         /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?!(?:localhost|local|localdomain|internal|lan|home|corp|onion|test|invalid|example|arpa)$)[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/u,
     ),
-    // The URL parser is the authority on what a browser will treat as this exact host.
-    Schema.makeFilter<string>((host) => URL.parse(`https://${host}`)?.hostname === host, {
-        identifier: "Presence.PublicDnsHostname",
-    }),
+).pipe(Schema.brand("PublicDnsName"));
+
+type PublicDnsName = typeof PublicDnsName.Type;
+
+/**
+ * The URL parser is the authority on what a browser treats as this exact host;
+ * it rejects `xn--` labels that are not valid punycode.
+ */
+function isCanonicalUrlHost(name: PublicDnsName): boolean {
+    return URL.parse(`https://${name}`)?.hostname === name;
+}
+
+/** Canonical public DNS hostname, never an address literal or local/internal name. */
+export const PublicDnsHostname = PublicDnsName.check(
+    Schema.makeFilter(isCanonicalUrlHost, { identifier: "Presence.PublicDnsHostname" }),
 ).pipe(Schema.brand("PublicDnsHostname"));
 
 export type PublicDnsHostname = typeof PublicDnsHostname.Type;

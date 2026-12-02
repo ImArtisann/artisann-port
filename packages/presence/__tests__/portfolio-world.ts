@@ -17,9 +17,12 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { CmsBindings, CmsContentLive } from "../src/cms-service.ts";
 import { KvContentDocumentsLive } from "../src/content-document-store.ts";
-import { ContentWriterController } from "../src/content-writer-object.ts";
+import { ContentWriterBehavior, type ContentWriterHost } from "../src/content-writer-object.ts";
+import type { EffectRunner } from "../src/effect-runner.ts";
 import type {
     ContentWriterAction,
+    ContentWriterEnv,
+    DurableObjectStateLike,
     DurableObjectStorageLike,
     DurableObjectTransactionLike,
 } from "../src/content-writer.ts";
@@ -228,6 +231,17 @@ interface PortfolioFaults {
     beforeFence?: () => Promise<void>;
     failComplete: boolean;
 }
+
+/** The content writer hosted on in-memory storage, as workerd hosts it on a Durable Object. */
+export class ContentWriterController extends ContentWriterBehavior(
+    class implements ContentWriterHost {
+        constructor(
+            readonly writerState: DurableObjectStateLike,
+            readonly writerEnv: ContentWriterEnv,
+            readonly runEffect: EffectRunner,
+        ) {}
+    },
+) {}
 
 export function portfolioWorld(initial: SiteContent = DEFAULT_SITE_CONTENT) {
     const kv = new MemoryKv(initial);

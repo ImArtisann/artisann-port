@@ -1,13 +1,13 @@
 import { Card } from "#components/Card";
 import { CARD_CONTENT } from "#components/Classes";
 import { Icon } from "#components/Icon";
-import {
-    currentSnapshot,
-    type PresenceConnection,
-    type PresenceState,
-} from "../../lib/presence-client.ts";
+import { PresenceState } from "../../lib/presence-client.ts";
 import { LivePresence, presenceOf } from "#queries/LivePresence";
-import type { PresencePlayback, PresenceSong } from "@artisann-port/presence/schema";
+import type {
+    PresencePlayback,
+    PresenceSnapshot,
+    PresenceSong,
+} from "@artisann-port/presence/schema";
 import { Component, UiSchema } from "@effect/ui";
 import { Html } from "@effect/ui/html";
 import { ArrowUpRight01Icon, MusicNote02Icon } from "@hugeicons-pro/core-solid-rounded";
@@ -50,14 +50,6 @@ const SONG_HEADINGS: Record<SongStatus, string> = {
     retained: "Last played",
 };
 
-/** The title while no song is known, by the state of the presence socket. */
-const IDLE_TITLES: Record<PresenceConnection, string> = {
-    connecting: "Checking playback",
-    failed: "Playback unavailable",
-    live: "Between songs",
-    stale: "Between songs",
-};
-
 /** How a current snapshot shows its song, by its playback. */
 const LIVE_SONG_STATUS: Record<PresencePlayback, SongStatus> = {
     playing: "playing",
@@ -82,24 +74,38 @@ interface NowPlaying {
     readonly title: string;
 }
 
-const nowPlaying = (presence: PresenceState): NowPlaying => {
-    const song = Option.fromNullishOr(presence.snapshot?.song);
+/** What the widget shows for `snapshot`'s song as `status`, or `idleTitle` while it has none. */
+const songOf = (
+    snapshot: Option.Option<PresenceSnapshot>,
+    status: SongStatus,
+    idleTitle: string,
+): NowPlaying =>
+    Option.match(
+        Option.flatMapNullishOr(snapshot, ({ song }) => song),
+        {
+            onNone: () => ({
+                song: Option.none(),
+                status: "idle",
+                heading: "Listening",
+                title: idleTitle,
+            }),
+            onSome: (song) => ({
+                song: Option.some(song),
+                status,
+                heading: SONG_HEADINGS[status],
+                title: truncated(song.title),
+            }),
+        },
+    );
 
-    if (Option.isNone(song))
-        return {
-            song: Option.none(),
-            status: "idle",
-            heading: "Listening",
-            title: IDLE_TITLES[presence.connection],
-        };
-
-    const status = Option.match(currentSnapshot(presence), {
-        onNone: (): SongStatus => "retained",
-        onSome: ({ playback }) => LIVE_SONG_STATUS[playback],
-    });
-
-    return { song, status, heading: SONG_HEADINGS[status], title: truncated(song.value.title) };
-};
+/** Only a live snapshot plays; a stale or failed presence retains its last song. */
+const nowPlaying = PresenceState.match({
+    Connecting: () => songOf(Option.none(), "retained", "Checking playback"),
+    Live: ({ snapshot }) =>
+        songOf(Option.some(snapshot), LIVE_SONG_STATUS[snapshot.playback], "Between songs"),
+    Stale: ({ snapshot }) => songOf(Option.some(snapshot), "retained", "Between songs"),
+    Failed: ({ lastKnown }) => songOf(lastKnown, "retained", "Playback unavailable"),
+});
 
 const artworkView = (
     h: Html.H<MusicWidgetMessage>,

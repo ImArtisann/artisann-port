@@ -7,8 +7,11 @@ import { PRESENCE_SNAPSHOT_KEY, PRESENCE_STALE_AFTER_MS } from "../src/config.ts
 import type { PresenceKvBinding } from "../src/store.ts";
 import { UNINITIALIZED_SNAPSHOT } from "../src/schema.ts";
 import type { PresenceSnapshot } from "../src/schema.ts";
+import type { EffectRunner } from "../src/effect-runner.ts";
 import {
-    PresenceController,
+    PresenceBehavior,
+    attachPeer,
+    type PresenceHost,
     type PresenceSocket,
     type PresenceStorage,
 } from "../src/presence-object.ts";
@@ -100,6 +103,19 @@ class BrokenPeer extends Peer {
         throw new Error("socket is gone");
     }
 }
+
+/** The presence authority hosted on in-memory storage, as workerd hosts it on a Durable Object. */
+class PresenceController extends PresenceBehavior(
+    class implements PresenceHost {
+        constructor(
+            readonly presenceStorage: PresenceStorage,
+            readonly legacyPresence: PresenceKvBinding,
+            readonly presencePeers: () => ReadonlyArray<PresenceSocket>,
+            readonly runEffect: EffectRunner,
+            readonly presenceClock: () => number,
+        ) {}
+    },
+) {}
 
 const controller = (
     storage: MemoryStorage,
@@ -238,7 +254,7 @@ describe("PresenceController publication and peers", () => {
         const instance = controller(storage, legacy, () => [peer]);
         let accepted = false;
 
-        const connecting = instance.connect(peer, () => {
+        const connecting = instance[attachPeer](peer, () => {
             accepted = true;
         });
 
@@ -260,7 +276,7 @@ describe("PresenceController liveness authority", () => {
         const legacy = new MemoryKv();
         legacy.values.set(PRESENCE_SNAPSHOT_KEY, encode(snapshot()));
         const peer = new Peer();
-        await controller(storage, legacy).connect(peer, () => undefined);
+        await controller(storage, legacy)[attachPeer](peer, () => undefined);
         expect(storage.alarms).toEqual([now + PRESENCE_STALE_AFTER_MS + 1]);
         await controller(storage, legacy, () => [peer], now + PRESENCE_STALE_AFTER_MS + 1).alarm();
         expect(JSON.parse(peer.messages[1] ?? "null")).toMatchObject({

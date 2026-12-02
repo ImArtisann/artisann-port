@@ -6,10 +6,6 @@ import { Button } from "@artisann-port/ui/components/button";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Cancel01Icon } from "@hugeicons-pro/core-solid-rounded";
 
-function Dialog({ ...props }: DialogPrimitive.Root.Props) {
-    return <DialogPrimitive.Root data-slot="dialog" {...props} />;
-}
-
 function DialogTrigger({ ...props }: DialogPrimitive.Trigger.Props) {
     return <DialogPrimitive.Trigger data-slot="dialog-trigger" {...props} />;
 }
@@ -34,15 +30,14 @@ function DialogContent({ className, children, ...props }: DialogPrimitive.Popup.
                 {...props}
             >
                 {children}
-                <DialogPrimitive.Close
-                    data-slot="dialog-close"
+                <DialogClose
                     render={
                         <Button variant="ghost" className="absolute top-2 right-2" size="icon-sm" />
                     }
                 >
                     <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} />
                     <span className="sr-only">Close</span>
-                </DialogPrimitive.Close>
+                </DialogClose>
             </DialogPrimitive.Popup>
         </DialogPrimitive.Portal>
     );
@@ -73,9 +68,7 @@ function DialogFooter({
         >
             {children}
             {closeLabel !== undefined && (
-                <DialogPrimitive.Close render={<Button variant="outline" />}>
-                    {closeLabel}
-                </DialogPrimitive.Close>
+                <DialogClose render={<Button variant="outline" />}>{closeLabel}</DialogClose>
             )}
         </div>
     );
@@ -105,7 +98,6 @@ function DialogDescription({ className, ...props }: DialogPrimitive.Description.
 }
 
 export {
-    Dialog,
     DialogClose,
     DialogContent,
     DialogDescription,

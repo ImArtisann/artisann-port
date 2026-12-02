@@ -41,48 +41,34 @@ type RowComponent = Extract<SubmissionComponent, { components: readonly unknown[
 /** Leaf modal components: what a Label or an Action Row directly contains. */
 type LeafComponent = LabeledComponent["component"] | RowComponent["components"][number];
 
-function visitLeaf(component: LeafComponent, fields: Map<string, ModalField>): void {
-    if (component.type === TEXT_INPUT) {
-        fields.set(component.custom_id, [component.value]);
-
-        return;
+/**
+ * The fields one component carries, descending into Action Rows and Labels.
+ * Text displays, radio groups, checkboxes and other select kinds carry no
+ * field any of this bot's modals use.
+ */
+const fieldsOf = (
+    component: SubmissionComponent | LeafComponent,
+): ReadonlyArray<readonly [string, ModalField]> => {
+    switch (component.type) {
+        case ACTION_ROW:
+            return component.components.flatMap(fieldsOf);
+        case LABEL:
+            return fieldsOf(component.component);
+        case TEXT_INPUT:
+            return [[component.custom_id, [component.value]]];
+        case STRING_SELECT:
+            return [[component.custom_id, component.values]];
+        default:
+            return [];
     }
-
-    if (component.type === STRING_SELECT) {
-        fields.set(component.custom_id, component.values);
-    }
-    // Radio groups, checkboxes and other select kinds are not used by any of
-    // this bot's modals; their fields are intentionally skipped.
-}
-
-function visitContainer(component: SubmissionComponent, fields: Map<string, ModalField>): void {
-    if (component.type === ACTION_ROW) {
-        const row: RowComponent = component;
-
-        for (const child of row.components) visitLeaf(child, fields);
-
-        return;
-    }
-
-    if (component.type === LABEL) {
-        const label: LabeledComponent = component;
-        visitLeaf(label.component, fields);
-
-        return;
-    }
-    // The remaining member is the text display, which carries no field.
-}
+};
 
 /**
  * Extract every field of a modal submission. Later components with the same
  * `custom_id` win; Discord guarantees unique ids inside one modal.
  */
 export function modalFields(data: Discord.APIModalSubmission): Map<string, ModalField> {
-    const fields = new Map<string, ModalField>();
-
-    for (const component of data.components) visitContainer(component, fields);
-
-    return fields;
+    return new Map(data.components.flatMap(fieldsOf));
 }
 
 /**

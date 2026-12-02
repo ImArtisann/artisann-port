@@ -3,7 +3,12 @@ import { Query } from "@effect/ui";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
 import * as Stream from "effect/Stream";
-import { INITIAL_PRESENCE, PresenceState, presenceStream } from "../lib/presence-client.ts";
+import {
+    INITIAL_PRESENCE,
+    lastKnownSnapshot,
+    PresenceState,
+    presenceStream,
+} from "../lib/presence-client.ts";
 
 /** The native presence socket at the page's `/presence`; it reconnects on its own. */
 export class LivePresence extends Query.StreamService<LivePresence>()("portfolio/LivePresence", {
@@ -24,7 +29,8 @@ export const presenceOf = (result: AsyncResult.AsyncResult<PresenceState>): Pres
     if (AsyncResult.isSuccess(result)) return result.value;
 
     if (!AsyncResult.isFailure(result)) return INITIAL_PRESENCE;
-    const snapshot = Option.flatMapNullishOr(latestValue(result), (state) => state.snapshot);
 
-    return { snapshot: Option.getOrNull(snapshot), connection: "failed" };
+    return PresenceState.cases.Failed.make({
+        lastKnown: Option.flatMap(latestValue(result), lastKnownSnapshot),
+    });
 };

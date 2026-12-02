@@ -5,7 +5,8 @@ import { Story } from "@effect/ui/testing";
 import { Effect, Option } from "effect";
 import { describe, expect, it } from "vite-plus/test";
 
-import { GalleryMessage, GalleryNoDeps } from "../src/gallery/components/Gallery.ts";
+import { GalleryNoDeps } from "../src/gallery/components/Gallery.ts";
+import { GalleryMessage } from "../src/gallery/model.ts";
 import { extra, firstLife, life, lifeKeys, secondLife, thirdLife } from "./gallery-photos.ts";
 
 const shuffleKey = (generation: number, keys: readonly string[]) =>

@@ -10,7 +10,10 @@ import {
 } from "@artisann-port/portfolio-domain/content";
 import { SiteContentAggregate } from "@artisann-port/portfolio-domain/content/site-content.aggregate";
 import { SITE_CONTENT_ID } from "@artisann-port/portfolio-domain/content/site-content.id";
-import { NoteReview } from "@artisann-port/portfolio-domain/notes/note-review.aggregate";
+import {
+    ApprovedNote,
+    NoteReview,
+} from "@artisann-port/portfolio-domain/notes/note-review.aggregate";
 import { NoteReviewQueued } from "@artisann-port/portfolio-domain/notes/confirm-note-review-queued.command";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -304,8 +307,8 @@ it("keeps acknowledged source writes across copy, restart, a racing fence and fo
                 revision: 8,
             });
             const reviews = yield* NoteReview;
-            expect(yield* reviews.state(noteId(2))).toMatchObject({ rejected: true });
-            expect(yield* reviews.state(noteId(3))).toMatchObject({ deleted: true });
+            expect((yield* reviews.state(noteId(2))).finalDecisions).toContain("rejected");
+            expect((yield* reviews.state(noteId(3))).finalDecisions).toContain("deleted");
             expect(yield* client.PublishedContent.get(SITE_CONTENT_ID)).toEqual({
                 content: restarted.content,
                 revision: 8,
@@ -504,11 +507,10 @@ it("enforces capacity, CAS and note finality after migrating a nearly full appro
             );
             expect((yield* (yield* SiteContentAggregate).state(SITE_CONTENT_ID)).revision).toBe(4);
             const reviews = yield* NoteReview;
-            expect(yield* reviews.state(noteId(102))).toMatchObject({ rejected: true });
-            expect(yield* reviews.state(noteId(100))).toMatchObject({
-                approval: "approved",
-                deleted: true,
-            });
+            expect((yield* reviews.state(noteId(102))).finalDecisions).toContain("rejected");
+            const published = yield* reviews.state(noteId(100));
+            expect(published.approval).toEqual(ApprovedNote.make({}));
+            expect(published.finalDecisions).toContain("deleted");
             expect(
                 (yield* client.PublishedContent.get(SITE_CONTENT_ID))?.content.notes.at(-1)?.id,
             ).toBe(noteId(101));

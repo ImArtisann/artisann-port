@@ -13,12 +13,9 @@ import * as UrlParams from "effect/http/UrlParams";
 import { TestClock } from "effect/testing";
 import { describe, expect, it } from "vite-plus/test";
 
-import {
-    Gallery,
-    GalleryMessage,
-    TrackSwipe,
-    TrackVisibility,
-} from "../src/gallery/components/Gallery.ts";
+import { Gallery } from "../src/gallery/components/Gallery.ts";
+import { TrackSwipe, TrackVisibility } from "../src/gallery/gestures.ts";
+import { GalleryMessage } from "../src/gallery/model.ts";
 import { scriptedHttp, unavailable } from "./scripted-http.ts";
 import { extra, life } from "./gallery-photos.ts";
 

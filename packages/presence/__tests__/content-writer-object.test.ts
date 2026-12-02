@@ -18,7 +18,7 @@ import type {
     DurableObjectStateLike,
     DurableObjectStorageLike,
 } from "../src/content-writer.ts";
-import { ContentWriterController } from "../src/content-writer-object.ts";
+import { ContentWriterController } from "./portfolio-world.ts";
 import type { PresenceKvBinding } from "../src/store.ts";
 
 const noteId = (n: number) => n.toString(16).padStart(32, "0");

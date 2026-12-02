@@ -19,14 +19,16 @@
  * The token is the same `CONTENT_WRITER_TOKEN` the presence Worker accepts, so
  * it is never embedded in this bundle.
  */
+import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import { PhotoTag } from "@artisann-port/presence/photos";
-import { MAX_UPLOAD_BYTES } from "#domain/Contracts";
+import { MAX_UPLOAD_BYTES, SITE_PHOTO_TAG } from "#domain/Contracts";
 import { isAuthorized } from "./auth.ts";
 import { capRequestBody, isBodyTooLarge } from "./body-limit.ts";
+import { jsonResponse } from "./json-response.ts";
 import { UploadError, UploadService } from "./upload-service.ts";
 
 /**
@@ -36,20 +38,6 @@ import { UploadError, UploadService } from "./upload-service.ts";
  * the smaller `MAX_UPLOAD_BYTES` cap.
  */
 const MAX_UPLOAD_REQUEST_BYTES = MAX_UPLOAD_BYTES + 64 * 1024;
-
-/** A multipart field that carries bytes rather than text. */
-const decodeUploadFile = Schema.decodeUnknownOption(Schema.instanceOf(File));
-
-/** A JSON answer that is never cached. */
-function jsonResponse(status: number, body: Schema.Json): Response {
-    return new Response(JSON.stringify(body), {
-        status,
-        headers: {
-            "content-type": "application/json; charset=utf-8",
-            "cache-control": "no-store",
-        },
-    });
-}
 
 /**
  * Every refusal a client can act on, the upload's own failures included: `code` is stable,
@@ -89,22 +77,7 @@ const REFUSALS = {
 function refusalResponse(reason: keyof typeof REFUSALS): Response {
     const { status, code, message } = REFUSALS[reason];
 
-    return jsonResponse(status, { error: { code, message } });
-}
-
-/** The file field named `photo`, else the first file field, in form order. */
-function firstFile(form: FormData): Option.Option<File> {
-    const named = Option.fromNullOr(form.get("photo")).pipe(Option.flatMap(decodeUploadFile));
-
-    if (Option.isSome(named)) return named;
-
-    for (const value of form.values()) {
-        const decoded = decodeUploadFile(value);
-
-        if (Option.isSome(decoded)) return decoded;
-    }
-
-    return Option.none();
+    return jsonResponse({ error: { code, message } }, status);
 }
 
 /**
@@ -113,7 +86,9 @@ function firstFile(form: FormData): Option.Option<File> {
  * The multipart parser buffers what it is handed, so the request is capped on
  * its real byte stream before `formData()` reads it — a missing or lying
  * `Content-Length` never widens the ceiling. The file's own bytes are capped
- * downstream as well, on the stream that reaches storage.
+ * downstream as well, on the stream that reaches storage. In a form, the
+ * upload is the file field named `photo`, else the first file field in form
+ * order.
  */
 function readUploadBody(
     request: Request,
@@ -133,7 +108,10 @@ function readUploadBody(
                 new UploadError({ reason: isBodyTooLarge(cause) ? "TooLarge" : "InvalidImage" }),
         });
 
-        const file = firstFile(form);
+        const file = Arr.findFirst(
+            [form.get("photo"), ...form.values()],
+            Schema.is(Schema.instanceOf(File)),
+        );
 
         if (Option.isNone(file)) return yield* new UploadError({ reason: "InvalidImage" });
 
@@ -148,11 +126,16 @@ export function uploadRoute(
     return Effect.gen(function* () {
         if (!isAuthorized(request, token)) return refusalResponse("Unauthorized");
 
-        if (Number(request.headers.get("content-length") ?? "0") > MAX_UPLOAD_REQUEST_BYTES)
-            return yield* new UploadError({ reason: "TooLarge" });
+        const declaresOversizedBody = Option.isSome(
+            Schema.decodeUnknownOption(
+                Schema.FiniteFromString.check(Schema.isGreaterThan(MAX_UPLOAD_REQUEST_BYTES)),
+            )(request.headers.get("content-length")),
+        );
+
+        if (declaresOversizedBody) return yield* new UploadError({ reason: "TooLarge" });
 
         const tag = Schema.decodeUnknownOption(PhotoTag)(
-            new URL(request.url).searchParams.get("tag") ?? "cats",
+            new URL(request.url).searchParams.get("tag") ?? SITE_PHOTO_TAG,
         );
 
         if (Option.isNone(tag)) return refusalResponse("InvalidTag");
@@ -161,7 +144,7 @@ export function uploadRoute(
         const body = yield* readUploadBody(request);
         const stored = yield* uploads.upload(tag.value, body);
 
-        return jsonResponse(201, stored);
+        return jsonResponse(stored, 201);
     }).pipe(
         Effect.catchTag("Upload.Error", (error) => Effect.succeed(refusalResponse(error.reason))),
     );

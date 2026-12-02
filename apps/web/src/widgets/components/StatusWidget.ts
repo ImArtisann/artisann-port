@@ -1,28 +1,40 @@
 import { Card } from "#components/Card";
 import { CARD_CONTENT, CARD_HEADER } from "#components/Classes";
 import { LivePresence, presenceOf } from "#queries/LivePresence";
+import type { PresenceStatus } from "@artisann-port/presence/schema";
 import { Component } from "@effect/ui";
 import { Html } from "@effect/ui/html";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { currentSnapshot, type PresenceConnection } from "../../lib/presence-client.ts";
+import { PresenceState } from "../../lib/presence-client.ts";
 
-/** The label while no current status is known, by the state of the presence socket. */
-const UNAVAILABLE_LABELS: Record<PresenceConnection, string> = {
-    connecting: "Connecting",
-    live: "Status unavailable",
-    stale: "Status unavailable",
-    failed: "Status unavailable",
+interface Badge {
+    readonly label: string;
+    readonly dot: string;
+}
+
+const STATUS_BADGES: Record<NonNullable<PresenceStatus>, Badge> = {
+    online: { label: "Online", dot: "bg-foreground" },
+    idle: { label: "Idle", dot: "bg-muted-foreground" },
+    dnd: { label: "Do not disturb", dot: "bg-destructive" },
+    offline: { label: "Offline", dot: "bg-muted-foreground" },
 };
 
-const STATUS_LABELS = { online: "Online", idle: "Idle", dnd: "Do not disturb", offline: "Offline" };
+const CONNECTING: Badge = { label: "Connecting", dot: "bg-muted-foreground/40" };
 
-const STATUS_DOTS = {
-    online: "bg-foreground",
-    idle: "bg-muted-foreground",
-    dnd: "bg-destructive",
-    offline: "bg-muted-foreground",
-};
+const UNAVAILABLE: Badge = { label: "Status unavailable", dot: "bg-muted-foreground/40" };
+
+/** Only a live snapshot's own status is shown; a stale or failed presence shows none. */
+const badgeOf = PresenceState.match({
+    Connecting: () => CONNECTING,
+    Live: ({ snapshot }) =>
+        Option.match(Option.fromNullishOr(snapshot.status), {
+            onNone: () => UNAVAILABLE,
+            onSome: (status) => STATUS_BADGES[status],
+        }),
+    Stale: () => UNAVAILABLE,
+    Failed: () => UNAVAILABLE,
+});
 
 export const StatusWidgetNoDeps = Html.component({
     name: "StatusWidget",
@@ -33,17 +45,7 @@ export const StatusWidgetNoDeps = Html.component({
     init: () => ({}),
     update: {},
     view: (h) => {
-        const presence = presenceOf(h.queries.presence);
-
-        const current = Option.flatMapNullishOr(currentSnapshot(presence), ({ status }) => status);
-
-        const { label, dot } = Option.match(current, {
-            onNone: () => ({
-                label: UNAVAILABLE_LABELS[presence.connection],
-                dot: "bg-muted-foreground/40",
-            }),
-            onSome: (status) => ({ label: STATUS_LABELS[status], dot: STATUS_DOTS[status] }),
-        });
+        const { label, dot } = badgeOf(presenceOf(h.queries.presence));
 
         return Card(h, "h-full gap-3 [--card-spacing:--spacing(5)]")
             .attrs({ role: "region", "aria-labelledby": "status-heading" })

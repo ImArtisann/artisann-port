@@ -1,5 +1,6 @@
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as SchemaTransformation from "effect/SchemaTransformation";
 
 /** The status answering a request on the presence socket path that is not an upgrade. */
 export const SocketRefusalStatus = Schema.Literals([405, 426]);
@@ -12,9 +13,16 @@ export interface SocketUpgradeRequest {
     readonly headers: Pick<Headers, "get">;
 }
 
-const isGet = Schema.is(Schema.Literal("GET"));
+/** RFC 6455 §4.1: the opening handshake is a GET request. */
+const isHandshakeMethod = Schema.is(Schema.Struct({ method: Schema.Literal("GET") }));
 
-const isWebSocketUpgrade = Schema.is(Schema.Literal("websocket"));
+/** RFC 6455 §4.1: the `Upgrade` header names `websocket`, in any letter case. */
+const decodeWebSocketUpgrade = Schema.decodeUnknownOption(
+    Schema.String.pipe(
+        Schema.decode(SchemaTransformation.toLowerCase()),
+        Schema.decodeTo(Schema.Literal("websocket")),
+    ),
+);
 
 /**
  * Why a request on the presence socket path cannot open a socket: `405` for any method but
@@ -24,9 +32,10 @@ const isWebSocketUpgrade = Schema.is(Schema.Literal("websocket"));
 export function socketUpgradeRefusal(
     request: SocketUpgradeRequest,
 ): Option.Option<SocketRefusalStatus> {
-    if (!isGet(request.method)) return Option.some(405);
+    if (!isHandshakeMethod(request)) return Option.some(405);
 
-    if (!isWebSocketUpgrade(request.headers.get("upgrade")?.toLowerCase())) return Option.some(426);
-
-    return Option.none();
+    return Option.match(decodeWebSocketUpgrade(request.headers.get("upgrade")), {
+        onNone: () => Option.some(426),
+        onSome: () => Option.none(),
+    });
 }

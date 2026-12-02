@@ -8,10 +8,13 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import {
     INITIAL_PRESENCE,
+    lastKnownSnapshot,
+    PresenceState,
     presenceStream,
-    type PresenceState,
 } from "../src/lib/presence-client.ts";
 import type { PresenceSnapshot } from "@artisann-port/presence/schema";
+
+const { Live, Failed } = PresenceState.cases;
 
 const fibers: Fiber.Fiber<void>[] = [];
 
@@ -106,14 +109,14 @@ it("retains the last track through capped reconnects and resets backoff after va
     latestSocket().open();
     latestSocket().message(JSON.stringify(snapshot));
     await vi.advanceTimersByTimeAsync(0);
-    expect(feed.current()).toEqual({ snapshot, connection: "live" });
+    expect(feed.current()).toEqual(Live.make({ snapshot }));
 
     for (const delay of [1000, 2000, 4000, 8000, 16000, 30000, 30000]) {
         const count = sockets.length;
         latestSocket().open();
         latestSocket().dispatchEvent(new Event("error"));
         await vi.advanceTimersByTimeAsync(0);
-        expect(feed.current()).toEqual({ snapshot, connection: "failed" });
+        expect(feed.current()).toEqual(Failed.make({ lastKnown: Option.some(snapshot) }));
         expect(latestSocket().closed).toBe(true);
         await vi.advanceTimersByTimeAsync(delay - 1);
         expect(sockets).toHaveLength(count);
@@ -127,7 +130,7 @@ it("retains the last track through capped reconnects and resets backoff after va
     latestSocket().message("not JSON");
     await vi.advanceTimersByTimeAsync(0);
     const count = sockets.length;
-    expect(feed.current()).toEqual({ snapshot, connection: "failed" });
+    expect(feed.current()).toEqual(Failed.make({ lastKnown: Option.some(snapshot) }));
     await vi.advanceTimersByTimeAsync(999);
     expect(sockets).toHaveLength(count);
     await vi.advanceTimersByTimeAsync(1);
@@ -152,7 +155,7 @@ it.each([
         latestSocket().open();
         latestSocket().message(frame);
         await vi.advanceTimersByTimeAsync(0);
-        expect(feed.current()).toEqual({ snapshot: null, connection: "failed" });
+        expect(feed.current()).toEqual(Failed.make({ lastKnown: Option.none() }));
         expect(latestSocket().closed).toBe(true);
         await vi.advanceTimersByTimeAsync(1000);
         expect(sockets).toHaveLength(2);
@@ -163,14 +166,14 @@ it("recovers from constructor failure, preserves adjacent valid data, and reject
     LocalSocket.rejectConstruction = true;
     const feed = connect("ws://recovery/presence");
     await vi.advanceTimersByTimeAsync(0);
-    expect(feed.current()).toEqual({ snapshot: null, connection: "failed" });
+    expect(feed.current()).toEqual(Failed.make({ lastKnown: Option.none() }));
     LocalSocket.rejectConstruction = false;
     await vi.advanceTimersByTimeAsync(1000);
     latestSocket().open();
     latestSocket().message(JSON.stringify(snapshot));
     latestSocket().message("invalid");
     await vi.advanceTimersByTimeAsync(0);
-    expect(feed.current()).toEqual({ snapshot, connection: "failed" });
+    expect(feed.current()).toEqual(Failed.make({ lastKnown: Option.some(snapshot) }));
     const count = feed.states.length;
     const old = latestSocket();
     await Effect.runPromise(Fiber.interrupt(feed.fiber));
@@ -194,7 +197,7 @@ it.each([false, true])(
         latestSocket().open();
         latestSocket().message(JSON.stringify(snapshot));
         await vi.advanceTimersByTimeAsync(300000);
-        expect(feed.current()).toEqual({ snapshot, connection: "live" });
+        expect(feed.current()).toEqual(Live.make({ snapshot }));
         expect(sockets).toHaveLength(1);
         await Effect.runPromise(Fiber.interrupt(feed.fiber));
         expect(latestSocket().closed).toBe(true);
@@ -215,7 +218,9 @@ it("isolates feed lifetimes and bounds delivery of a synchronous playback burst"
             JSON.stringify({ ...snapshot, song: { ...snapshot.song, title: `Track ${index}` } }),
         );
     await vi.advanceTimersByTimeAsync(0);
-    expect(first.current().snapshot?.song?.title).toBe("Track 999");
+    expect(
+        Option.flatMapNullishOr(lastKnownSnapshot(first.current()), ({ song }) => song?.title),
+    ).toEqual(Option.some("Track 999"));
     expect(first.states.length).toBeLessThanOrEqual(2);
     expect(second.current()).toEqual(INITIAL_PRESENCE);
     await Effect.runPromise(Fiber.interrupt(first.fiber));

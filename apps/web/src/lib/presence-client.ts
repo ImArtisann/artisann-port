@@ -10,26 +10,27 @@ import * as Stream from "effect/Stream";
 import * as Socket from "effect/socket/Socket";
 
 /**
- * The presence's state: no snapshot answered yet; the latest snapshot arrived live and is
- * current; it arrived live but the source marks it stale; or the socket failed and `snapshot` is
- * the last one known.
+ * The presence: no snapshot answered yet; the latest snapshot arrived live and is current; it
+ * arrived live but its source marks it stale; or the socket failed, keeping the last one known.
  */
-export const PresenceConnection = Schema.Literals(["connecting", "live", "stale", "failed"]);
-
-export type PresenceConnection = typeof PresenceConnection.Type;
-
-export const PresenceState = Schema.Struct({
-    snapshot: Schema.NullOr(PresenceSnapshot),
-    connection: PresenceConnection,
+export const PresenceState = Schema.TaggedUnion({
+    Connecting: {},
+    Live: { snapshot: PresenceSnapshot },
+    Stale: { snapshot: PresenceSnapshot },
+    Failed: { lastKnown: Schema.OptionFromNullOr(PresenceSnapshot) },
 });
 
 export type PresenceState = typeof PresenceState.Type;
 
-export const INITIAL_PRESENCE: PresenceState = { snapshot: null, connection: "connecting" };
+export const INITIAL_PRESENCE: PresenceState = PresenceState.cases.Connecting.make({});
 
-/** The snapshot while it still describes now: the presence is `live`. */
-export const currentSnapshot = (presence: PresenceState): Option.Option<PresenceSnapshot> =>
-    presence.connection === "live" ? Option.fromNullishOr(presence.snapshot) : Option.none();
+/** The last snapshot the presence holds, whether or not it is still current. */
+export const lastKnownSnapshot = PresenceState.match({
+    Connecting: () => Option.none<PresenceSnapshot>(),
+    Live: ({ snapshot }) => Option.some(snapshot),
+    Stale: ({ snapshot }) => Option.some(snapshot),
+    Failed: ({ lastKnown }) => lastKnown,
+});
 
 const MAX_RECONNECT_DELAY = Duration.seconds(30);
 
@@ -130,10 +131,7 @@ export const presenceStream = (endpoint: string): Stream.Stream<PresenceState> =
                     }),
                 ),
                 Stream.tapError(() =>
-                    Queue.offer(states, {
-                        snapshot: Option.getOrNull(snapshot),
-                        connection: "failed",
-                    }),
+                    Queue.offer(states, PresenceState.cases.Failed.make({ lastKnown: snapshot })),
                 ),
             );
 
@@ -142,10 +140,12 @@ export const presenceStream = (endpoint: string): Stream.Stream<PresenceState> =
                     Stream.runForEach((value) =>
                         Ref.set(attempts, 0).pipe(
                             Effect.andThen(
-                                Queue.offer(states, {
-                                    snapshot: value,
-                                    connection: value.stale ? "stale" : "live",
-                                }),
+                                Queue.offer(
+                                    states,
+                                    value.stale
+                                        ? PresenceState.cases.Stale.make({ snapshot: value })
+                                        : PresenceState.cases.Live.make({ snapshot: value }),
+                                ),
                             ),
                         ),
                     ),

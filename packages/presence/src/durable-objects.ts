@@ -1,27 +1,19 @@
 import { DurableObject } from "cloudflare:workers";
 import type {
-    DurableObjectState,
     KVNamespace,
     Request as NativeRequest,
     Response as NativeResponse,
     WebSocket,
     WebSocketPair as NativeWebSocketPair,
 } from "@cloudflare/workers-types";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import { PresenceController } from "./presence-object.ts";
-import type { PresenceSnapshot } from "./schema.ts";
+import { PresenceBehavior, attachPeer, type PresenceHost } from "./presence-object.ts";
 import { socketUpgradeRefusal } from "./presence-socket.ts";
 import { presenceKv } from "./store.ts";
-import type { SourcePosition } from "@artisann-port/portfolio-domain/content/content-state";
-import { ContentWriterController } from "./content-writer-object.ts";
-import type { ContentDecisionPage } from "./content-migration-source.ts";
-import type {
-    ContentWriterAction,
-    ContentWriterErrorKind,
-    ContentWriterResult,
-    ContentWriterState,
-} from "./content-writer.ts";
+import { ContentWriterBehavior, type ContentWriterHost } from "./content-writer-object.ts";
+import type { EffectRunner } from "./effect-runner.ts";
 import { durableObjectStorage } from "./durable-object-storage.ts";
 
 /** The native bindings both Durable Objects receive. */
@@ -33,80 +25,36 @@ declare const WebSocketPair: typeof NativeWebSocketPair;
 
 declare const Response: typeof NativeResponse;
 
-/**
- * Native adapter only. Existing class identity and storage namespace remain unchanged.
- *
- * workerd exposes RPC only through prototype methods of a `DurableObject` subclass, so each
- * RPC method has to be declared here. The behavior lives in `ContentWriterController`, which
- * runs against storage fakes outside workerd.
- */
-export class ContentWriter extends DurableObject<PresenceObjectEnv> {
-    readonly controller: ContentWriterController;
-    constructor(state: DurableObjectState, env: PresenceObjectEnv) {
-        super(state, env);
-        this.controller = new ContentWriterController(
-            { storage: durableObjectStorage(state.storage) },
-            { PRESENCE_KV: presenceKv(env.PRESENCE_KV) },
-            Effect.runPromise,
-        );
-    }
-    getState(): Promise<ContentWriterState> {
-        return this.controller.getState();
-    }
-    apply(
-        action: ContentWriterAction,
-    ): Promise<ContentWriterResult | { error: ContentWriterErrorKind }> {
-        return this.controller.apply(action);
-    }
-    migrationPrepare(epoch: SourcePosition["epoch"]) {
-        return this.controller.migrationPrepare(epoch);
-    }
-    migrationStatus() {
-        return this.controller.migrationStatus();
-    }
-    migrationBaseline() {
-        return this.controller.migrationBaseline();
-    }
-    migrationEntries(after: SourcePosition["sequence"], take: number) {
-        return this.controller.migrationEntries(after, take);
-    }
-    migrationDecisions(after: ContentDecisionPage["cursor"], take: number) {
-        return this.controller.migrationDecisions(after, take);
-    }
-    migrationFence(epoch: SourcePosition["epoch"], sequence: SourcePosition["sequence"]) {
-        return this.controller.migrationFence(epoch, sequence);
-    }
-    migrationComplete(epoch: SourcePosition["epoch"], sequence: SourcePosition["sequence"]) {
-        return this.controller.migrationComplete(epoch, sequence);
-    }
-    override alarm(): Promise<void> {
-        return this.controller.alarm();
-    }
+/** Hosts the content writer on native Durable Object storage and the public KV binding. */
+class NativeContentWriterHost
+    extends DurableObject<PresenceObjectEnv>
+    implements ContentWriterHost
+{
+    readonly writerState = { storage: durableObjectStorage(this.ctx.storage) };
+    readonly writerEnv = { PRESENCE_KV: presenceKv(this.env.PRESENCE_KV) };
+    readonly runEffect: EffectRunner = Effect.runPromise;
 }
 
-/** Native adapter only: attached sockets and alarms are owned by workerd. */
-export class PresenceDO extends DurableObject<PresenceObjectEnv> {
-    readonly controller: PresenceController;
-    constructor(state: DurableObjectState, env: PresenceObjectEnv) {
-        super(state, env);
-        this.controller = new PresenceController(
-            durableObjectStorage(state.storage),
-            presenceKv(env.PRESENCE_KV),
-            () => state.getWebSockets(),
-            Effect.runPromise,
-        );
-    }
+/**
+ * Native adapter only. Existing class identity and storage namespace remain unchanged; the
+ * RPC methods come from `ContentWriterBehavior` on this class's prototype chain.
+ */
+export class ContentWriter extends ContentWriterBehavior(NativeContentWriterHost) {}
 
-    getSnapshot(): Promise<PresenceSnapshot> {
-        return this.controller.getSnapshot();
-    }
-    publishSnapshot(snapshot: PresenceSnapshot): Promise<PresenceSnapshot> {
-        return this.controller.publishSnapshot(snapshot);
-    }
-    override alarm(): Promise<void> {
-        return this.controller.alarm();
-    }
+/** Hosts the presence authority on native storage, the legacy KV value, and attached sockets. */
+class NativePresenceHost extends DurableObject<PresenceObjectEnv> implements PresenceHost {
+    readonly presenceStorage = durableObjectStorage(this.ctx.storage);
+    readonly legacyPresence = presenceKv(this.env.PRESENCE_KV);
+    readonly presencePeers = () => this.ctx.getWebSockets();
+    readonly runEffect: EffectRunner = Effect.runPromise;
+    readonly presenceClock = () => DateTime.toEpochMillis(DateTime.nowUnsafe());
+}
 
+/**
+ * Native adapter only: attached sockets and alarms are owned by workerd. The RPC methods
+ * come from `PresenceBehavior` on this class's prototype chain.
+ */
+export class PresenceDO extends PresenceBehavior(NativePresenceHost) {
     override fetch(request: NativeRequest): Promise<NativeResponse> {
         const refusal = socketUpgradeRefusal(request);
 
@@ -116,9 +64,9 @@ export class PresenceDO extends DurableObject<PresenceObjectEnv> {
 
         const pair = new WebSocketPair();
 
-        return this.controller
-            .connect(pair[1], () => this.ctx.acceptWebSocket(pair[1]))
-            .then(() => new Response(null, { status: 101, webSocket: pair[0] }));
+        return this[attachPeer](pair[1], () => this.ctx.acceptWebSocket(pair[1])).then(
+            () => new Response(null, { status: 101, webSocket: pair[0] }),
+        );
     }
 
     override webSocketMessage(socket: WebSocket): void {

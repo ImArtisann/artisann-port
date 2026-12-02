@@ -13,16 +13,10 @@ import { isAuthorized } from "./auth.ts";
 import { capRequestBody } from "./body-limit.ts";
 import { DeckService } from "./deck-service.ts";
 import { HeartService, type HeartError } from "./heart-service.ts";
+import { jsonResponse } from "./json-response.ts";
 import { MigrationPhase, MigrationService, type MigrationError } from "./migration-service.ts";
 import { uploadRoute } from "./upload-route.ts";
 import { clientKey, readOrMintVisitor, type Requester, type VisitorId } from "./visitor.ts";
-
-export function jsonResponse(body: Schema.Json, status = 200): Response {
-    return new Response(JSON.stringify(body), {
-        status,
-        headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
-    });
-}
 
 const failed = (message: ServerFailureMessage, status = 503) => jsonResponse({ message }, status);
 

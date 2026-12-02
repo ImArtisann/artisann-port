@@ -1,7 +1,10 @@
 import * as Domain from "@alchemy.run/domain";
+import * as Data from "effect/Data";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Equivalence from "effect/Equivalence";
 import * as Option from "effect/Option";
+import * as Order from "effect/Order";
 import * as Schema from "effect/Schema";
 import { MAX_NOTES, NoteBody, NoteName, SiteContent } from "../content.ts";
 import { requirePortfolioActor } from "../portfolio-authority.middleware.ts";
@@ -76,6 +79,39 @@ function importedPosition(state: ContentState): Option.Option<SourcePosition> {
         epoch,
         sequence: state.sourceSequence,
     }));
+}
+
+const sameEpoch = Equivalence.mapInput(
+    Equivalence.String,
+    (position: Pick<SourcePosition, "epoch">) => position.epoch,
+);
+
+const isEarlier = Order.isLessThan(
+    Order.mapInput(Order.Number, (position: SourcePosition) => position.sequence),
+);
+
+/** Where an incoming source record falls relative to the last one imported. */
+type SourceProgress = Data.TaggedEnum<{
+    Unstarted: {};
+    OtherEpoch: {};
+    Behind: {};
+    Current: {};
+    Ahead: {};
+}>;
+
+const SourceProgress = Data.taggedEnum<SourceProgress>();
+
+function sourceProgress(state: ContentState, next: SourcePosition): SourceProgress {
+    return Option.match(importedPosition(state), {
+        onNone: () => SourceProgress.Unstarted(),
+        onSome: (imported) => {
+            if (!sameEpoch(imported, next)) return SourceProgress.OtherEpoch();
+
+            if (isEarlier(next, imported)) return SourceProgress.Behind();
+
+            return samePosition(imported, next) ? SourceProgress.Current() : SourceProgress.Ahead();
+        },
+    });
 }
 
 /** Pages advance in key order, so a retried earlier page must not move the cursor back. */
@@ -184,30 +220,26 @@ export class SiteContentAggregate extends Domain.Aggregate("SiteContent", {
             yield* requirePortfolioActor("migration");
 
             if (state.active) return yield* importConflict(state, "active", command.sequence);
-            const imported = importedPosition(state);
 
-            if (Option.isSome(imported)) {
-                if (imported.value.epoch !== command.epoch)
-                    return yield* importConflict(state, "epoch", command.sequence);
-
-                if (command.sequence < imported.value.sequence)
-                    return yield* importConflict(state, "sequence", command.sequence);
-
-                if (samePosition(imported.value, command)) {
-                    if (!sameSnapshot(state, command.snapshot))
-                        return yield* importConflict(state, "snapshot", command.sequence);
-
-                    return [];
-                }
-            }
-
-            return [
+            const imported = Effect.sync(() => [
                 new LegacyContentImported({
                     snapshot: command.snapshot,
                     epoch: command.epoch,
                     sequence: command.sequence,
                 }),
-            ];
+            ]);
+
+            return yield* SourceProgress.$match(sourceProgress(state, command), {
+                Unstarted: () => imported,
+                Ahead: () => imported,
+                OtherEpoch: () => Effect.fail(importConflict(state, "epoch", command.sequence)),
+                Behind: () => Effect.fail(importConflict(state, "sequence", command.sequence)),
+                // A replay of the current record must carry the snapshot already imported.
+                Current: () =>
+                    sameSnapshot(state, command.snapshot)
+                        ? Effect.succeed([])
+                        : Effect.fail(importConflict(state, "snapshot", command.sequence)),
+            });
         }),
         RecordDecisionImport: Effect.fn("Portfolio.RecordDecisionImport")(
             function* (state, command) {
@@ -216,7 +248,11 @@ export class SiteContentAggregate extends Domain.Aggregate("SiteContent", {
                 if (state.active)
                     return yield* importConflict(state, "active", state.sourceSequence);
 
-                if (state.sourceEpoch !== command.epoch)
+                if (
+                    !Option.exists(importedPosition(state), (imported) =>
+                        sameEpoch(imported, command),
+                    )
+                )
                     return yield* importConflict(state, "epoch", state.sourceSequence);
 
                 if (isStaleDecisionPage(state, command)) return [];

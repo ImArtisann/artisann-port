@@ -1,7 +1,7 @@
 import * as Option from "effect/Option";
 import * as React from "react";
+import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import {
-    Dialog,
     DialogClose,
     DialogContent,
     DialogDescription,
@@ -133,12 +133,12 @@ export function ResponsiveDialog({
             value={Option.some({ isDesktop, classNames: classNames ?? {} })}
         >
             {isDesktop ? (
-                <Dialog open={open} onOpenChange={onOpenChange}>
+                <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
                     {triggerHost(<DialogTrigger render={trigger} />)}
                     <DialogContent className={cn(className, classNames?.content)}>
                         {body}
                     </DialogContent>
-                </Dialog>
+                </DialogPrimitive.Root>
             ) : (
                 <Drawer open={open} onOpenChange={onOpenChange}>
                     {triggerHost(<DrawerTrigger render={trigger} />)}

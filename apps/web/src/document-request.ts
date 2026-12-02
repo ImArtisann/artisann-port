@@ -3,14 +3,11 @@
  * scripts, styles and images with `Accept: *\/*`, so a stale hashed asset or a fetch that wants
  * JSON gets a bare 404 instead of a page. The rules of Cats' `document-request.ts`.
  */
+import type * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-/** Static membership tables; `Object.hasOwn` keeps keys such as `constructor` out. */
-const table = (keys: ReadonlyArray<string>): Readonly<Record<string, true>> =>
-    Object.fromEntries(keys.map((key) => [key, true]));
-
-const ASSET_EXTENSIONS = table([
+const AssetExtension = Schema.Literals([
     "avif",
     "bmp",
     "cjs",
@@ -66,8 +63,6 @@ const SubresourceDestination = Schema.Literals([
     "xslt",
 ]);
 
-const isSubresourceDestination = Schema.is(SubresourceDestination);
-
 /** How closely each media range names HTML; a range missing here doesn't cover it. */
 const HTML_SPECIFICITY: ReadonlyMap<string, number> = new Map([
     ["text/html", 3],
@@ -76,7 +71,11 @@ const HTML_SPECIFICITY: ReadonlyMap<string, number> = new Map([
 ]);
 
 /** The `Vary` of an answer that depended on the request's headers. */
-export type DocumentVary = "Sec-Fetch-Dest" | "Accept, Sec-Fetch-Dest";
+export const DocumentVary = Schema.Literals(["Sec-Fetch-Dest", "Accept, Sec-Fetch-Dest"]);
+
+export type DocumentVary = typeof DocumentVary.Type;
+
+const ReadMethod = Schema.Literals(["GET", "HEAD"]);
 
 /** Splits on `delimiter` outside double-quoted strings, where `\` escapes the next character. */
 const splitOutsideQuotes = (value: string, delimiter: string) => {
@@ -170,44 +169,53 @@ const isAssetPath = (pathname: string) => {
     const last = path.slice(path.lastIndexOf("/") + 1);
     const dot = last.lastIndexOf(".");
 
-    return dot > 0 && Object.hasOwn(ASSET_EXTENSIONS, last.slice(dot + 1).toLowerCase());
+    return dot > 0 && Schema.is(AssetExtension)(last.slice(dot + 1).toLowerCase());
 };
 
-export interface DocumentRequest {
-    /** A `document` request gets a page; a `resource` request gets a bare 404. */
-    readonly kind: "document" | "resource";
-    readonly vary: Option.Option<DocumentVary>;
-}
+/**
+ * How the server answers a request no static asset answered: it renders the home page, refuses a
+ * method the home page doesn't take, answers a page request with a 404 page, or answers anything
+ * else with a bare 404.
+ */
+export const DocumentAnswer = Schema.TaggedUnion({
+    Home: {},
+    MethodNotAllowed: {},
+    MissingPage: { vary: Schema.Option(DocumentVary) },
+    MissingResource: { vary: Schema.Option(DocumentVary) },
+});
 
-/** The request headers that decide whether a path is a page. */
-export interface DocumentHeaders {
-    readonly accept: Option.Option<string>;
-    readonly destination: Option.Option<string>;
-}
+export type DocumentAnswer = typeof DocumentAnswer.Type;
+
+const { Home, MethodNotAllowed, MissingPage, MissingResource } = DocumentAnswer.cases;
 
 /**
- * Whether the server renders a page for a GET or HEAD, and the `Vary` it answers with. The home
- * page renders whatever the request asks for, as a static host serves `index.html`. Other paths
- * negotiate on `Accept` and `Sec-Fetch-Dest`.
+ * The home page takes GET and HEAD, and renders whatever the request asks for, as a static host
+ * serves `index.html`. Other paths only negotiate a page or a bare 404 on `Accept` and
+ * `Sec-Fetch-Dest`; their other methods get a 404 page.
  */
 export const classifyDocumentRequest = (
-    { pathname }: URL,
-    headers: DocumentHeaders,
-): DocumentRequest => {
-    if (resolvesToIndex(pathname)) return { kind: "document", vary: Option.none() };
+    request: HttpServerRequest.HttpServerRequest,
+): DocumentAnswer => {
+    const { pathname } = new URL(request.originalUrl, "http://localhost");
+    const reads = Schema.is(ReadMethod)(request.method);
 
-    if (isAssetPath(pathname)) return { kind: "resource", vary: Option.none() };
+    if (pathname === "/") return reads ? Home.make({}) : MethodNotAllowed.make({});
+
+    if (!reads || resolvesToIndex(pathname)) return MissingPage.make({ vary: Option.none() });
+
+    if (isAssetPath(pathname)) return MissingResource.make({ vary: Option.none() });
 
     if (
-        headers.destination.pipe(
+        Option.fromNullishOr(request.headers["sec-fetch-dest"]).pipe(
             Option.map((value) => value.trim().toLowerCase()),
-            Option.exists(isSubresourceDestination),
+            Option.exists(Schema.is(SubresourceDestination)),
         )
     )
-        return { kind: "resource", vary: Option.some("Sec-Fetch-Dest") };
+        return MissingResource.make({ vary: Option.some("Sec-Fetch-Dest") });
 
-    return {
-        kind: acceptsHtml(headers.accept) ? "document" : "resource",
-        vary: Option.some("Accept, Sec-Fetch-Dest"),
-    };
+    const vary = Option.some<DocumentVary>("Accept, Sec-Fetch-Dest");
+
+    return acceptsHtml(Option.fromNullishOr(request.headers.accept))
+        ? MissingPage.make({ vary })
+        : MissingResource.make({ vary });
 };

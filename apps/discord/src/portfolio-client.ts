@@ -2,6 +2,7 @@ import * as Context from "effect/Context";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Match from "effect/Match";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as HttpClient from "effect/http/HttpClient";
@@ -152,13 +153,10 @@ export class BotPortfolioClient extends Context.Service<
             readRefusal: RefusalReader,
         ) =>
             execute(request, readRefusal).pipe(
-                Effect.flatMap(HttpClientResponse.schemaBodyJson(schema)),
-                Effect.mapError((error) =>
-                    Schema.is(ContentWriteError)(error) ||
-                    Schema.is(WriterUnauthorized)(error) ||
-                    Schema.is(PhotoWriteError)(error)
-                        ? error
-                        : unavailable(),
+                Effect.flatMap((response) =>
+                    HttpClientResponse.schemaBodyJson(schema)(response).pipe(
+                        Effect.mapError(unavailable),
+                    ),
                 ),
             );
 
@@ -271,25 +269,30 @@ export class BotPortfolioClient extends Context.Service<
     static readonly layer = Layer.effect(this, this.make);
 }
 
+/** The HTTP status and reason a content writer refusal is reported with, per kind. */
+const CONTENT_WRITE_REFUSALS: Readonly<
+    Record<ContentWriteError["kind"], Pick<BotStorageError, "status" | "reason">>
+> = {
+    conflict: { status: 409, reason: "Conflict" },
+    validation: { status: 422, reason: "Validation" },
+    capacity: { status: 422, reason: "Validation" },
+    unavailable: { status: null, reason: "Unavailable" },
+};
+
+/** The sanitized storage error for every way a bounded Portfolio API call can fail. */
 export function apiStorageError(operation: string, error: ApiStorageFailure): BotStorageError {
-    if (Cause.isTimeoutError(error))
-        return new BotStorageError({ operation, status: null, reason: "Timeout" });
-
-    if (Schema.is(ContentWriteError)(error)) {
-        if (error.kind === "conflict")
-            return new BotStorageError({ operation, status: 409, reason: "Conflict" });
-
-        if (error.kind === "validation" || error.kind === "capacity")
-            return new BotStorageError({ operation, status: 422, reason: "Validation" });
-    }
-
-    if (Schema.is(WriterUnauthorized)(error))
-        return new BotStorageError({ operation, status: 401, reason: "Unauthorized" });
-
-    if (Schema.is(PhotoWriteError)(error))
-        return new BotStorageError({ operation, status: 422, reason: error.reason });
-
-    return new BotStorageError({ operation, status: null, reason: "Unavailable" });
+    return Match.valueTags(error, {
+        TimeoutError: () => new BotStorageError({ operation, status: null, reason: "Timeout" }),
+        ContentWriteError: ({ kind }) =>
+            new BotStorageError({ operation, ...CONTENT_WRITE_REFUSALS[kind] }),
+        WriterUnauthorized: () =>
+            new BotStorageError({ operation, status: 401, reason: "Unauthorized" }),
+        PhotoWriteError: ({ reason }) => new BotStorageError({ operation, status: 422, reason }),
+        ApiUnavailable: () =>
+            new BotStorageError({ operation, status: null, reason: "Unavailable" }),
+        "Photos.Error": () =>
+            new BotStorageError({ operation, status: null, reason: "Unavailable" }),
+    });
 }
 
 export const boundedApiOperation = <A, R>(

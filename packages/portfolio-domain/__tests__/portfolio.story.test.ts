@@ -2,6 +2,7 @@ import { expect, it } from "vite-plus/test";
 import { Story } from "@alchemy.run/domain/Story";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 import { DEFAULT_SITE_CONTENT, type SiteContent } from "../src/content.ts";
 import { Portfolio, PortfolioHandlers } from "../src/portfolio.model.ts";
 import { CurrentPortfolioActor } from "../src/portfolio-actor.context.ts";
@@ -41,7 +42,13 @@ import {
 import { SiteContentAggregate } from "../src/content/site-content.aggregate.ts";
 import { SITE_CONTENT_ID } from "../src/content/site-content.id.ts";
 import { PublishedContent, PublicContentChanged } from "../src/content/published-content.view.ts";
-import { NoteReview } from "../src/notes/note-review.aggregate.ts";
+import {
+    ApprovedNote,
+    ClaimedNote,
+    NoteReview,
+    NoteReviewState,
+    UnclaimedNote,
+} from "../src/notes/note-review.aggregate.ts";
 import {
     ConfirmNoteReviewQueued,
     NoteReviewQueued,
@@ -206,7 +213,7 @@ it("keeps imported authority inactive, checks migration actors and rejects confl
     expect(projected).toEqual([]);
 });
 
-const noReview = { queued: false, approval: "none", rejected: false, deleted: false } as const;
+const noReview = { queued: false, approval: UnclaimedNote.make({}), finalDecisions: [] };
 
 it("records a review identifier once only for the notes capability, without retaining the visitor payload", async () => {
     const projected: SiteContent[] = [];
@@ -289,7 +296,7 @@ it("keeps each note decision final in its own review and activates only after ev
             Story.when(rejection, new ClaimNoteApproval()),
             Story.rejected(new ReviewFinal({ id: rejected, decision: "rejected" })),
             Story.then(rejection),
-            Story.state(rejection, { ...noReview, rejected: true }),
+            Story.state(rejection, { ...noReview, finalDecisions: ["rejected"] }),
             Story.provide(CurrentPortfolioActor, "migration"),
             Story.when(
                 contentRef,
@@ -334,4 +341,23 @@ it("keeps each note decision final in its own review and activates only after ev
         ),
     );
     expect(projected).toEqual([snapshot.content]);
+});
+
+it("reads and writes note review snapshots in their stored flag shape", () => {
+    const stored = { queued: true, approval: "approved", rejected: true, deleted: true };
+    const review = Schema.decodeUnknownSync(NoteReviewState)(stored);
+
+    expect(review).toEqual({
+        queued: true,
+        approval: ApprovedNote.make({}),
+        finalDecisions: ["rejected", "deleted"],
+    });
+    expect(JSON.stringify(Schema.encodeSync(NoteReviewState)(review))).toBe(JSON.stringify(stored));
+    expect(
+        Schema.encodeSync(NoteReviewState)({
+            queued: false,
+            approval: ClaimedNote.make({}),
+            finalDecisions: [],
+        }),
+    ).toEqual({ queued: false, approval: "claimed", rejected: false, deleted: false });
 });

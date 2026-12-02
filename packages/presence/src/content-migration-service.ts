@@ -116,8 +116,7 @@ export class PortfolioMigration extends Context.Service<
                 );
             const review = yield* reviews.state(id);
 
-            // NoteReview records each final decision under a flag of the same name.
-            if (!review[decision])
+            if (!review.finalDecisions.includes(decision))
                 return yield* new ContentMigrationFailure({ reason: "conflict" });
         });
 

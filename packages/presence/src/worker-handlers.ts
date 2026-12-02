@@ -2,6 +2,8 @@ import type { KVNamespace } from "@cloudflare/workers-types";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
+import * as SchemaTransformation from "effect/SchemaTransformation";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { GITHUB_CRON, PRESENCE_WEBSOCKET_PATH } from "./config.ts";
 import { refreshGithub } from "./github.ts";
@@ -18,8 +20,20 @@ export interface PresenceWorkerEnv {
 
 export interface PresenceScheduledController {
     readonly cron: string;
-    readonly scheduledTime: number;
 }
+
+/** The job a cron trigger runs; a trigger this worker does not know runs nothing. */
+const decodeScheduledJob = Schema.decodeUnknownOption(
+    Schema.Literal(GITHUB_CRON).pipe(
+        Schema.decodeTo(
+            Schema.Literal("github-refresh"),
+            SchemaTransformation.transform({
+                decode: () => "github-refresh" as const,
+                encode: () => GITHUB_CRON,
+            }),
+        ),
+    ),
+);
 
 export default {
     fetch(request: Request, env: PresenceWorkerEnv): Promise<Response> {
@@ -34,12 +48,15 @@ export default {
         });
     },
     scheduled(controller: PresenceScheduledController, env: PresenceWorkerEnv): Promise<void> {
-        if (controller.cron !== GITHUB_CRON) return Promise.resolve();
-
-        return Effect.runPromise(
-            refreshGithub(presenceKv(env.PRESENCE_KV), Redacted.make(env.PORT_GITHUB_TOKEN)).pipe(
-                Effect.provide(FetchHttpClient.layer),
-            ),
-        ).then(() => undefined);
+        return Option.match(decodeScheduledJob(controller.cron), {
+            onNone: () => Promise.resolve(),
+            onSome: () =>
+                Effect.runPromise(
+                    refreshGithub(
+                        presenceKv(env.PRESENCE_KV),
+                        Redacted.make(env.PORT_GITHUB_TOKEN),
+                    ).pipe(Effect.provide(FetchHttpClient.layer)),
+                ).then(() => undefined),
+        });
     },
 };
