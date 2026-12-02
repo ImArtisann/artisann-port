@@ -22,6 +22,19 @@ export class MigrationError extends Schema.TaggedError<
     cause: Schema.optional(Schema.Defect()),
 }) {}
 
+/**
+ * The HTTP status for each refusal: storage that is unavailable may recover; every other
+ * refusal conflicts with the migration state.
+ */
+export const MIGRATION_REFUSAL_STATUS = {
+    Unavailable: 503,
+    NotPrepared: 409,
+    WrongMode: 409,
+    BaselineIncomplete: 409,
+    NotConverged: 409,
+    InvalidSource: 409,
+} satisfies Record<MigrationError["reason"], number>;
+
 /** The source facts one import or export page reads: baseline hearts, baseline comments, or changes. */
 export const MigrationPhase = Schema.Literals(["hearts", "comments", "changes"]);
 
@@ -33,6 +46,8 @@ export const MigrationImportRequest = Schema.Struct({
     take: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 })),
 });
 
+export type MigrationImportRequest = typeof MigrationImportRequest.Type;
+
 /** `POST /api/migration/export`: one page of `phase` after a cursor, optionally bounded. */
 export const MigrationExportRequest = Schema.Struct({
     phase: MigrationPhase,
@@ -40,6 +55,8 @@ export const MigrationExportRequest = Schema.Struct({
     take: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 })),
     through: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
 });
+
+export type MigrationExportRequest = typeof MigrationExportRequest.Type;
 
 const StatusRow = Schema.Struct({
     mode: AuthorityMode,
@@ -93,14 +110,10 @@ export interface MigrationOperations {
     readonly prepare: Effect.Effect<MigrationStatus, MigrationError>;
     readonly status: Effect.Effect<MigrationStatus, MigrationError>;
     readonly importPage: (
-        phase: MigrationPhase,
-        take: number,
+        request: MigrationImportRequest,
     ) => Effect.Effect<MigrationStatus, MigrationError>;
     readonly exportPage: (
-        phase: MigrationPhase,
-        after: number,
-        take: number,
-        through?: number,
+        request: MigrationExportRequest,
     ) => Effect.Effect<MigrationExport, MigrationError>;
     readonly fence: Effect.Effect<MigrationStatus, MigrationError>;
     readonly handoff: Effect.Effect<MigrationStatus, MigrationError>;
@@ -271,12 +284,12 @@ export class MigrationService extends Context.Service<MigrationService, Migratio
                 );
             });
 
-            const exportPage = Effect.fn("Cats.Migration.exportPage")(function* (
-                phase: MigrationPhase,
-                after: number,
-                take: number,
-                through?: number,
-            ) {
+            const exportPage = Effect.fn("Cats.Migration.exportPage")(function* ({
+                phase,
+                after,
+                take,
+                through,
+            }: MigrationExportRequest) {
                 const state = yield* status;
 
                 if (state.prepared !== 1)
@@ -306,10 +319,10 @@ export class MigrationService extends Context.Service<MigrationService, Migratio
                 };
             });
 
-            const importPage = Effect.fn("Cats.Migration.importPage")(function* (
-                phase: MigrationPhase,
-                take: number,
-            ) {
+            const importPage = Effect.fn("Cats.Migration.importPage")(function* ({
+                phase,
+                take,
+            }: MigrationImportRequest) {
                 const state = yield* row;
 
                 if (state.prepared !== 1)

@@ -17,7 +17,8 @@
  *    {@link queueReportedJob} job that reports by editing the original response.
  * 3. **Uncertainty is never treated as success.** Unclear writer failures are
  *    reported without pretending a document mutation committed.
- */ import * as Arr from "effect/Array";
+ */
+import * as Arr from "effect/Array";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as Match from "effect/Match";
@@ -25,7 +26,6 @@ import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { DiscordREST } from "dfx";
-import type { DiscordRestService } from "dfx/DiscordREST";
 import {
     Interaction,
     MessageComponentData,
@@ -36,10 +36,7 @@ import * as Discord from "dfx/types";
 import { EntryId } from "@artisann-port/portfolio-domain/content";
 import type { PersonalRecords, Uses } from "@artisann-port/portfolio-domain/content";
 import { BotConfig } from "./config.ts";
-import { ContentValidationError } from "./portfolio-client.ts";
 import { BotContentClient } from "./content-client.ts";
-import type { BotContentClientService } from "./content-client.ts";
-import type { BotStorageError } from "./portfolio-client.ts";
 import type { ModalField } from "./modal.ts";
 import { modalFields } from "./modal.ts";
 import {
@@ -53,6 +50,7 @@ import {
     type PendingInteractionJob,
 } from "./interaction-jobs.ts";
 import {
+    type CmsAction,
     type CmsSection,
     type EntrySection,
     type ParsedCmsCustomId,
@@ -65,14 +63,17 @@ import {
     MAX_CHOICE_TEXT,
     MAX_PICKER_OPTIONS,
     type CmsPayload,
-    type ContentChange,
     entryPickerPayload,
     removeConfirmationPayload,
     truncate,
 } from "./cms-sections.ts";
-
-/** The document could not be read; the interaction ends without a write. */
-const CONTENT_UNAVAILABLE = "Could not read the site content right now — try again in a moment.";
+import {
+    CONTENT_UNAVAILABLE,
+    applyChange,
+    queueChange,
+    readContentOrAnswer,
+    reportOn,
+} from "./cms-jobs.ts";
 
 /** Answer for a custom id that does not match this module's grammar. */
 const unknownAction = () => Effect.succeed(ephemeralResponse("That content action is not valid."));
@@ -86,102 +87,6 @@ const updateMessage = (payload: CmsPayload): Discord.CreateInteractionResponseRe
         allowed_mentions: { parse: [] },
     },
 });
-
-// === Job plumbing ============================================================
-
-/** Replaces the original response's message with one standalone job report. */
-type Report = (content: string) => ReturnType<DiscordRestService["updateOriginalWebhookMessage"]>;
-
-/**
- * Report job outcomes for one interaction by replacing the original
- * response's message: the report always stands alone, so the picker's embeds
- * and controls go away.
- */
-const reportOn = (interaction: Discord.APIInteraction) =>
-    Effect.gen(function* () {
-        const rest = yield* DiscordREST;
-        const config = yield* BotConfig;
-
-        const report: Report = (content) =>
-            rest.updateOriginalWebhookMessage(config.clientId, interaction.token, {
-                payload: {
-                    content,
-                    embeds: [],
-                    components: [],
-                    allowed_mentions: { parse: [] },
-                },
-            });
-
-        return report;
-    });
-
-/**
- * Log one refused storage operation. A validation message is already
- * user-facing; a storage error contributes only its operation, reason tag and
- * upstream status — never a request object or a provider message.
- */
-const logStorageFailure = (operation: string, error: BotStorageError | ContentValidationError) =>
-    Effect.logWarning(
-        `CMS: ${operation} refused (${
-            Schema.is(ContentValidationError)(error)
-                ? error.message
-                : `${error.operation}/${error.reason}/${error.status ?? "no-status"}`
-        })`,
-    );
-
-/**
- * Apply one change and report it. A refused change (the entry vanished, a cap
- * is full, the edited document does not validate) reports its user-facing
- * message; an unclear storage failure propagates so {@link queueReportedJob}
- * reports it without claiming anything about the document.
- */
-const applyChange = (
-    storage: BotContentClientService,
-    report: Report,
-    change: ContentChange,
-    success: string,
-) =>
-    Effect.gen(function* () {
-        const applied = yield* Effect.result(storage.updateContent(change));
-
-        if (Result.isFailure(applied)) {
-            if (Schema.is(ContentValidationError)(applied.failure)) {
-                yield* logStorageFailure("updateContent", applied.failure);
-                yield* report(applied.failure.message);
-
-                return;
-            }
-
-            return yield* applied.failure;
-        }
-
-        yield* report(success);
-    });
-
-/**
- * Queue one change as this interaction's job, after the deferred ACK. The
- * change runs against the document the writer hands back at that time.
- */
-const queueChange = (interaction: Discord.APIInteraction, change: ContentChange, success: string) =>
-    Effect.gen(function* () {
-        const storage = yield* BotContentClient;
-        const report = yield* reportOn(interaction);
-        yield* queueReportedJob(interaction, applyChange(storage, report, change, success));
-    });
-
-/** The current document, or the ephemeral answer explaining it is unreadable. */
-const readContentOrAnswer = (storage: BotContentClientService) =>
-    Effect.gen(function* () {
-        const content = yield* Effect.result(storage.loadContent);
-
-        if (Result.isFailure(content)) {
-            yield* logStorageFailure("loadContent", content.failure);
-
-            return null;
-        }
-
-        return content.success;
-    });
 
 // === Slash-command flows =====================================================
 
@@ -220,7 +125,7 @@ export const usesFlow = Effect.fn("Cms.usesFlow")(function* (interaction: Discor
 export const cmsEntryFlow = Effect.fn("Cms.entryFlow")(function* (
     interaction: Discord.APIInteraction,
     section: EntrySection,
-    action: "add" | "edit" | "remove",
+    action: Extract<CmsAction, "add" | "edit" | "remove">,
 ) {
     const config = yield* BotConfig;
 

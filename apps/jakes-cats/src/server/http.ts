@@ -1,5 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as Match from "effect/Match";
+import type * as HttpMethod from "effect/http/HttpMethod";
 import * as Option from "effect/Option";
 import type * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
@@ -15,6 +16,7 @@ import { DeckService } from "./deck-service.ts";
 import { HeartService, type HeartError } from "./heart-service.ts";
 import { jsonResponse } from "./json-response.ts";
 import {
+    MIGRATION_REFUSAL_STATUS,
     MigrationExportRequest,
     MigrationImportRequest,
     MigrationService,
@@ -22,8 +24,6 @@ import {
 } from "./migration-service.ts";
 import { uploadRoute } from "./upload-route.ts";
 import { clientKey, readOrMintVisitor, type Requester, type VisitorId } from "./visitor.ts";
-
-const failed = (message: ServerFailureMessage, status = 503) => jsonResponse({ message }, status);
 
 const heartMessages = {
     InvalidKey: SERVER_FAILURE_MESSAGES.unknownPhoto,
@@ -45,16 +45,6 @@ const heartStatuses = {
     Filtered: 400,
 } satisfies Record<HeartError["reason"], number>;
 
-/** Storage that is unavailable may recover; every other refusal conflicts with the state. */
-const migrationStatuses = {
-    Unavailable: 503,
-    NotPrepared: 409,
-    WrongMode: 409,
-    BaselineIncomplete: 409,
-    NotConverged: 409,
-    InvalidSource: 409,
-} satisfies Record<MigrationError["reason"], number>;
-
 /** The migration operations, named by the path segment after `/api/migration/`. */
 const MigrationOperation = Schema.Literals([
     "status",
@@ -72,8 +62,6 @@ class InvalidBody extends Schema.TaggedError<InvalidBody, { readonly brand: uniq
     { cause: Schema.Defect() },
 ) {}
 
-const notFound = () => jsonResponse({ error: { code: "not_found" } }, 404);
-
 const decodeBody = <S extends Schema.Top>(request: Request, schema: S) =>
     Effect.tryPromise({
         try: () => capRequestBody(request, 4096).json(),
@@ -85,6 +73,18 @@ const decodeBody = <S extends Schema.Top>(request: Request, schema: S) =>
             ),
         ),
     );
+
+/**
+ * The HTTP protocol encoder every API route answers through: a success is its JSON body,
+ * and a refusal is serialized into the status response `encodeRefusal` gives it.
+ */
+const toHttpAnswer =
+    <E>(encodeRefusal: (refusal: E) => Response) =>
+    <A extends Schema.Json, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<Response, never, R> =>
+        Effect.match(effect, {
+            onSuccess: (payload) => jsonResponse(payload),
+            onFailure: encodeRefusal,
+        });
 
 const migrationRoute = Effect.fn("Cats.http.migration")(function* (
     request: Request,
@@ -103,11 +103,10 @@ const migrationRoute = Effect.fn("Cats.http.migration")(function* (
         );
     const migration = yield* MigrationService;
 
-    /** The method each operation answers, and its answer. */
     const endpoints: Record<
         typeof MigrationOperation.Type,
         {
-            readonly method: "GET" | "POST";
+            readonly method: HttpMethod.HttpMethod;
             readonly answer: Effect.Effect<Schema.Json, InvalidBody | MigrationError>;
         }
     > = {
@@ -118,14 +117,16 @@ const migrationRoute = Effect.fn("Cats.http.migration")(function* (
         abort: { method: "POST", answer: migration.abort },
         import: {
             method: "POST",
-            answer: Effect.flatMap(decodeBody(request, MigrationImportRequest), (input) =>
-                migration.importPage(input.phase, input.take),
+            answer: Effect.flatMap(
+                decodeBody(request, MigrationImportRequest),
+                migration.importPage,
             ),
         },
         export: {
             method: "POST",
-            answer: Effect.flatMap(decodeBody(request, MigrationExportRequest), (input) =>
-                migration.exportPage(input.phase, input.after, input.take, input.through),
+            answer: Effect.flatMap(
+                decodeBody(request, MigrationExportRequest),
+                migration.exportPage,
             ),
         },
     };
@@ -137,23 +138,18 @@ const migrationRoute = Effect.fn("Cats.http.migration")(function* (
 
     if (Option.isNone(endpoint))
         return request.method === "POST"
-            ? notFound()
+            ? jsonResponse({ error: { code: "not_found" } }, 404)
             : jsonResponse({ error: { code: "method_not_allowed" } }, 405);
 
-    // A refusal names only its reason.
     return yield* endpoint.value.answer.pipe(
-        Effect.map((body) => jsonResponse(body)),
-        Effect.catchTags({
-            "Cats.InvalidBody": () =>
-                Effect.succeed(failed(SERVER_FAILURE_MESSAGES.notAllowed, 400)),
-            "Cats.MigrationError": (error) =>
-                Effect.succeed(
-                    jsonResponse(
-                        { error: { code: error.reason } },
-                        migrationStatuses[error.reason],
-                    ),
-                ),
-        }),
+        toHttpAnswer((refusal) =>
+            Match.valueTags(refusal, {
+                "Cats.InvalidBody": () =>
+                    jsonResponse({ message: SERVER_FAILURE_MESSAGES.notAllowed }, 400),
+                "Cats.MigrationError": ({ reason }) =>
+                    jsonResponse({ error: { code: reason } }, MIGRATION_REFUSAL_STATUS[reason]),
+            }),
+        ),
     );
 });
 
@@ -161,35 +157,36 @@ const readRoute = Effect.fn("Cats.http.read")(function* (path: string, visitorId
     const deck = yield* DeckService;
 
     if (path === "/api/deck")
-        return yield* deck.shuffled(visitorId).pipe(
-            Effect.match({
-                onSuccess: (payload) => jsonResponse(payload),
-                onFailure: () => failed(SERVER_FAILURE_MESSAGES.deckUnavailable),
-            }),
-        );
+        return yield* deck
+            .shuffled(visitorId)
+            .pipe(
+                toHttpAnswer(() =>
+                    jsonResponse({ message: SERVER_FAILURE_MESSAGES.deckUnavailable }, 503),
+                ),
+            );
 
     if (path === "/api/top")
-        return yield* deck.leaderboard(visitorId).pipe(
-            Effect.match({
-                onSuccess: (payload) => jsonResponse(payload),
-                onFailure: () => failed(SERVER_FAILURE_MESSAGES.leaderboardUnavailable),
-            }),
-        );
+        return yield* deck
+            .leaderboard(visitorId)
+            .pipe(
+                toHttpAnswer(() =>
+                    jsonResponse({ message: SERVER_FAILURE_MESSAGES.leaderboardUnavailable }, 503),
+                ),
+            );
 
     if (path.startsWith("/api/photo/"))
         return yield* deck.detail(path.slice("/api/photo/".length), visitorId).pipe(
-            Effect.match({
-                onSuccess: (payload) => jsonResponse(payload),
-                onFailure: (error) =>
-                    Match.valueTags(error, {
-                        "Deck.PhotoNotFound": () =>
-                            failed(SERVER_FAILURE_MESSAGES.unknownPhoto, 404),
-                        "Deck.Error": () => failed(SERVER_FAILURE_MESSAGES.photoUnavailable, 503),
-                    }),
-            }),
+            toHttpAnswer((refusal) =>
+                Match.valueTags(refusal, {
+                    "Deck.PhotoNotFound": () =>
+                        jsonResponse({ message: SERVER_FAILURE_MESSAGES.unknownPhoto }, 404),
+                    "Deck.Error": () =>
+                        jsonResponse({ message: SERVER_FAILURE_MESSAGES.photoUnavailable }, 503),
+                }),
+            ),
         );
 
-    return notFound();
+    return jsonResponse({ error: { code: "not_found" } }, 404);
 });
 
 const heartRoute = Effect.fn("Cats.http.heart")(function* (request: Request, requester: Requester) {
@@ -197,15 +194,14 @@ const heartRoute = Effect.fn("Cats.http.heart")(function* (request: Request, req
 
     return yield* decodeBody(request, LikeInput).pipe(
         Effect.flatMap((input) => heart.heart(input, requester)),
-        Effect.match({
-            onSuccess: (payload) => jsonResponse(payload),
-            onFailure: (error) =>
-                Match.valueTags(error, {
-                    "Cats.InvalidBody": () => failed(SERVER_FAILURE_MESSAGES.notAllowed, 400),
-                    "Heart.Error": ({ reason }) =>
-                        failed(heartMessages[reason], heartStatuses[reason]),
-                }),
-        }),
+        toHttpAnswer((refusal) =>
+            Match.valueTags(refusal, {
+                "Cats.InvalidBody": () =>
+                    jsonResponse({ message: SERVER_FAILURE_MESSAGES.notAllowed }, 400),
+                "Heart.Error": ({ reason }) =>
+                    jsonResponse({ message: heartMessages[reason] }, heartStatuses[reason]),
+            }),
+        ),
     );
 });
 
@@ -217,23 +213,23 @@ const commentRoute = Effect.fn("Cats.http.comment")(function* (
 
     return yield* decodeBody(request, CommentInput).pipe(
         Effect.flatMap((input) => heart.comment(input, requester)),
-        Effect.match({
-            onSuccess: (payload) => jsonResponse(payload),
-            onFailure: (error) =>
-                Match.valueTags(error, {
-                    "Cats.InvalidBody": () =>
-                        failed(SERVER_FAILURE_MESSAGES.commentNotAllowed, 400),
-                    "Heart.Error": ({ reason }) =>
-                        failed(
-                            {
+        toHttpAnswer((refusal) =>
+            Match.valueTags(refusal, {
+                "Cats.InvalidBody": () =>
+                    jsonResponse({ message: SERVER_FAILURE_MESSAGES.commentNotAllowed }, 400),
+                "Heart.Error": ({ reason }) =>
+                    jsonResponse(
+                        {
+                            message: {
                                 ...heartMessages,
                                 Unavailable: SERVER_FAILURE_MESSAGES.commentsUnavailable,
                                 Filtered: SERVER_FAILURE_MESSAGES.commentNotAllowed,
                             }[reason],
-                            heartStatuses[reason],
-                        ),
-                }),
-        }),
+                        },
+                        heartStatuses[reason],
+                    ),
+            }),
+        ),
     );
 });
 
@@ -270,13 +266,13 @@ const route = Effect.fn("Cats.http.route")(function* (
 
     if (request.method === "GET") return yield* readRoute(path, requester.visitorId);
 
-    if (request.method !== "POST") return notFound();
+    if (request.method === "POST" && path === "/api/hearts")
+        return yield* heartRoute(request, requester);
 
-    if (path === "/api/hearts") return yield* heartRoute(request, requester);
+    if (request.method === "POST" && path === "/api/comments")
+        return yield* commentRoute(request, requester);
 
-    if (path === "/api/comments") return yield* commentRoute(request, requester);
-
-    return notFound();
+    return jsonResponse({ error: { code: "not_found" } }, 404);
 });
 
 export const handleCatsRequest = Effect.fn("Cats.http")(function* (

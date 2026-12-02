@@ -2,14 +2,14 @@ import { Glyph } from "#components/Icon";
 import { deckOf, positionOf, type PhotoDeck } from "#domain/PhotoDeck";
 import { ListPhotos } from "#queries/ListPhotos";
 import type { Photo, PhotoTag } from "@artisann-port/presence/photos";
-import { ImageNotFound01Icon, ImagesIcon } from "@hugeicons-pro/core-solid-rounded";
+import { ImagesIcon } from "@hugeicons-pro/core-solid-rounded";
 import { Component, Mount, Subscription, UiStruct } from "@effect/ui";
 import { Html, HtmlSubscription } from "@effect/ui/html";
 import { Array as Arr, Effect, Option, Random, Schema, Stream } from "effect";
 import { AsyncResult } from "effect/reactivity";
 
 import type { ApiError } from "../../lib/api-client.ts";
-import { TrackSwipe, TrackVisibility } from "../gestures.ts";
+import { TrackVisibility } from "../gestures.ts";
 import {
     beginExit,
     centered,
@@ -26,15 +26,60 @@ import {
     springFrame,
     traitsOf,
 } from "../model.ts";
+import { Carousel } from "./Carousel.ts";
+import { PhotoCards } from "./PhotoCards.ts";
 
-/** What each placement shows: its photos' tag, the subject its labels name, its empty text. */
-const PLACEMENTS: Record<
-    GalleryPlacement,
-    { readonly tag: PhotoTag; readonly subject: string; readonly emptyText: string }
-> = {
-    "life-desktop": { tag: "life", subject: "Life", emptyText: "A few moments from my life" },
-    "life-mobile": { tag: "life", subject: "Life", emptyText: "A few moments from my life" },
-    cats: { tag: "cats", subject: "Cat", emptyText: "Cat photos go here" },
+interface PlacementCopy {
+    readonly tag: PhotoTag;
+    /** The subject its labels name. */
+    readonly subject: string;
+    readonly emptyText: string;
+    /** The empty text's extra classes: the desktop sidebar sets it aside. */
+    readonly emptyTextClass: string;
+}
+
+const PLACEMENTS: Record<GalleryPlacement, PlacementCopy> = {
+    "life-desktop": {
+        tag: "life",
+        subject: "Life",
+        emptyText: "A few moments from my life",
+        emptyTextClass: " text-aside",
+    },
+    "life-mobile": {
+        tag: "life",
+        subject: "Life",
+        emptyText: "A few moments from my life",
+        emptyTextClass: "",
+    },
+    cats: { tag: "cats", subject: "Cat", emptyText: "Cat photos go here", emptyTextClass: "" },
+};
+
+/** The placements that show the life photos in a sidebar card, one per breakpoint. */
+const LifePlacement = Schema.Literals(["life-desktop", "life-mobile"]);
+
+type LifePlacement = typeof LifePlacement.Type;
+
+interface LifeSidebar {
+    readonly designNode: string;
+    readonly section: Option.Option<string>;
+    readonly size: string;
+    /** The breakpoint class that hides this sidebar where the other one shows. */
+    readonly hidden: string;
+}
+
+const LIFE_SIDEBARS: Record<LifePlacement, LifeSidebar> = {
+    "life-desktop": {
+        designNode: "B2q4fP",
+        section: Option.none(),
+        size: "h-85 max-h-110 flex-none gap-2 max-lg:hidden",
+        hidden: "max-lg:hidden",
+    },
+    "life-mobile": {
+        designNode: "P9RRLh",
+        section: Option.some("personal-photos"),
+        size: "aspect-4/5 max-h-110 flex-none gap-2 lg:hidden",
+        hidden: "lg:hidden",
+    },
 };
 
 const GalleryDef = Html.component({
@@ -67,115 +112,6 @@ const deckFor = (
         AsyncResult.getOrElse(result, (): readonly Photo[] => []),
     );
 
-const photoContent = GalleryDef.fragment((h, model: GalleryModel, photo: Photo, alt: string) =>
-    model.failedKeys.includes(photo.key)
-        ? h.div.class("flex flex-col items-center gap-2").children(
-              Glyph(h, ImageNotFound01Icon).attrs({
-                  viewBox: "0 0 24 24",
-                  width: "28",
-                  height: "28",
-                  fill: "none",
-                  "aria-hidden": "true",
-              }),
-              h.p.class("text-image-caption text-muted-foreground").children("Photo unavailable"),
-          )
-        : h.img
-              .attrs({
-                  src: photo.url,
-                  alt,
-                  loading: "lazy",
-                  decoding: "async",
-                  draggable: "false",
-              })
-              .on("error", GalleryMessage.FailedImage({ key: photo.key }))
-              .class("size-full rounded-xl object-cover select-none"),
-);
-
-const cards = GalleryDef.fragment((h, model: GalleryModel, deck: PhotoDeck) => {
-    const photos = deck.photos;
-    const position = positionOf(deck, model.selectedKey);
-    const { x, peek, gesture, exit } = traitsOf(model.motion);
-
-    const canSwipe = photos.length > 1;
-    const photoNoun = `${PLACEMENTS[h.props.placement].subject} photo`;
-
-    // The top card follows the drag and tilts up to 15° at 200px; reduced motion keeps it flat.
-    const tilt = model.reducedMotion ? 0 : Math.max(-15, Math.min(15, (x * 15) / 200));
-    const topTransform = `translateX(${x}px) rotate(${tilt}deg)`;
-
-    return h.div.class("relative size-full min-h-0 rounded-xl").children(
-        ...Array.from({ length: Math.min(2, photos.length) }, (_, offset) => {
-            const top = offset === 0;
-            const index = (position + (top ? 0 : peek) + photos.length) % photos.length;
-            const photo = photos[index];
-
-            if (photo === undefined) return null;
-
-            const swipeable = top && canSwipe;
-
-            const card = h.div
-                .key(photo.key)
-                .attr("aria-hidden", top ? "false" : "true")
-                .class(
-                    `absolute inset-0 flex items-center justify-center overflow-hidden rounded-xl bg-muted${swipeable ? " cursor-grab touch-pan-y active:cursor-grabbing" : ""}${!top ? " pointer-events-none" : ""}`,
-                )
-                .style({
-                    zIndex: String(3 - offset),
-                    transform: top ? topTransform : "translateX(0px) rotate(0deg)",
-                    willChange: swipeable ? "transform" : "auto",
-                })
-                .attr("data-gallery-top", top ? "" : undefined);
-
-            const content = photoContent(
-                h,
-                model,
-                photo,
-                top ? `${photoNoun} ${index + 1} of ${photos.length}` : "",
-            );
-
-            return swipeable
-                ? card
-                      .onMount(
-                          TrackSwipe({
-                              ready:
-                                  !model.shuffling && Option.isNone(gesture) && Option.isNone(exit),
-                              pointerId: Option.map(gesture, ({ pointerId }) => pointerId),
-                          }),
-                      )
-                      .children(content)
-                : card.children(content);
-        }),
-    );
-});
-
-/** A touch pointer, which has no hover: its enter and leave never pause the rotation. */
-const TouchPointer = Schema.Literal("touch");
-
-/** Makes a div the keyboard- and pointer-aware carousel: arrows advance, hover and focus pause. */
-const Carousel = <
-    B extends Html.Element<GalleryMessage, unknown, Html.EventsOf<"div">, HTMLDivElement, "div">,
->(
-    builder: B,
-): B =>
-    builder
-        .on("pointerenter", ({ pointerType }) =>
-            Schema.is(TouchPointer)(pointerType) ? undefined : GalleryMessage.EnteredCarousel(),
-        )
-        .on("pointerleave", ({ pointerType }) =>
-            Schema.is(TouchPointer)(pointerType) ? undefined : GalleryMessage.LeftCarousel(),
-        )
-        .on("focus", GalleryMessage.FocusedCarousel())
-        .on("blur", GalleryMessage.BlurredCarousel())
-        .attrs({ tabindex: "0", "aria-keyshortcuts": "ArrowLeft ArrowRight" })
-        .on(
-            "keydown",
-            ({ key }) =>
-                key === "ArrowLeft" || key === "ArrowRight"
-                    ? GalleryMessage.PressedArrow({ delta: key === "ArrowLeft" ? -1 : 1 })
-                    : undefined,
-            { preventDefault: true },
-        );
-
 const emptyClass =
     "flex w-full min-w-0 flex-col items-center justify-center rounded-xl bg-muted p-6 text-center text-caption text-muted-foreground";
 
@@ -204,20 +140,19 @@ const emptyMedia = GalleryDef.fragment((h, size: number) =>
 );
 
 const emptyDescription = GalleryDef.fragment((h, unavailable: boolean) => {
-    const placement = h.props.placement;
-    const { subject, emptyText } = PLACEMENTS[placement];
+    const { subject, emptyText, emptyTextClass } = PLACEMENTS[h.props.placement];
 
     return h.div
         .attr("data-slot", "empty-description")
         .class(
-            `text-caption text-muted-foreground [&>a]:underline [&>a]:underline-offset-4 [&>a:hover]:text-primary${placement === "life-desktop" ? " text-aside" : ""}`,
+            `text-caption text-muted-foreground [&>a]:underline [&>a]:underline-offset-4 [&>a:hover]:text-primary${emptyTextClass}`,
         )
         .children(unavailable ? `${subject} photos are temporarily unavailable.` : emptyText);
 });
 
+/** The announced position; each gallery adds the classes that show or hide it. */
 const liveStatus = GalleryDef.fragment(
     (h, model: GalleryModel, deck: PhotoDeck, unavailable: boolean) => {
-        const cats = h.props.placement === "cats";
         const count = deck.photos.length;
         const position = positionOf(deck, model.selectedKey);
         const current = deck.photos[position];
@@ -230,11 +165,6 @@ const liveStatus = GalleryDef.fragment(
                 // Automatic advances stay silent; arrow keys and swipes pause rotation and are announced.
                 "aria-live": rotating(model, count) && !unavailable ? "off" : "polite",
             })
-            .class(
-                cats
-                    ? "sr-only"
-                    : `text-image-caption text-muted-foreground${unavailable ? "" : " sr-only"}`,
-            )
             .children(status);
     },
 );
@@ -255,35 +185,30 @@ const catsGallery = GalleryDef.fragment(
                               "aria-label": "Cat photo carousel, swipe to browse",
                           })
                           .class(`${frameClass} aspect-4/5 w-full shrink-0`),
-                  ).children(cards(h, model, deck));
+                  ).children(PhotoCards(h, model, deck, PLACEMENTS[h.props.placement].subject));
 
         return h.div
             .id(`portfolio-gallery-${h.props.placement}`)
             .attr("data-slot", "card-content")
             .class("px-(--card-spacing) relative flex min-h-0 flex-1 flex-col")
             .onMount(trackVisibility)
-            .children(content, liveStatus(h, model, deck, unavailable));
+            .children(content, liveStatus(h, model, deck, unavailable).class("sr-only"));
     },
 );
 
 const lifeGallery = GalleryDef.fragment(
-    (h, model: GalleryModel, deck: PhotoDeck, unavailable: boolean) => {
-        const placement = h.props.placement;
-        const desktop = placement === "life-desktop";
+    (h, placement: LifePlacement, model: GalleryModel, deck: PhotoDeck, unavailable: boolean) => {
+        const { designNode, section, size, hidden } = LIFE_SIDEBARS[placement];
 
         const root = h.div.id(`portfolio-gallery-${placement}`).attrs({
-            "data-design-node": desktop ? "B2q4fP" : "P9RRLh",
-            "data-portfolio-section": desktop ? undefined : "personal-photos",
+            "data-design-node": designNode,
+            "data-portfolio-section": Option.getOrUndefined(section),
         });
-
-        const sidebarSize = desktop
-            ? "h-85 max-h-110 flex-none gap-2 max-lg:hidden"
-            : "aspect-4/5 max-h-110 flex-none gap-2 lg:hidden";
 
         if (deck.photos.length === 0)
             return root
                 .attr("data-slot", "empty")
-                .class(`${emptyClass} ${sidebarSize}`)
+                .class(`${emptyClass} ${size}`)
                 .attr("role", unavailable ? "status" : undefined)
                 .onMount(trackVisibility)
                 .children(
@@ -296,29 +221,19 @@ const lifeGallery = GalleryDef.fragment(
         return Carousel(
             root
                 .attrs({ role: "group", "aria-label": "Life photo carousel, swipe to browse" })
-                .class(
-                    `flex min-w-0 flex-none flex-col ${desktop ? "max-lg:hidden" : "lg:hidden"}`,
-                ),
+                .class(`flex min-w-0 flex-none flex-col ${hidden}`),
         )
             .onMount(trackVisibility)
             .children(
                 h.div
-                    .class(`${frameClass} ${sidebarSize} w-full p-2.5`)
-                    .children(cards(h, model, deck)),
-                liveStatus(h, model, deck, unavailable),
+                    .class(`${frameClass} ${size} w-full p-2.5`)
+                    .children(PhotoCards(h, model, deck, PLACEMENTS[placement].subject)),
+                liveStatus(h, model, deck, unavailable).class(
+                    `text-image-caption text-muted-foreground${unavailable ? "" : " sr-only"}`,
+                ),
             );
     },
 );
-
-const galleryView = GalleryDef.view((h, model) => {
-    const result = h.queries.photos;
-    const deck = deckFor(model, result);
-    const unavailable = AsyncResult.isFailure(result);
-
-    return h.props.placement === "cats"
-        ? catsGallery(h, model, deck, unavailable)
-        : lifeGallery(h, model, deck, unavailable);
-});
 
 export const GalleryNoDeps = GalleryDef.make({
     init: () => ({
@@ -576,7 +491,16 @@ export const GalleryNoDeps = GalleryDef.make({
                 ),
         ];
     },
-    view: galleryView,
+    view: (h, model) => {
+        const result = h.queries.photos;
+        const deck = deckFor(model, result);
+        const unavailable = AsyncResult.isFailure(result);
+        const placement = h.props.placement;
+
+        return Schema.is(LifePlacement)(placement)
+            ? lifeGallery(h, placement, model, deck, unavailable)
+            : catsGallery(h, model, deck, unavailable);
+    },
 });
 
 /**
