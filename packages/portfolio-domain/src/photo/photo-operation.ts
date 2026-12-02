@@ -81,11 +81,21 @@ export const PhotoOperationsState = Schema.Struct({
 
 export type PhotoOperationsState = typeof PhotoOperationsState.Type;
 
+export const PhotoUploadedOutcome = Schema.TaggedStruct("Uploaded", {
+    etag: Schema.NonEmptyString,
+});
+
+export const PhotoDeletedOutcome = Schema.TaggedStruct("Deleted", {});
+
+export const PhotoCollisionOutcome = Schema.TaggedStruct("Collision", {});
+
+export const PhotoChangedOutcome = Schema.TaggedStruct("Changed", {});
+
 export const PhotoOperationOutcome = Schema.Union([
-    Schema.TaggedStruct("Uploaded", { etag: Schema.NonEmptyString }),
-    Schema.TaggedStruct("Deleted", {}),
-    Schema.TaggedStruct("Collision", {}),
-    Schema.TaggedStruct("Changed", {}),
+    PhotoUploadedOutcome,
+    PhotoDeletedOutcome,
+    PhotoCollisionOutcome,
+    PhotoChangedOutcome,
 ]);
 
 export type PhotoOperationOutcome = typeof PhotoOperationOutcome.Type;
