@@ -51,8 +51,10 @@ set at build time. Leave it unset for untracked local builds.
 
 `TYPESAFE_API_KEY` lets the Jev lint rules send paid model requests during
 `bun run check` and `bun run lint`. Without it they skip locally, but CI fails.
-Commits strip the key before linting, so only manual lints and CI spend
-requests.
+The key is an OpenRouter key, so also set
+`TYPESAFE_BASE_URL=https://openrouter.ai/api`. Bun does not pass `.env` to the
+linter on its own; run `env -u CI bun --env-file=.env run lint`. Commits strip
+the key before linting, so only manual lints and CI spend requests.
 
 ## Deploy only with separate approval
 

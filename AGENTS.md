@@ -259,8 +259,9 @@ Config lives only in `vite.config.ts`. No Prettier, ESLint, or EditorConfig.
   upstream source; its `UPSTREAM.md` records the commit and local deviations.
   Update it with the `install-anti-slop` skill, never by hand edits.
 - Jev rules (`anti-slop-effect-jev/*`, `anti-slop-martinfowler-jev/*`) send paid
-  model requests when `TYPESAFE_API_KEY` is set and skip otherwise. Keep the key
-  out of the editor's environment; CI fails without it.
+  model requests when `TYPESAFE_API_KEY` is set and skip otherwise. The key is
+  an OpenRouter key and needs `TYPESAFE_BASE_URL=https://openrouter.ai/api`.
+  Keep both out of the editor's environment; CI fails without them.
 - Type assertions need a `// SAFETY:` comment.
 - Relative imports keep the `.ts` / `.tsx` extension.
 

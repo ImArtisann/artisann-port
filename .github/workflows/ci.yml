@@ -29,8 +29,10 @@ jobs:
                   MOTION_TOKEN: ${{ secrets.MOTION_TOKEN }}
             - run: bun run check
               env:
-                  # Jev lint rules fail a CI run that has no decision-model credential.
+                  # Jev lint rules fail a CI run that has no decision-model credential. The key is
+                  # an OpenRouter key; OpenRouter serves TypeSafe's Jev decision endpoint.
                   TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
+                  TYPESAFE_BASE_URL: https://openrouter.ai/api
             - run: bun run integrity
               if: github.event_name == 'pull_request'
               env:
