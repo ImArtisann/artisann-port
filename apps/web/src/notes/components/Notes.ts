@@ -1,4 +1,5 @@
 import { Glyph, type IconGlyph } from "#components/Icon";
+import { ChallengeGeneration, TurnstileSiteKey } from "#domain/Challenge";
 import { normalizeNoteName, normalizeNoteText } from "@artisann-port/portfolio-domain/content";
 import { NOTE_BODY_MAX, NOTE_NAME_MAX, TURNSTILE_ACTION } from "@artisann-port/presence/notes";
 import { Mount, UiSchema } from "@effect/ui";
@@ -10,6 +11,7 @@ import {
     PlusSignIcon,
 } from "@hugeicons-pro/core-solid-rounded";
 import { Effect, Option, Queue, Schema, Stream } from "effect";
+import type * as Brand from "effect/Brand";
 import { constVoid } from "effect/Function";
 import {
     ComposerFocus,
@@ -30,18 +32,21 @@ export const NotesMessage = UiSchema.TaggedEnum(NotesProviderRequests);
 
 export type NotesMessage = typeof NotesMessage.Type;
 
+/** The id Turnstile gives a rendered widget; only that widget's `remove` takes it. */
+type TurnstileWidgetId = Brand.Branded<string, "TurnstileWidgetId">;
+
 interface TurnstileApi {
     render: (
         container: HTMLElement,
         options: {
-            sitekey: string;
+            sitekey: TurnstileSiteKey;
             action: string;
             callback: (token: string) => void;
             "expired-callback": () => void;
             "error-callback": () => void;
         },
-    ) => string;
-    remove: (widgetId: string) => void;
+    ) => TurnstileWidgetId;
+    remove: (widgetId: TurnstileWidgetId) => void;
     ready: (callback: () => void) => void;
 }
 
@@ -60,21 +65,25 @@ const turnstileApi = (): Option.Option<TurnstileApi> => {
 /** Renders the Turnstile challenge of one composer generation and reports its token's life. */
 export const RenderChallenge = Mount.makeStream(
     "RenderChallenge",
-    { args: { siteKey: Schema.String, generation: Schema.Finite } },
+    { args: { siteKey: TurnstileSiteKey, generation: ChallengeGeneration } },
     (element: HTMLElement, { siteKey, generation }) =>
         Stream.callback<NotesMessage>((queue) =>
             Effect.acquireRelease(
                 Effect.gen(function* () {
                     const runSync = Effect.runSyncWith(yield* Effect.context<never>());
                     let active = true;
-                    let widgetId = Option.none<string>();
+                    let widgetId = Option.none<TurnstileWidgetId>();
                     let timer = 0;
 
                     /**
                      * Runs one call into Turnstile's script, which can throw outside Effect; a
                      * throw is logged, then `recover` runs.
                      */
-                    const callTurnstile = (call: string, run: () => void, recover: () => void) =>
+                    const callTurnstile = (
+                        call: "render" | "ready" | "remove",
+                        run: () => void,
+                        recover: () => void,
+                    ) =>
                         runSync(
                             Effect.try(run).pipe(
                                 Effect.catch((error) =>

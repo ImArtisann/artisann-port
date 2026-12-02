@@ -23,12 +23,15 @@ const start = (photos: ReadonlyArray<DeckPhoto> = [photoA, photoB]) =>
 
 const skip = HtmlLocator.role("button", { name: "Skip this cat" });
 
+/** An event target that sits inside a control, as a focused button does. */
+const control = Object.assign(new EventTarget(), { closest: () => ({}) });
+
 const press = (key: string, onControl = false): SwipeKey => ({
     key,
     altKey: false,
     ctrlKey: false,
     metaKey: false,
-    onControl,
+    target: onControl ? control : null,
 });
 
 describe("the deck", () => {

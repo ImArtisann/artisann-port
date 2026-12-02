@@ -19,7 +19,6 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import { DiscordREST } from "dfx";
-import type { DiscordRestService } from "dfx/DiscordREST";
 import { Interaction, MessageComponentData } from "dfx/Interactions/index";
 import { UI } from "dfx";
 import * as Discord from "dfx/types";
@@ -266,16 +265,16 @@ export class ImageNormalizer extends Context.Service<ImageNormalizer, ImageNorma
 // === Gallery custom ids: `photos:<tag>:<action>:<photoId>[:<etag>]` ==========
 // Only `confirm` carries the ETag the owner saw, and it always does.
 
-export type PhotoGalleryAction = "prev" | "next" | "select" | "delete" | "confirm" | "cancel";
-
-const PHOTO_GALLERY_ACTIONS: readonly PhotoGalleryAction[] = [
+const PhotoGalleryAction = Schema.Literals([
     "prev",
     "next",
     "select",
     "delete",
     "confirm",
     "cancel",
-];
+]);
+
+export type PhotoGalleryAction = typeof PhotoGalleryAction.Type;
 
 /** R2 ETags are hex, with a `-<parts>` suffix for multipart objects; bounded to fit 100 chars. */
 const CONFIRMABLE_ETAG_PATTERN = /^[A-Za-z0-9-]{1,48}$/u;
@@ -311,7 +310,7 @@ export const parsePhotosCustomId = (customId: string): Option.Option<ParsedPhoto
 
     if (parts[0] !== "photos") return Option.none();
     const tag = PHOTO_TAGS.find((candidate) => candidate === parts[1]);
-    const action = PHOTO_GALLERY_ACTIONS.find((candidate) => candidate === parts[2]);
+    const action = Option.getOrUndefined(Schema.decodeUnknownOption(PhotoGalleryAction)(parts[2]));
     const photoId = parts[3];
 
     if (tag === undefined || action === undefined || photoId === undefined || photoId === "")
@@ -486,41 +485,26 @@ export const renderDeleteConfirmation = (
     ],
 });
 
-const toPatchPayload = (payload: GalleryPayload): Discord.IncomingWebhookUpdateRequestPartial => ({
-    content: Option.getOrElse(payload.content, () => ""),
-    embeds: payload.embeds,
-    components: payload.components,
-    allowed_mentions: { parse: [] },
-});
-
-/** Immediate ephemeral gallery message (type 4) — unused for deferred flows. */
-export const galleryMessageResponse = (
-    payload: GalleryPayload,
-): Discord.CreateInteractionResponseRequest => ({
-    type: Discord.InteractionCallbackTypes.CHANNEL_MESSAGE_WITH_SOURCE,
-    data: {
-        content: Option.getOrElse(payload.content, () => ""),
-        embeds: payload.embeds,
-        components: payload.components,
-        flags: Discord.MessageFlags.Ephemeral,
-        allowed_mentions: { parse: [] },
-    },
-});
-
 // === Flows ===================================================================
 
-interface Reporter {
-    readonly rest: DiscordRestService;
-    readonly clientId: string;
-}
+/**
+ * The gallery edit for one interaction's deferred response, bound to that
+ * interaction's token so a queued job can report after the ACK.
+ */
+const galleryPatcherFor = (interaction: Discord.APIInteraction) =>
+    Effect.gen(function* () {
+        const rest = yield* DiscordREST;
+        const config = yield* BotConfig;
 
-const patchGallery = (
-    reporter: Reporter,
-    interaction: Discord.APIInteraction,
-    payload: GalleryPayload,
-) =>
-    reporter.rest.updateOriginalWebhookMessage(reporter.clientId, interaction.token, {
-        payload: toPatchPayload(payload),
+        return (payload: GalleryPayload) =>
+            rest.updateOriginalWebhookMessage(config.clientId, interaction.token, {
+                payload: {
+                    content: Option.getOrElse(payload.content, () => ""),
+                    embeds: payload.embeds,
+                    components: payload.components,
+                    allowed_mentions: { parse: [] },
+                },
+            });
     });
 
 /**
@@ -536,8 +520,7 @@ export const uploadPhotoFlow = Effect.fn("Photos.uploadFlow")(function* (
     const photoClient = yield* BotPhotoClient;
     const normalizer = yield* ImageNormalizer;
     const client = yield* HttpClient.HttpClient;
-    const rest = yield* DiscordREST;
-    const reporter: Reporter = { rest, clientId: config.clientId };
+    const patchGallery = yield* galleryPatcherFor(interaction);
 
     const url = parseAttachmentUrl(attachment.url);
 
@@ -569,7 +552,7 @@ export const uploadPhotoFlow = Effect.fn("Photos.uploadFlow")(function* (
 
             const publicUrl = publicUrlOption.value;
 
-            yield* patchGallery(reporter, interaction, {
+            yield* patchGallery({
                 content: Option.some(`Uploaded a ${tag} photo: ${publicUrl}`),
                 embeds: [{ image: { url: publicUrl } }],
                 components: [],
@@ -588,20 +571,14 @@ export const browsePhotosFlow = Effect.fn("Photos.browseFlow")(function* (
     interaction: Discord.APIInteraction,
     tag: PhotoTag,
 ) {
-    const config = yield* BotConfig;
     const photoClient = yield* BotPhotoClient;
-    const rest = yield* DiscordREST;
-    const reporter: Reporter = { rest, clientId: config.clientId };
+    const patchGallery = yield* galleryPatcherFor(interaction);
 
     yield* queueReportedJob(
         interaction,
         Effect.gen(function* () {
             const photos = yield* photoClient.listPhotos(tag);
-            yield* patchGallery(
-                reporter,
-                interaction,
-                renderGallery(tag, photos, Option.none(), Option.none()),
-            );
+            yield* patchGallery(renderGallery(tag, photos, Option.none(), Option.none()));
         }),
     );
 
@@ -755,10 +732,8 @@ export const handlePhotosComponent = Effect.gen(function* () {
     if (!(yield* authorizeOwner)) return ephemeralResponse(PRIVATE_BOT_MESSAGE);
     const interaction = yield* Interaction;
     const data = yield* MessageComponentData;
-    const config = yield* BotConfig;
     const photoClient = yield* BotPhotoClient;
-    const rest = yield* DiscordREST;
-    const reporter: Reporter = { rest, clientId: config.clientId };
+    const patchGallery = yield* galleryPatcherFor(interaction);
 
     const parsedOption = parsePhotosCustomId(data.custom_id);
 
@@ -771,7 +746,7 @@ export const handlePhotosComponent = Effect.gen(function* () {
     const job = Effect.gen(function* () {
         const photos = yield* photoClient.listPhotos(parsed.tag);
         const payload = yield* galleryAfterAction(photoClient, parsed, chosenFromSelect, photos);
-        yield* patchGallery(reporter, interaction, payload);
+        yield* patchGallery(payload);
     });
 
     // Failures fall through to `queueReportedJob`, which reports them by editing the

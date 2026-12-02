@@ -1,3 +1,9 @@
+import {
+    ChallengeGeneration,
+    FIRST_CHALLENGE,
+    nextChallenge,
+    TurnstileSiteKey,
+} from "#domain/Challenge";
 import { LocalNote, StoredLocalNotes } from "#domain/LocalNote";
 import {
     normalizeNoteName,
@@ -51,7 +57,7 @@ const decodeStoredNotes = Schema.decodeUnknownOption(StoredLocalNotes);
 
 export const NotesProviderProps = Schema.Struct({
     notes: Schema.Array(VisitorNote),
-    siteKey: Schema.String,
+    siteKey: TurnstileSiteKey,
     composerEnabled: Schema.Boolean,
 });
 
@@ -70,7 +76,7 @@ const NotesProviderModel = Schema.Struct({
     submitState: SubmitState,
     feedback: Schema.String,
     token: Schema.NullOr(Schema.String),
-    challengeGeneration: Schema.Finite,
+    challengeGeneration: ChallengeGeneration,
     direction: Direction,
     heights: Heights,
     composerFocus: Schema.NullOr(ComposerFocus),
@@ -85,14 +91,14 @@ export const NotesProviderShared = Schema.Struct({
     count: Schema.Finite,
     localLoaded: Schema.Boolean,
     enabled: Schema.Boolean,
-    siteKey: Schema.String,
+    siteKey: TurnstileSiteKey,
     composerPlacement: Schema.NullOr(NotesPlacement),
     name: Schema.String,
     body: Schema.String,
     verified: Schema.Boolean,
     submitState: SubmitState,
     feedback: Schema.String,
-    challengeGeneration: Schema.Finite,
+    challengeGeneration: ChallengeGeneration,
     direction: Direction,
     heights: Heights,
     /** The field to focus when the composer moves to another placement. */
@@ -109,9 +115,9 @@ export const NotesProviderRequests = {
     RequestedCloseComposer: { placement: NotesPlacement },
     UpdatedName: { value: Schema.String },
     UpdatedBody: { value: Schema.String },
-    ReceivedToken: { generation: Schema.Finite, token: Schema.String },
+    ReceivedToken: { generation: ChallengeGeneration, token: Schema.String },
     /** Turnstile voided the generation's token: it expired, or the widget failed. */
-    VoidedToken: { generation: Schema.Finite },
+    VoidedToken: { generation: ChallengeGeneration },
     SubmittedNoteForm: {},
     MeasuredNote: { placement: NotesPlacement, id: Schema.String, height: Schema.Finite },
     FocusedNameField: {},
@@ -265,7 +271,7 @@ export class SubmitNote extends Command.Service<SubmitNote>()("notes/SubmitNote"
 }
 
 /** Whether a Turnstile answer is for the open composer's current, not yet submitted challenge. */
-const answersChallenge = (model: NotesProviderModel, generation: number): boolean =>
+const answersChallenge = (model: NotesProviderModel, generation: ChallengeGeneration): boolean =>
     generation === model.challengeGeneration &&
     model.composerPlacement !== null &&
     model.submitState !== "submitting";
@@ -489,7 +495,7 @@ export const NotesProvider = NotesProviderDef.make({
             submitState: "idle",
             feedback: "",
             token: null,
-            challengeGeneration: 0,
+            challengeGeneration: FIRST_CHALLENGE,
             direction: 1,
             heights: { desktop: null, mobile: null },
             composerFocus: null,
@@ -523,7 +529,7 @@ export const NotesProvider = NotesProviderDef.make({
                 : $.evolve({
                       composerPlacement: placement,
                       token: null,
-                      challengeGeneration: (generation) => generation + 1,
+                      challengeGeneration: nextChallenge,
                       composerFocus: null,
                       handover: null,
                   }),
@@ -532,7 +538,7 @@ export const NotesProvider = NotesProviderDef.make({
                 ? $.evolve({
                       composerPlacement: null,
                       token: null,
-                      challengeGeneration: (generation) => generation + 1,
+                      challengeGeneration: nextChallenge,
                       composerFocus: null,
                       handover: null,
                   })
@@ -545,7 +551,7 @@ export const NotesProvider = NotesProviderDef.make({
                 : $.evolve({
                       composerPlacement: visible,
                       token: null,
-                      challengeGeneration: (generation) => generation + 1,
+                      challengeGeneration: nextChallenge,
                       handover: $.model.composerFocus,
                   });
         },
@@ -582,7 +588,7 @@ export const NotesProvider = NotesProviderDef.make({
                 submitState: "sent",
                 feedback: "Shown here and sent for review. It will be public after approval.",
                 token: null,
-                challengeGeneration: $.model.challengeGeneration + 1,
+                challengeGeneration: nextChallenge($.model.challengeGeneration),
             });
 
             return $.set(next).run(PersistNotes.make({ notes: next.local }).pipe(Command.asNoop));
@@ -594,7 +600,7 @@ export const NotesProvider = NotesProviderDef.make({
                       submitState: "failed",
                       feedback: "Sending failed. Your note is still here — please try again.",
                       token: null,
-                      challengeGeneration: (generation) => generation + 1,
+                      challengeGeneration: nextChallenge,
                   })
                 : $.model,
         MeasuredNote: ($, { placement, id, height }) => {

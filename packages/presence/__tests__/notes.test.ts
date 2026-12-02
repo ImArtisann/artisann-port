@@ -1,5 +1,6 @@
-import { assert, describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "vite-plus/test";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Match from "effect/Match";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
@@ -180,12 +181,11 @@ describe("visitor submission contract", () => {
             state: "pending",
         };
 
-        const encoded = encodeNotePayload(payload);
-        assert(Option.isSome(encoded));
-        expect(decodeNotePayload(encoded.value)).toEqual(Option.some(payload));
+        const encoded = Effect.runSync(encodeNotePayload(payload));
+        expect(Effect.runSync(decodeNotePayload(encoded))).toEqual(payload);
         const review = Effect.runSync(noteReviewMessage(payload));
-        expect(decodeNotePayload(review.embeds[0]?.footer?.text ?? "")).toEqual(
-            Option.some(payload),
+        expect(Effect.runSync(decodeNotePayload(review.embeds[0]?.footer?.text ?? ""))).toEqual(
+            payload,
         );
         expect(review.allowed_mentions.parse).toEqual([]);
         expect(review.components[0]?.components).toEqual([
@@ -198,7 +198,9 @@ describe("visitor submission contract", () => {
                 style: 4,
             }),
         ]);
-        expect(decodeNotePayload("note.v1:invalid-base64%")).toEqual(Option.none());
+        expect(
+            Exit.isFailure(Effect.runSyncExit(decodeNotePayload("note.v1:invalid-base64%"))),
+        ).toBe(true);
     });
 
     it("round-trips a footer whose base64url encoding contains - and _", () => {
@@ -211,20 +213,18 @@ describe("visitor submission contract", () => {
             state: "pending",
         };
 
-        const hyphenEncoded = encodeNotePayload(withHyphen);
-        assert(Option.isSome(hyphenEncoded));
-        expect(hyphenEncoded.value).toContain("-");
-        expect(decodeNotePayload(hyphenEncoded.value)).toEqual(Option.some(withHyphen));
+        const hyphenEncoded = Effect.runSync(encodeNotePayload(withHyphen));
+        expect(hyphenEncoded).toContain("-");
+        expect(Effect.runSync(decodeNotePayload(hyphenEncoded))).toEqual(withHyphen);
 
         const withUnderscore: NoteReviewPayload = {
             ...withHyphen,
             body: "?????????????",
         };
 
-        const underscoreEncoded = encodeNotePayload(withUnderscore);
-        assert(Option.isSome(underscoreEncoded));
-        expect(underscoreEncoded.value).toContain("_");
-        expect(decodeNotePayload(underscoreEncoded.value)).toEqual(Option.some(withUnderscore));
+        const underscoreEncoded = Effect.runSync(encodeNotePayload(withUnderscore));
+        expect(underscoreEncoded).toContain("_");
+        expect(Effect.runSync(decodeNotePayload(underscoreEncoded))).toEqual(withUnderscore);
     });
 });
 
@@ -232,19 +232,18 @@ describe("notes service", () => {
     it("accepts only Discord webhook hosts and rejects fragments", () => {
         const path = "/api/webhooks/100000000000000005/isolated-webhook-fixture";
 
-        expect(parseDiscordWebhookUrl(`https://discord.com${path}`)).toEqual(
-            Option.some({
-                id: "100000000000000005",
-                token: "isolated-webhook-fixture",
-            }),
-        );
-        expect(Option.isSome(parseDiscordWebhookUrl(`https://discordapp.com${path}`))).toBe(true);
+        const accepts = (url: string) =>
+            Exit.isSuccess(Effect.runSyncExit(parseDiscordWebhookUrl(url)));
+
+        expect(Effect.runSync(parseDiscordWebhookUrl(`https://discord.com${path}`))).toEqual({
+            id: "100000000000000005",
+            token: "isolated-webhook-fixture",
+        });
+        expect(accepts(`https://discordapp.com${path}`)).toBe(true);
         // A URL pointing at another host is a misconfiguration: rewriting it to
         // discord.com would hide the mistake.
-        expect(parseDiscordWebhookUrl(`https://attacker.example${path}`)).toEqual(Option.none());
-        expect(parseDiscordWebhookUrl(`https://discord.com${path}#fragment`)).toEqual(
-            Option.none(),
-        );
+        expect(accepts(`https://attacker.example${path}`)).toBe(false);
+        expect(accepts(`https://discord.com${path}#fragment`)).toBe(false);
     });
 
     it("confirms the private review before returning the pending value", async () => {
@@ -269,10 +268,9 @@ describe("notes service", () => {
             ),
         ).toBe("true");
         const delivered = decodeDeliveredReview(reviewRequest?.body ?? "");
-        const note = decodeNotePayload(delivered.embeds[0]?.footer.text ?? "");
-        assert(Option.isSome(note));
-        expect(note.value.name).toBe("Visitor");
-        expect(note.value.body).toBe("**Hello** 雪");
+        const note = Effect.runSync(decodeNotePayload(delivered.embeds[0]?.footer.text ?? ""));
+        expect(note.name).toBe("Visitor");
+        expect(note.body).toBe("**Hello** 雪");
 
         const verificationRequest = peer.requests.find(
             (request) => new URL(request.url).hostname === "challenges.cloudflare.com",

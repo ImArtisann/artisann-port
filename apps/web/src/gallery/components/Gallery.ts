@@ -31,6 +31,28 @@ const Gesture = Schema.Struct({
 
 type Gesture = typeof Gesture.Type;
 
+/** The top card's horizontal offset in pixels and its speed in pixels per second. */
+const Travel = { x: Schema.Finite, velocity: Schema.Finite };
+
+/**
+ * What the top card is doing: resting in place, following a pointer's gesture, springing back to
+ * rest, or leaving toward `delta` before the next photo takes its place. Only a moving card has
+ * an offset and a speed.
+ */
+const Motion = Schema.Union([
+    Schema.Struct({ phase: Schema.Literal("idle") }),
+    Schema.Struct({ phase: Schema.Literal("dragging"), gesture: Gesture, ...Travel }),
+    Schema.Struct({ phase: Schema.Literal("snapping"), ...Travel }),
+    Schema.Struct({ phase: Schema.Literal("exiting"), delta: Direction, ...Travel }),
+]);
+
+type Motion = typeof Motion.Type;
+
+const RESTING: Motion = { phase: "idle" };
+
+const travelOf = (motion: Motion) =>
+    motion.phase === "idle" ? { x: 0, velocity: 0 } : { x: motion.x, velocity: motion.velocity };
+
 export const GalleryProps = Schema.Struct({ placement: GalleryPlacement });
 
 export type GalleryProps = typeof GalleryProps.Type;
@@ -46,12 +68,8 @@ export const GalleryModel = Schema.Struct({
     visible: Schema.Boolean,
     shuffling: Schema.Boolean,
     shuffleGeneration: Schema.Finite,
-    phase: Schema.Literals(["idle", "dragging", "snapping", "exiting"]),
-    gesture: Schema.OptionFromNullOr(Gesture),
-    x: Schema.Finite,
-    velocity: Schema.Finite,
+    motion: Motion,
     peek: Direction,
-    exitDelta: Direction,
     /** Bumped by every user advance, which restarts the automatic rotation's wait. */
     pauseNonce: Schema.Finite,
     /** Pointer over or focus inside the carousel: automatic rotation waits for both to end. */
@@ -317,10 +335,12 @@ const deckFor = (model: GalleryModel, result: PhotosResult): PhotoDeck =>
 
 /** The gesture that `pointerId` is making, if any. */
 const gestureOf = (model: GalleryModel, pointerId: number): Option.Option<Gesture> =>
-    Option.filter(model.gesture, (gesture) => gesture.pointerId === pointerId);
+    model.motion.phase === "dragging" && model.motion.gesture.pointerId === pointerId
+        ? Option.some(model.motion.gesture)
+        : Option.none();
 
 const centered = (model: GalleryModel): GalleryModel =>
-    UiStruct.evolve(model, { phase: "idle", gesture: Option.none(), x: 0, velocity: 0, peek: 1 });
+    UiStruct.evolve(model, { motion: RESTING, peek: 1 });
 
 const advance = (model: GalleryModel, deck: PhotoDeck, delta: Direction): GalleryModel =>
     UiStruct.evolve(centered(model), { selectedKey: keyAfter(deck, model.selectedKey, delta) });
@@ -346,34 +366,34 @@ const beginExit = (
     delta: Direction,
     byUser: boolean,
 ): GalleryModel => {
-    if (deck.keys.length < 2 || model.shuffling || model.phase === "exiting") return model;
+    if (deck.keys.length < 2 || model.shuffling || model.motion.phase === "exiting") return model;
 
     const next = UiStruct.evolve(model, {
-        gesture: Option.none(),
         peek: delta,
-        exitDelta: delta,
         pauseNonce: (pauseNonce) => pauseNonce + (byUser ? 1 : 0),
     });
 
     return model.reducedMotion
         ? advance(next, deck, delta)
-        : UiStruct.evolve(next, { phase: "exiting" });
+        : UiStruct.evolve(next, {
+              motion: { phase: "exiting", delta, ...travelOf(model.motion) },
+          });
 };
 
 /** One spring step. `deck` is read only when an exit completes and the next photo is chosen. */
 const springFrame = (model: GalleryModel, delta: number, deck: () => PhotoDeck): GalleryModel => {
-    if (model.phase !== "snapping" && model.phase !== "exiting") return model;
+    const { motion } = model;
 
-    const exiting = model.phase === "exiting";
-    const target = exiting ? -model.exitDelta * 400 : 0;
+    if (motion.phase !== "snapping" && motion.phase !== "exiting") return model;
+
+    const exiting = motion.phase === "exiting";
+    const target = exiting ? -motion.delta * 400 : 0;
     const stiffness = exiting ? 400 : 600;
     const damping = exiting ? 40 : 30;
     const elapsed = Math.min(32, Math.max(0, delta)) / 1_000;
     const steps = Math.max(1, Math.ceil(elapsed * 120));
     const step = elapsed / steps;
-    let x = model.x;
-
-    let velocity = model.velocity;
+    let { x, velocity } = motion;
 
     for (let index = 0; index < steps; index += 1) {
         velocity += (-stiffness * (x - target) - damping * velocity) * step;
@@ -381,22 +401,25 @@ const springFrame = (model: GalleryModel, delta: number, deck: () => PhotoDeck):
     }
 
     if (Math.abs(x - target) < 0.5 && Math.abs(velocity) < 5) {
-        return exiting ? advance(model, deck(), model.exitDelta) : centered(model);
+        return exiting ? advance(model, deck(), motion.delta) : centered(model);
     }
 
-    return UiStruct.evolve(model, { x, velocity });
+    return UiStruct.evolve(model, { motion: { ...motion, x, velocity } });
 };
 
 /** Brings a deck in line with the document's visibility and the reduced-motion preference. */
 const settleEnvironment = (model: GalleryModel, deck: () => PhotoDeck): GalleryModel => {
-    if (model.reducedMotion && model.phase === "exiting")
-        return advance(model, deck(), model.exitDelta);
+    const { motion } = model;
 
-    if (model.reducedMotion && model.phase === "snapping") return centered(model);
+    if (model.reducedMotion && motion.phase === "exiting")
+        return advance(model, deck(), motion.delta);
 
-    if (!model.documentVisible && Option.isSome(model.gesture)) return centered(model);
+    if (model.reducedMotion && motion.phase === "snapping") return centered(model);
 
-    if (model.reducedMotion && model.x !== 0) return UiStruct.evolve(model, { x: 0, velocity: 0 });
+    if (!model.documentVisible && motion.phase === "dragging") return centered(model);
+
+    if (model.reducedMotion && motion.phase === "dragging" && motion.x !== 0)
+        return UiStruct.evolve(model, { motion: { ...motion, x: 0, velocity: 0 } });
 
     return model;
 };
@@ -424,12 +447,13 @@ const Icon = <M>(h: Html.H<M>, glyph: IconGlyph, size: number) =>
 const cardStyle = (model: GalleryModel, offset: number, swipeable: boolean) => {
     const top = offset === 0;
 
-    const tilt =
-        top && !model.reducedMotion ? Math.max(-15, Math.min(15, (model.x * 15) / 200)) : 0;
+    const { x } = travelOf(model.motion);
+
+    const tilt = top && !model.reducedMotion ? Math.max(-15, Math.min(15, (x * 15) / 200)) : 0;
 
     return {
         zIndex: String(3 - offset),
-        transform: `translateX(${top ? model.x : 0}px) rotate(${tilt}deg)`,
+        transform: `translateX(${top ? x : 0}px) rotate(${tilt}deg)`,
         willChange: swipeable ? "transform" : "auto",
     };
 };
@@ -495,9 +519,12 @@ const cards = GalleryDef.fragment((h, model: GalleryModel, deck: PhotoDeck) => {
                           TrackSwipe({
                               ready:
                                   !model.shuffling &&
-                                  model.phase !== "exiting" &&
-                                  Option.isNone(model.gesture),
-                              pointerId: Option.map(model.gesture, ({ pointerId }) => pointerId),
+                                  (model.motion.phase === "idle" ||
+                                      model.motion.phase === "snapping"),
+                              pointerId:
+                                  model.motion.phase === "dragging"
+                                      ? Option.some(model.motion.gesture.pointerId)
+                                      : Option.none(),
                           }),
                       )
                       .children(content)
@@ -505,11 +532,6 @@ const cards = GalleryDef.fragment((h, model: GalleryModel, deck: PhotoDeck) => {
         }),
     );
 });
-
-const ARROW_DELTAS = new Map<string, Direction>([
-    ["ArrowLeft", -1],
-    ["ArrowRight", 1],
-]);
 
 /** Makes a div the keyboard- and pointer-aware carousel: arrows advance, hover and focus pause. */
 const Carousel = <
@@ -529,11 +551,10 @@ const Carousel = <
         .attrs({ tabindex: "0", "aria-keyshortcuts": "ArrowLeft ArrowRight" })
         .on(
             "keydown",
-            ({ key }) => {
-                const delta = ARROW_DELTAS.get(key);
-
-                return delta === undefined ? undefined : GalleryMessage.PressedArrow({ delta });
-            },
+            ({ key }) =>
+                key === "ArrowLeft" || key === "ArrowRight"
+                    ? GalleryMessage.PressedArrow({ delta: key === "ArrowLeft" ? -1 : 1 })
+                    : undefined,
             { preventDefault: true },
         );
 
@@ -688,12 +709,8 @@ export const GalleryNoDeps = GalleryDef.make({
         visible: false,
         shuffling: false,
         shuffleGeneration: 0,
-        phase: "idle" as const,
-        gesture: Option.none(),
-        x: 0,
-        velocity: 0,
+        motion: RESTING,
         peek: 1 as const,
-        exitDelta: 1 as const,
         pauseNonce: 0,
         hovered: false,
         focused: false,
@@ -742,7 +759,7 @@ export const GalleryNoDeps = GalleryDef.make({
 
             const next = UiStruct.evolve($.model, { visible });
 
-            return !visible && $.model.phase !== "idle" ? centered(next) : next;
+            return !visible && $.model.motion.phase !== "idle" ? centered(next) : next;
         },
         EnteredCarousel: ($) => $.evolve({ hovered: true }),
         LeftCarousel: ($) => $.evolve({ hovered: false }),
@@ -754,24 +771,29 @@ export const GalleryNoDeps = GalleryDef.make({
             if (
                 photosOf($.queries.photos).length < 2 ||
                 model.shuffling ||
-                model.phase === "exiting" ||
-                Option.isSome(model.gesture)
+                model.motion.phase === "exiting" ||
+                model.motion.phase === "dragging"
             )
                 return model;
 
+            const cardX = travelOf(model.motion).x;
+
             return $.evolve({
-                phase: "dragging",
-                velocity: 0,
-                gesture: Option.some({
-                    pointerId,
-                    startX: x,
-                    startY: y,
-                    lastX: x,
-                    originX: model.x,
-                    lastAt: at,
+                motion: {
+                    phase: "dragging",
+                    gesture: {
+                        pointerId,
+                        startX: x,
+                        startY: y,
+                        lastX: x,
+                        originX: cardX,
+                        lastAt: at,
+                        velocity: 0,
+                        horizontal: false,
+                    },
+                    x: cardX,
                     velocity: 0,
-                    horizontal: false,
-                }),
+                },
             });
         },
         MovedPointer: ($, { pointerId, x, y, at }) => {
@@ -798,12 +820,18 @@ export const GalleryNoDeps = GalleryDef.make({
             const following = horizontal && !model.reducedMotion;
 
             return $.evolve({
-                x: following ? gesture.originX + offset * 0.7 : 0,
-                velocity: following ? velocity * 0.7 : 0,
                 peek: horizontal && offset > 0 ? -1 : 1,
-                gesture: Option.some(
-                    UiStruct.evolve(gesture, { lastX: x, lastAt: at, velocity, horizontal }),
-                ),
+                motion: {
+                    phase: "dragging",
+                    gesture: UiStruct.evolve(gesture, {
+                        lastX: x,
+                        lastAt: at,
+                        velocity,
+                        horizontal,
+                    }),
+                    x: following ? gesture.originX + offset * 0.7 : 0,
+                    velocity: following ? velocity * 0.7 : 0,
+                },
             });
         },
         ReleasedPointer: ($, { pointerId, x, at }) => {
@@ -826,7 +854,10 @@ export const GalleryNoDeps = GalleryDef.make({
             const committed =
                 gesture.horizontal && (Math.abs(offset) > 80 || Math.abs(velocity) > 400);
 
-            const next = UiStruct.evolve(model, { gesture: Option.none() });
+            // Released, the card springs back unless an exit takes over.
+            const next = UiStruct.evolve(model, {
+                motion: { phase: "snapping", ...travelOf(model.motion) },
+            });
 
             if (committed) {
                 const direction = Math.abs(offset) > 80 ? offset : velocity;
@@ -839,9 +870,7 @@ export const GalleryNoDeps = GalleryDef.make({
                 );
             }
 
-            return model.reducedMotion
-                ? centered(next)
-                : UiStruct.evolve(next, { phase: "snapping", peek: 1 });
+            return model.reducedMotion ? centered(next) : UiStruct.evolve(next, { peek: 1 });
         },
         CancelledPointer: ($, { pointerId }) => {
             const model = $.model;
@@ -849,15 +878,14 @@ export const GalleryNoDeps = GalleryDef.make({
             if (Option.isNone(gestureOf(model, pointerId))) return model;
 
             const next = UiStruct.evolve(model, {
-                gesture: Option.none(),
-                phase: "snapping",
+                motion: { phase: "snapping", ...travelOf(model.motion) },
                 peek: 1,
             });
 
             return model.reducedMotion ? centered(next) : next;
         },
         PressedArrow: ($, { delta }) =>
-            Option.isSome($.model.gesture)
+            $.model.motion.phase === "dragging"
                 ? $.model
                 : beginExit($.model, deckFor($.model, $.queries.photos), delta, true),
         TickedRotation: ($, { pauseNonce }) => {
@@ -868,7 +896,7 @@ export const GalleryNoDeps = GalleryDef.make({
                 !model.visible ||
                 !model.documentVisible ||
                 model.reducedMotion ||
-                model.phase !== "idle"
+                model.motion.phase !== "idle"
             )
                 return model;
 
@@ -896,7 +924,7 @@ export const GalleryNoDeps = GalleryDef.make({
             ),
             model.documentVisible &&
                 !model.reducedMotion &&
-                (model.phase === "snapping" || model.phase === "exiting") &&
+                (model.motion.phase === "snapping" || model.motion.phase === "exiting") &&
                 HtmlSubscription.onAnimationFrame((delta) => GalleryMessage.TickedFrame({ delta })),
             model.shuffling &&
                 Subscription.make(

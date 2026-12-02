@@ -1,10 +1,12 @@
 import type { KVNamespace } from "@cloudflare/workers-types";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { GITHUB_CRON, PRESENCE_WEBSOCKET_PATH } from "./config.ts";
 import { refreshGithub } from "./github.ts";
 import { PRESENCE_OBJECT_NAME, type PresenceNamespace } from "./presence-service.ts";
+import { socketUpgradeRefusal } from "./presence-socket.ts";
 import { presenceKv } from "./store.ts";
 
 export interface PresenceWorkerEnv {
@@ -21,17 +23,15 @@ export interface PresenceScheduledController {
 
 export default {
     fetch(request: Request, env: PresenceWorkerEnv): Promise<Response> {
-        if (new URL(request.url).pathname === PRESENCE_WEBSOCKET_PATH) {
-            if (request.method !== "GET")
-                return Promise.resolve(new Response(null, { status: 405 }));
-
-            if (request.headers.get("upgrade")?.toLowerCase() !== "websocket")
-                return Promise.resolve(new Response(null, { status: 426 }));
-
-            return env.PRESENCE.get(env.PRESENCE.idFromName(PRESENCE_OBJECT_NAME)).fetch(request);
+        if (new URL(request.url).pathname !== PRESENCE_WEBSOCKET_PATH) {
+            return env.PORTFOLIO_DOMAIN.fetch(request);
         }
 
-        return env.PORTFOLIO_DOMAIN.fetch(request);
+        return Option.match(socketUpgradeRefusal(request), {
+            onSome: (status) => Promise.resolve(new Response(null, { status })),
+            onNone: () =>
+                env.PRESENCE.get(env.PRESENCE.idFromName(PRESENCE_OBJECT_NAME)).fetch(request),
+        });
     },
     scheduled(controller: PresenceScheduledController, env: PresenceWorkerEnv): Promise<void> {
         if (controller.cron !== GITHUB_CRON) return Promise.resolve();

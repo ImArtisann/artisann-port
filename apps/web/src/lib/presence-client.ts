@@ -1,4 +1,5 @@
 import { decodePresenceDocument, PresenceSnapshot } from "@artisann-port/presence/schema";
+import type { NonEmptyReadonlyArray } from "effect/Array";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -9,10 +10,11 @@ import * as Stream from "effect/Stream";
 import * as Socket from "effect/socket/Socket";
 
 /**
- * The presence socket's state: no snapshot answered yet, the latest snapshot arrived live, or the
- * socket failed and `snapshot` is the last one known.
+ * The presence's state: no snapshot answered yet; the latest snapshot arrived live and is
+ * current; it arrived live but the source marks it stale; or the socket failed and `snapshot` is
+ * the last one known.
  */
-export const PresenceConnection = Schema.Literals(["connecting", "live", "failed"]);
+export const PresenceConnection = Schema.Literals(["connecting", "live", "stale", "failed"]);
 
 export type PresenceConnection = typeof PresenceConnection.Type;
 
@@ -24,6 +26,10 @@ export const PresenceState = Schema.Struct({
 export type PresenceState = typeof PresenceState.Type;
 
 export const INITIAL_PRESENCE: PresenceState = { snapshot: null, connection: "connecting" };
+
+/** The snapshot while it still describes now: the presence is `live`. */
+export const currentSnapshot = (presence: PresenceState): Option.Option<PresenceSnapshot> =>
+    presence.connection === "live" ? Option.fromNullishOr(presence.snapshot) : Option.none();
 
 const MAX_RECONNECT_DELAY = Duration.seconds(30);
 
@@ -54,6 +60,23 @@ const reconnectForever = <E>(
             yield* Effect.sleep(reconnectDelay(attempt));
         }
     });
+
+/**
+ * The last snapshot of a frame batch. A frame that fails to decode fails the batch, but first
+ * hands the last valid snapshot to `keep`, so the page still shows it.
+ */
+const decodeBatch = (
+    [first, ...rest]: NonEmptyReadonlyArray<string | Uint8Array>,
+    keep: (snapshot: PresenceSnapshot) => Effect.Effect<boolean>,
+) =>
+    Effect.flatMap(decodePresenceDocument(first), (decoded) =>
+        Effect.reduce(
+            rest,
+            () => decoded,
+            (previous, frame) =>
+                decodePresenceDocument(frame).pipe(Effect.tapError(() => keep(previous))),
+        ),
+    );
 
 /** Failure changes availability without discarding the last valid song or snapshot. */
 export const presenceStream = (endpoint: string): Stream.Stream<PresenceState> =>
@@ -92,17 +115,8 @@ export const presenceStream = (endpoint: string): Stream.Stream<PresenceState> =
                         const { pull } = yield* socket.reader;
 
                         while (true) {
-                            const frames = yield* pull;
-                            const first = yield* decodePresenceDocument(frames[0]);
-
-                            // A later frame that fails to decode still publishes the last valid one.
-                            const latest = yield* Effect.reduce(
-                                frames.slice(1),
-                                () => first,
-                                (previous, frame) =>
-                                    decodePresenceDocument(frame).pipe(
-                                        Effect.tapError(() => Queue.offer(snapshots, previous)),
-                                    ),
+                            const latest = yield* decodeBatch(yield* pull, (previous) =>
+                                Queue.offer(snapshots, previous),
                             );
 
                             yield* Queue.offer(snapshots, latest);
@@ -128,7 +142,10 @@ export const presenceStream = (endpoint: string): Stream.Stream<PresenceState> =
                     Stream.runForEach((value) =>
                         Ref.set(attempts, 0).pipe(
                             Effect.andThen(
-                                Queue.offer(states, { snapshot: value, connection: "live" }),
+                                Queue.offer(states, {
+                                    snapshot: value,
+                                    connection: value.stale ? "stale" : "live",
+                                }),
                             ),
                         ),
                     ),

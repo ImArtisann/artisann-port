@@ -1,5 +1,4 @@
 import * as Domain from "@alchemy.run/domain";
-import * as Arr from "effect/Array";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -12,6 +11,7 @@ import {
     ContentSnapshot,
     INITIAL_CONTENT_STATE,
     SourcePosition,
+    publishedNote,
     type Revision,
 } from "./content-state.ts";
 import { ContentInactive } from "./content-inactive.rejection.ts";
@@ -145,7 +145,7 @@ export class SiteContentAggregate extends Domain.Aggregate("SiteContent", {
 
             if (!state.active) return yield* new ContentInactive();
             // Rejection and deletion finality is decided first by the note's NoteReview.
-            const existing = Arr.findFirst(state.content.notes, (note) => note.id === command.id);
+            const existing = publishedNote(state, command.id);
 
             if (Option.isSome(existing)) {
                 if (!samePayload(existing.value, command))
@@ -175,7 +175,7 @@ export class SiteContentAggregate extends Domain.Aggregate("SiteContent", {
 
             if (!state.active) return yield* new ContentInactive();
 
-            if (!state.content.notes.some((note) => note.id === command.id))
+            if (Option.isNone(publishedNote(state, command.id)))
                 return yield* new ReviewFinal({ id: command.id, decision: "deleted" });
 
             return [new VisitorNoteDeleted({ id: command.id, ...nextChange(state, context.now) })];

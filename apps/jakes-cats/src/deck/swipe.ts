@@ -35,11 +35,21 @@ export const SwipeDirection = Schema.Literals(["left", "right"]);
 
 export type SwipeDirection = typeof SwipeDirection.Type;
 
-/** What each direction shows on the card: its stamp, and the sign of its turn and travel. */
+/**
+ * What each direction does to the card: its stamp, the sign of its turn and travel, and the x of
+ * the viewport edge it leaves through.
+ */
 export const SWIPES = {
-    right: { stamp: "like", sign: 1 },
-    left: { stamp: "skip", sign: -1 },
-} as const satisfies Record<SwipeDirection, { readonly stamp: string; readonly sign: 1 | -1 }>;
+    right: { stamp: "like", sign: 1, exitEdgeX: (viewportWidth: number) => viewportWidth },
+    left: { stamp: "skip", sign: -1, exitEdgeX: () => 0 },
+} as const satisfies Record<
+    SwipeDirection,
+    {
+        readonly stamp: string;
+        readonly sign: 1 | -1;
+        readonly exitEdgeX: (viewportWidth: number) => number;
+    }
+>;
 
 /** A released drag: how far the card moved from center (px) and how fast it moved (px/s). */
 export interface DragRelease {
@@ -73,9 +83,9 @@ export interface CardBox {
 }
 
 /**
- * Horizontal translation that leaves the rotated card entirely beyond the
- * viewport edge. Rotation about the card's center widens its horizontal
- * half-extent to (w·cos θ + h·sin θ) / 2.
+ * Horizontal translation that carries the rotated card's center past the viewport edge it leaves
+ * through by its half-extent and a margin, so none of it stays on screen. Rotation about the
+ * card's center widens its horizontal half-extent to (w·cos θ + h·sin θ) / 2.
  */
 export const exitTranslation = (
     direction: SwipeDirection,
@@ -83,11 +93,10 @@ export const exitTranslation = (
     viewportWidth: number,
 ): number => {
     const angle = (DRAG_ROTATE_DEG * Math.PI) / 180;
+    const { sign, exitEdgeX } = SWIPES[direction];
 
     const halfExtent =
         (card.width * Math.cos(angle) + card.height * Math.sin(angle)) / 2 + EXIT_MARGIN_PX;
 
-    return direction === "right"
-        ? viewportWidth - card.centerX + halfExtent
-        : -(card.centerX + halfExtent);
+    return exitEdgeX(viewportWidth) + sign * halfExtent - card.centerX;
 };

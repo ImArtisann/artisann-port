@@ -3,7 +3,17 @@ import { CARD_CONTENT, CARD_HEADER } from "#components/Classes";
 import { LivePresence, presenceOf } from "#queries/LivePresence";
 import { Component } from "@effect/ui";
 import { Html } from "@effect/ui/html";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import { currentSnapshot, type PresenceConnection } from "../../lib/presence-client.ts";
+
+/** The label while no current status is known, by the state of the presence socket. */
+const UNAVAILABLE_LABELS: Record<PresenceConnection, string> = {
+    connecting: "Connecting",
+    live: "Status unavailable",
+    stale: "Status unavailable",
+    failed: "Status unavailable",
+};
 
 const STATUS_LABELS = { online: "Online", idle: "Idle", dnd: "Do not disturb", offline: "Offline" };
 
@@ -23,19 +33,17 @@ export const StatusWidgetNoDeps = Html.component({
     init: () => ({}),
     update: {},
     view: (h) => {
-        const { snapshot, connection } = presenceOf(h.queries.presence);
+        const presence = presenceOf(h.queries.presence);
 
-        const status =
-            snapshot === null || connection === "failed" || snapshot.stale ? null : snapshot.status;
+        const current = Option.flatMapNullishOr(currentSnapshot(presence), ({ status }) => status);
 
-        const label =
-            status !== null
-                ? STATUS_LABELS[status]
-                : connection === "connecting"
-                  ? "Connecting"
-                  : "Status unavailable";
-
-        const dot = status === null ? "bg-muted-foreground/40" : STATUS_DOTS[status];
+        const { label, dot } = Option.match(current, {
+            onNone: () => ({
+                label: UNAVAILABLE_LABELS[presence.connection],
+                dot: "bg-muted-foreground/40",
+            }),
+            onSome: (status) => ({ label: STATUS_LABELS[status], dot: STATUS_DOTS[status] }),
+        });
 
         return Card(h, "h-full gap-3 [--card-spacing:--spacing(5)]")
             .attrs({ role: "region", "aria-labelledby": "status-heading" })

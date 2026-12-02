@@ -13,12 +13,7 @@ import { isAuthorized } from "./auth.ts";
 import { capRequestBody } from "./body-limit.ts";
 import { DeckService } from "./deck-service.ts";
 import { HeartService, type HeartError } from "./heart-service.ts";
-import {
-    MigrationPhase,
-    MigrationService,
-    type MigrationError,
-    type MigrationOperations,
-} from "./migration-service.ts";
+import { MigrationPhase, MigrationService, type MigrationError } from "./migration-service.ts";
 import { uploadRoute } from "./upload-route.ts";
 import { clientKey, readOrMintVisitor, type Requester, type VisitorId } from "./visitor.ts";
 
@@ -110,35 +105,6 @@ const decodeBody = <S extends Schema.Top>(request: Request, schema: S) =>
         ),
     );
 
-/** The method an authorized migration operation answers, and its answer. */
-interface MigrationEndpoint {
-    readonly method: "GET" | "POST";
-    readonly answer: Effect.Effect<Schema.Json, InvalidBody | MigrationError>;
-}
-
-const migrationEndpoints = (
-    migration: MigrationOperations,
-    request: Request,
-): Record<typeof MigrationOperation.Type, MigrationEndpoint> => ({
-    status: { method: "GET", answer: migration.status },
-    prepare: { method: "POST", answer: migration.prepare },
-    fence: { method: "POST", answer: migration.fence },
-    handoff: { method: "POST", answer: migration.handoff },
-    abort: { method: "POST", answer: migration.abort },
-    import: {
-        method: "POST",
-        answer: Effect.flatMap(decodeBody(request, MigrationInput), (input) =>
-            migration.importPage(input.phase, input.take),
-        ),
-    },
-    export: {
-        method: "POST",
-        answer: Effect.flatMap(decodeBody(request, MigrationExportInput), (input) =>
-            migration.exportPage(input.phase, input.after, input.take, input.through),
-        ),
-    },
-});
-
 const migrationRoute = Effect.fn("Cats.http.migration")(function* (
     request: Request,
     token: Redacted.Redacted<string>,
@@ -156,8 +122,35 @@ const migrationRoute = Effect.fn("Cats.http.migration")(function* (
         );
     const migration = yield* MigrationService;
 
+    /** The method each operation answers, and its answer. */
+    const endpoints: Record<
+        typeof MigrationOperation.Type,
+        {
+            readonly method: "GET" | "POST";
+            readonly answer: Effect.Effect<Schema.Json, InvalidBody | MigrationError>;
+        }
+    > = {
+        status: { method: "GET", answer: migration.status },
+        prepare: { method: "POST", answer: migration.prepare },
+        fence: { method: "POST", answer: migration.fence },
+        handoff: { method: "POST", answer: migration.handoff },
+        abort: { method: "POST", answer: migration.abort },
+        import: {
+            method: "POST",
+            answer: Effect.flatMap(decodeBody(request, MigrationInput), (input) =>
+                migration.importPage(input.phase, input.take),
+            ),
+        },
+        export: {
+            method: "POST",
+            answer: Effect.flatMap(decodeBody(request, MigrationExportInput), (input) =>
+                migration.exportPage(input.phase, input.after, input.take, input.through),
+            ),
+        },
+    };
+
     const endpoint = Option.filter(
-        Option.map(operation, (named) => migrationEndpoints(migration, request)[named]),
+        Option.map(operation, (named) => endpoints[named]),
         ({ method }) => method === request.method,
     );
 

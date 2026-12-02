@@ -1,3 +1,5 @@
+import * as Arr from "effect/Array";
+import type * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { SiteContent, VisitorNote, DEFAULT_SITE_CONTENT } from "../content.ts";
 
@@ -69,3 +71,8 @@ export const INITIAL_CONTENT_STATE: ContentState = {
     decisionCursor: null,
     decisionsImported: false,
 };
+
+/** The published note reviewed under `id`, if the content already carries it. */
+export function publishedNote(state: ContentState, id: ReviewId): Option.Option<VisitorNote> {
+    return Arr.findFirst(state.content.notes, (note) => note.id === id);
+}

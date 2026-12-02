@@ -392,7 +392,7 @@ const makeInteraction = (
         global_name: null,
     },
     data,
-    message: interactionMessage(Option.getOrThrow(encodeNotePayload(reviewPayload("pending")))),
+    message: interactionMessage(Effect.runSync(encodeNotePayload(reviewPayload("pending")))),
     app_permissions: "0",
     locale: INTERACTION_LOCALE,
     entitlements: [],
@@ -409,13 +409,7 @@ const buttonData = (customId: string): Discord.APIMessageComponentInteractionDat
 // Running the handler the way runIx would
 // ---------------------------------------------------------------------------
 
-const makeModeration = () => {
-    const semaphore = Semaphore.makeUnsafe(1);
-
-    return {
-        withPermit: <A, E, R>(effect: Effect.Effect<A, E, R>) => semaphore.withPermits(1)(effect),
-    };
-};
+const makeModeration = () => Semaphore.makeUnsafe(1);
 
 const runHandler = (
     state: TransportState,
@@ -556,7 +550,7 @@ describe("note decisions", () => {
     it("approves a pending note through the writer and finalizes the message", async () => {
         const state: TransportState = {
             message: Option.some(
-                reviewMessageJson(Option.getOrThrow(encodeNotePayload(reviewPayload("pending")))),
+                reviewMessageJson(Effect.runSync(encodeNotePayload(reviewPayload("pending")))),
             ),
             webhook: Option.none(),
             patched: [],
@@ -597,7 +591,7 @@ describe("note decisions", () => {
     it("re-approving an already-approved review finalizes without another write", async () => {
         const state: TransportState = {
             message: Option.some(
-                reviewMessageJson(Option.getOrThrow(encodeNotePayload(reviewPayload("approved")))),
+                reviewMessageJson(Effect.runSync(encodeNotePayload(reviewPayload("approved")))),
             ),
             webhook: Option.none(),
             patched: [],
@@ -623,7 +617,7 @@ describe("note decisions", () => {
     it("an uncertain or refused approval leaves the controls usable", async () => {
         const state: TransportState = {
             message: Option.some(
-                reviewMessageJson(Option.getOrThrow(encodeNotePayload(reviewPayload("pending")))),
+                reviewMessageJson(Effect.runSync(encodeNotePayload(reviewPayload("pending")))),
             ),
             webhook: Option.none(),
             patched: [],
@@ -651,7 +645,7 @@ describe("note decisions", () => {
     it("rejects a pending note and finalizes without any approval attempt", async () => {
         const state: TransportState = {
             message: Option.some(
-                reviewMessageJson(Option.getOrThrow(encodeNotePayload(reviewPayload("pending")))),
+                reviewMessageJson(Effect.runSync(encodeNotePayload(reviewPayload("pending")))),
             ),
             webhook: Option.none(),
             patched: [],
@@ -683,7 +677,7 @@ describe("note decisions", () => {
     it("a generic reject conflict keeps controls and sends a private error", async () => {
         const state: TransportState = {
             message: Option.some(
-                reviewMessageJson(Option.getOrThrow(encodeNotePayload(reviewPayload("pending")))),
+                reviewMessageJson(Effect.runSync(encodeNotePayload(reviewPayload("pending")))),
             ),
             webhook: Option.none(),
             patched: [],
@@ -717,7 +711,7 @@ describe("note decisions", () => {
     it("a writer already-approved outcome never displays Rejected", async () => {
         const state: TransportState = {
             message: Option.some(
-                reviewMessageJson(Option.getOrThrow(encodeNotePayload(reviewPayload("pending")))),
+                reviewMessageJson(Effect.runSync(encodeNotePayload(reviewPayload("pending")))),
             ),
             webhook: Option.none(),
             patched: [],
@@ -787,7 +781,7 @@ describe("note decisions", () => {
     it("a capacity refusal reports an ephemeral owner followup and keeps controls", async () => {
         const state: TransportState = {
             message: Option.some(
-                reviewMessageJson(Option.getOrThrow(encodeNotePayload(reviewPayload("pending")))),
+                reviewMessageJson(Effect.runSync(encodeNotePayload(reviewPayload("pending")))),
             ),
             webhook: Option.none(),
             patched: [],
@@ -822,14 +816,14 @@ describe("note decisions", () => {
         const gate = Deferred.makeUnsafe<void>();
         const moderation = makeModeration();
 
-        const approveJob = moderation.withPermit(
+        const approveJob = moderation.withPermits(1)(
             Effect.gen(function* () {
                 yield* Deferred.succeed(gate, undefined);
                 order.push("approve");
             }),
         );
 
-        const rejectJob = moderation.withPermit(
+        const rejectJob = moderation.withPermits(1)(
             Effect.gen(function* () {
                 yield* Deferred.await(gate);
                 order.push("reject");
@@ -874,7 +868,7 @@ describe("source message retrieval", () => {
 
     it("a message from another channel or application is left untouched", async () => {
         const forged = {
-            ...reviewMessageJson(Option.getOrThrow(encodeNotePayload(reviewPayload("pending")))),
+            ...reviewMessageJson(Effect.runSync(encodeNotePayload(reviewPayload("pending")))),
             channel_id: ChannelId.make("999999999999999999"),
         };
 
@@ -937,7 +931,7 @@ describe("source message retrieval", () => {
 
         const state: TransportState = {
             message: Option.some(
-                reviewMessageJson(Option.getOrThrow(encodeNotePayload(reviewPayload("pending")))),
+                reviewMessageJson(Effect.runSync(encodeNotePayload(reviewPayload("pending")))),
             ),
             webhook: Option.none(),
             patched: [],
@@ -1086,14 +1080,13 @@ describe("review payload codec", () => {
             state: "pending" as const,
         };
 
-        const footer = encodeNotePayload(payload);
-        expect(Option.isSome(footer)).toBe(true);
-        expect(Option.flatMap(footer, decodeNotePayload)).toEqual(Option.some(payload));
+        const footer = Effect.runSync(encodeNotePayload(payload));
+        expect(Effect.runSync(decodeNotePayload(footer))).toEqual(payload);
     });
 
     it("rejects junk footers", () => {
-        expect(decodeNotePayload("")).toEqual(Option.none());
-        expect(decodeNotePayload("note.v9:AAAA")).toEqual(Option.none());
-        expect(decodeNotePayload("note.v1:###")).toEqual(Option.none());
+        for (const junk of ["", "note.v9:AAAA", "note.v1:###"]) {
+            expect(Exit.isFailure(Effect.runSyncExit(decodeNotePayload(junk)))).toBe(true);
+        }
     });
 });

@@ -3,7 +3,7 @@ import { Effect } from "effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import {
-    ApplyTheme,
+    ShowAndStoreTheme,
     PortfolioPage,
     PortfolioPageMessage,
     ReadTheme,
@@ -159,7 +159,9 @@ describe("the theme Commands", () => {
         });
 
         const apply = (theme: Theme) =>
-            Effect.runPromise(ApplyTheme.make({ theme }).effect ?? Effect.die("an Effect Command"));
+            Effect.runPromise(
+                ShowAndStoreTheme.make({ theme }).effect ?? Effect.die("an Effect Command"),
+            );
 
         const read = () =>
             Effect.runPromise(ReadTheme.make({}).effect ?? Effect.die("an Effect Command"));

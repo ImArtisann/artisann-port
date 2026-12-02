@@ -8,8 +8,10 @@ import type {
     WebSocketPair as NativeWebSocketPair,
 } from "@cloudflare/workers-types";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import { PresenceController } from "./presence-object.ts";
 import type { PresenceSnapshot } from "./schema.ts";
+import { socketUpgradeRefusal } from "./presence-socket.ts";
 import { presenceKv } from "./store.ts";
 import type { SourcePosition } from "@artisann-port/portfolio-domain/content/content-state";
 import { ContentWriterController } from "./content-writer-object.ts";
@@ -106,10 +108,12 @@ export class PresenceDO extends DurableObject<PresenceObjectEnv> {
     }
 
     override fetch(request: NativeRequest): Promise<NativeResponse> {
-        if (request.method !== "GET") return Promise.resolve(new Response(null, { status: 405 }));
+        const refusal = socketUpgradeRefusal(request);
 
-        if (request.headers.get("upgrade")?.toLowerCase() !== "websocket")
-            return Promise.resolve(new Response(null, { status: 426 }));
+        if (Option.isSome(refusal)) {
+            return Promise.resolve(new Response(null, { status: refusal.value }));
+        }
+
         const pair = new WebSocketPair();
 
         return this.controller

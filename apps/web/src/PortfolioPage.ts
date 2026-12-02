@@ -4,6 +4,7 @@ import { AssetImage } from "#components/AssetImage";
 import { Card } from "#components/Card";
 import { CARD_CONTENT, CARD_HEADER } from "#components/Classes";
 import { Icon } from "#components/Icon";
+import { TurnstileSiteKey } from "#domain/Challenge";
 import { type ContentReading, currentContent } from "#domain/Content";
 import { latestSuccess } from "#domain/LatestResult";
 import { GetSiteContent } from "#queries/GetSiteContent";
@@ -86,12 +87,27 @@ export type Theme = typeof Theme.Type;
 /** The browser chrome colour behind each theme, for `<meta name="theme-color">`. */
 const THEME_COLORS: Record<Theme, string> = { dark: "#111214", light: "#F5F6F7" };
 
+/**
+ * The theme on the document, in the shape `index.html`'s pre-paint script reads and writes
+ * before the page loads: a `dark` class on the root, the chrome colour, and a stored `theme`.
+ */
+const themeDocument = {
+    read: (): Theme => (document.documentElement.classList.contains("dark") ? "dark" : "light"),
+    show: (theme: Theme) => {
+        document.documentElement.classList.toggle("dark", theme === "dark");
+        document
+            .querySelector('meta[name="theme-color"]')
+            ?.setAttribute("content", THEME_COLORS[theme]);
+    },
+    store: (theme: Theme) => localStorage.setItem("theme", theme),
+};
+
 export const PortfolioPageProps = Schema.Struct({
     /** The content the page was rendered with, shown until a newer reading arrives. */
     initialContent: SiteContent,
     /** The year the page was rendered in, shown until GitHub's snapshot names its own. */
     year: Schema.Finite,
-    siteKey: Schema.String,
+    siteKey: TurnstileSiteKey,
     composerEnabled: Schema.Boolean,
 });
 
@@ -111,27 +127,21 @@ export type PortfolioPageMessage = typeof PortfolioPageMessage.Type;
 
 /** Reads the theme the pre-paint script chose from the stored preference. */
 export const ReadTheme = Command.make("ReadTheme", {}, () =>
-    Effect.sync(() =>
-        PortfolioPageMessage.CompletedReadTheme({
-            theme: document.documentElement.classList.contains("dark") ? "dark" : "light",
-        }),
-    ),
+    Effect.sync(() => PortfolioPageMessage.CompletedReadTheme({ theme: themeDocument.read() })),
 );
 
-export const ApplyTheme = Command.make("ApplyTheme", { args: { theme: Theme } }, ({ theme }) =>
-    Effect.sync(() => {
-        document.documentElement.classList.toggle("dark", theme === "dark");
-        document
-            .querySelector('meta[name="theme-color"]')
-            ?.setAttribute("content", THEME_COLORS[theme]);
-    }).pipe(
-        Effect.andThen(Effect.try(() => localStorage.setItem("theme", theme))),
-        // The applied theme still works without persistence.
-        Effect.catch((error) =>
-            Effect.logWarning("The theme preference was not stored", { error: error._tag }),
+/** Shows `theme` on the document, then stores it; a page that can't store it keeps it shown. */
+export const ShowAndStoreTheme = Command.make(
+    "ShowAndStoreTheme",
+    { args: { theme: Theme } },
+    ({ theme }) =>
+        Effect.sync(() => themeDocument.show(theme)).pipe(
+            Effect.andThen(Effect.try(() => themeDocument.store(theme))),
+            Effect.catch((error) =>
+                Effect.logWarning("The theme preference was not stored", { error: error._tag }),
+            ),
+            Effect.as(PortfolioPageMessage.CompletedApplyTheme({ theme })),
         ),
-        Effect.as(PortfolioPageMessage.CompletedApplyTheme({ theme })),
-    ),
 );
 
 const PortfolioPageDef = Html.component({
@@ -620,7 +630,7 @@ export const PortfolioPageNoDeps = PortfolioPageDef.make({
     init: ($) => $.set({ theme: "dark" }).run(ReadTheme.make({})),
     update: {
         ClickedThemeToggle: ($) =>
-            $.run(ApplyTheme.make({ theme: $.model.theme === "dark" ? "light" : "dark" })),
+            $.run(ShowAndStoreTheme.make({ theme: $.model.theme === "dark" ? "light" : "dark" })),
         CompletedReadTheme: ($, { theme }) => $.evolve({ theme }),
         CompletedApplyTheme: ($, { theme }) => $.evolve({ theme }),
     },

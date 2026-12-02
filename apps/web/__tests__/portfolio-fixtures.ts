@@ -1,3 +1,4 @@
+import { TurnstileSiteKey } from "#domain/Challenge";
 import { DEFAULT_SITE_CONTENT, SiteContent } from "@artisann-port/portfolio-domain/content";
 import { TestAnimationFrames, TestMediaQueries } from "@effect/ui/html/testing";
 import { TestHost } from "@effect/ui/testing";
@@ -71,7 +72,7 @@ export const content: SiteContent = {
 export const props: PortfolioPageProps = {
     initialContent: content,
     year: 2026,
-    siteKey: "",
+    siteKey: TurnstileSiteKey.make(""),
     composerEnabled: false,
 };
 

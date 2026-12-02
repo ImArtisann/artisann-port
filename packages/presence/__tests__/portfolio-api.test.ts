@@ -14,7 +14,6 @@ import { NoteReview } from "@artisann-port/portfolio-domain/notes/note-review.ag
 import { NoteReviewQueued } from "@artisann-port/portfolio-domain/notes/confirm-note-review-queued.command";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -758,9 +757,7 @@ it("keeps pending and rejected text in private review delivery and refuses publi
                 ),
             )(review?.body ?? "");
 
-            expect(
-                Option.getOrThrow(decodeNotePayload(delivered.embeds[0]?.footer.text ?? "")),
-            ).toMatchObject({
+            expect(yield* decodeNotePayload(delivered.embeds[0]?.footer.text ?? "")).toMatchObject({
                 id: noteId(201),
                 name: "Private visitor",
                 body: privateText,

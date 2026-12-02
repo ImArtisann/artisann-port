@@ -11,7 +11,6 @@
  * is the same-name twin of its schema, following `schema.ts` and `content.ts`.
  */
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import {
@@ -195,30 +194,42 @@ function base64UrlToBytes(encoded: string): Uint8Array {
     return bytes;
 }
 
-/** A review footer that does not hold a contract-valid payload. */
-class NotePayloadMismatch extends Schema.TaggedError<
+/**
+ * A review footer or payload outside the contract. It carries no cause, because a cause
+ * could quote unpublished note text.
+ */
+export class NotePayloadMismatch extends Schema.TaggedError<
     NotePayloadMismatch,
     { readonly brand: unique symbol }
 >()("NotePayloadMismatch", {}) {}
 
 /**
- * The payload's footer form (`note.v1:<base64url JSON>`). The JSON text is validated by
- * decoding it back through the schema, so an out-of-contract payload never becomes a footer.
+ * Encode the payload into its footer form (`note.v1:<base64url JSON>`). The JSON text is
+ * validated by decoding it back through the schema, so an out-of-contract payload never
+ * becomes a footer.
  */
-const encodeFooter = (payload: NoteReviewPayload) =>
+export const encodeNotePayload = (payload: NoteReviewPayload) =>
     Effect.gen(function* () {
         const jsonText = yield* Effect.try({
             try: () => JSON.stringify(payload),
             catch: () => new NotePayloadMismatch(),
         });
 
-        yield* decodePayloadText(jsonText);
+        yield* decodePayloadText(jsonText).pipe(
+            Effect.tapError((error) =>
+                Effect.logWarning("Notes.encodeNotePayload failed", error._tag),
+            ),
+            Effect.mapError(() => new NotePayloadMismatch()),
+        );
 
         return NOTE_PAYLOAD_PREFIX + bytesToBase64Url(new TextEncoder().encode(jsonText));
     });
 
-/** The payload a footer holds; a wrong prefix, bad base64, or malformed JSON fails. */
-const decodeFooter = (encoded: string) =>
+/**
+ * Decode an untrusted footer back into its payload. A wrong prefix, bad base64, malformed
+ * JSON, an unknown version or state, or a field violation fails, never throws.
+ */
+export const decodeNotePayload = (encoded: string) =>
     Effect.gen(function* () {
         if (!encoded.startsWith(NOTE_PAYLOAD_PREFIX)) return yield* new NotePayloadMismatch();
 
@@ -230,21 +241,13 @@ const decodeFooter = (encoded: string) =>
             catch: () => new NotePayloadMismatch(),
         });
 
-        return yield* decodePayloadText(jsonText);
+        return yield* decodePayloadText(jsonText).pipe(
+            Effect.tapError((error) =>
+                Effect.logWarning("Notes.decodeNotePayload failed", error._tag),
+            ),
+            Effect.mapError(() => new NotePayloadMismatch()),
+        );
     });
-
-/** Encode the payload into its footer form; an out-of-contract payload has none. */
-export function encodeNotePayload(payload: NoteReviewPayload): Option.Option<string> {
-    return Exit.getSuccess(Effect.runSyncExit(encodeFooter(payload)));
-}
-
-/**
- * Decode a footer back into the payload. Untrusted input that is not a contract-valid
- * footer has no payload, for fail-closed handling, never an exception.
- */
-export function decodeNotePayload(encoded: string): Option.Option<NoteReviewPayload> {
-    return Exit.getSuccess(Effect.runSyncExit(decodeFooter(encoded)));
-}
 
 /**
  * Escape Discord presentation formatting so visitor text renders as plain
@@ -278,18 +281,23 @@ export const NoteDecisionAction = Schema.Literals(["approve", "reject"]);
 
 export type NoteDecisionAction = typeof NoteDecisionAction.Type;
 
-const decodeNoteDecisionTarget = Schema.decodeUnknownOption(
+const decodeNoteDecisionTarget = Schema.decodeUnknownEffect(
     Schema.Struct({ action: NoteDecisionAction, id: EntryId }),
 );
 
-/** Parse a custom id, or `Option.none()` when it is not a valid decision target. */
-export function parseNoteCustomId(
-    customId: string,
-): Option.Option<{ action: NoteDecisionAction; id: EntryId }> {
-    return Option.flatMap(Option.fromNullOr(CUSTOM_ID_PATTERN.exec(customId)), (match) =>
-        decodeNoteDecisionTarget({ action: match[1], id: match[2] }),
+/** A component custom id that is not a review decision. */
+export class NoteCustomIdMismatch extends Schema.TaggedError<
+    NoteCustomIdMismatch,
+    { readonly brand: unique symbol }
+>()("NoteCustomIdMismatch", {}) {}
+
+/** Decode a review button's custom id into its decision target. */
+export const parseNoteCustomId = (customId: string) =>
+    Effect.fromNullishOr(CUSTOM_ID_PATTERN.exec(customId)).pipe(
+        Effect.flatMap((match) => decodeNoteDecisionTarget({ action: match[1], id: match[2] })),
+        Effect.tapError((error) => Effect.logWarning("Notes.parseNoteCustomId failed", error._tag)),
+        Effect.mapError(() => new NoteCustomIdMismatch()),
     );
-}
 
 /** One Discord action row with the Ok/Delete pair. */
 export interface NoteActionRow {
@@ -331,7 +339,7 @@ export interface NoteReviewMessage {
  * The submission id never appears in a control or link.
  */
 export function noteReviewMessage(payload: NoteReviewPayload) {
-    return Effect.map(encodeFooter(payload), (footer): NoteReviewMessage => ({
+    return Effect.map(encodeNotePayload(payload), (footer): NoteReviewMessage => ({
         embeds: [
             {
                 description: escapeNoteText(payload.body),
@@ -392,9 +400,12 @@ const FINALIZED_LABELS = {
     malformed: (id: string) => `Review message for ${id} is malformed and cannot be processed.`,
 } as const;
 
+/** How a review message is finalized once its decision is settled. */
+export type NoteFinalizedOutcome = keyof typeof FINALIZED_LABELS;
+
 /** Build the finalized replacement for one decision outcome. */
 export function noteFinalizedMessage(
-    outcome: keyof typeof FINALIZED_LABELS,
+    outcome: NoteFinalizedOutcome,
     id: string,
 ): NoteFinalizedMessage {
     return {
@@ -423,7 +434,7 @@ export interface ParsedWebhookUrl {
  * rewritten: a URL pointing somewhere else is a misconfiguration, not something to
  * normalize into a Discord request.
  */
-const decodeWebhookLocation = Schema.decodeUnknownOption(
+const decodeWebhookLocation = Schema.decodeUnknownEffect(
     Schema.Struct({
         protocol: Schema.Literal("https:"),
         port: Schema.Literal(""),
@@ -440,12 +451,26 @@ const decodeWebhookLocation = Schema.decodeUnknownOption(
 );
 
 /**
- * Parse `https://discord.com/api/webhooks/<id>/<token>`, when the URL is one. The token
- * is never logged or exposed by the caller.
+ * A configured URL that is not a Discord webhook execution URL. It carries no cause,
+ * because a cause could quote the webhook token.
  */
-export function parseDiscordWebhookUrl(url: string): Option.Option<ParsedWebhookUrl> {
-    return Option.liftThrowable(() => new URL(url))().pipe(
-        Option.flatMap((parsed) =>
+export class DiscordWebhookUrlMismatch extends Schema.TaggedError<
+    DiscordWebhookUrlMismatch,
+    { readonly brand: unique symbol }
+>()("DiscordWebhookUrlMismatch", {}) {}
+
+/**
+ * Decode `https://discord.com/api/webhooks/<id>/<token>` into its parts. The token is
+ * never logged or exposed by the caller.
+ */
+export const parseDiscordWebhookUrl = (
+    url: string,
+): Effect.Effect<ParsedWebhookUrl, DiscordWebhookUrlMismatch> =>
+    Effect.try({
+        try: () => new URL(url),
+        catch: () => new DiscordWebhookUrlMismatch(),
+    }).pipe(
+        Effect.flatMap((parsed) =>
             decodeWebhookLocation({
                 protocol: parsed.protocol,
                 port: parsed.port,
@@ -453,11 +478,15 @@ export function parseDiscordWebhookUrl(url: string): Option.Option<ParsedWebhook
                 hash: parsed.hash,
                 hostname: parsed.hostname,
                 path: parsed.pathname.split("/").filter((part) => part !== ""),
-            }),
+            }).pipe(
+                Effect.tapError((error) =>
+                    Effect.logWarning("Notes.parseDiscordWebhookUrl failed", error._tag),
+                ),
+                Effect.mapError(() => new DiscordWebhookUrlMismatch()),
+            ),
         ),
-        Option.map(({ path: [, , id, token] }) => ({ id, token })),
+        Effect.map(({ path: [, , id, token] }) => ({ id, token })),
     );
-}
 
 /** Recompose an execution URL from parsed parts (never embeds into messages). */
 export function discordWebhookExecutionUrl(parsed: ParsedWebhookUrl): string {

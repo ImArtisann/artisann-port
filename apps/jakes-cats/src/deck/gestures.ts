@@ -30,29 +30,27 @@ const KEY_SWIPES = {
     Enter: "right",
 } satisfies Record<typeof DeckKey.Type, SwipeDirection>;
 
-export interface SwipeKey {
-    readonly key: string;
-    readonly altKey: boolean;
-    readonly ctrlKey: boolean;
-    readonly metaKey: boolean;
-    /** Whether the key was pressed inside a control, which keeps the key. */
-    readonly onControl: boolean;
-}
+/** The fields of a document `KeyboardEvent` that decide whether it swipes. */
+export type SwipeKey = Pick<KeyboardEvent, "key" | "altKey" | "ctrlKey" | "metaKey" | "target">;
 
-/** The swipe a document key press asks for; none for a key the deck leaves alone. */
-export const swipeForKey = (press: SwipeKey): Option.Option<SwipeDirection> =>
-    press.altKey || press.ctrlKey || press.metaKey || press.onControl
-        ? Option.none()
-        : Option.map(Schema.decodeUnknownOption(DeckKey)(press.key), (key) => KEY_SWIPES[key]);
-
-const onControl = (event: Event) =>
+/** Whether the event happened inside a control, which keeps it for itself. */
+const onControl = ({ target }: Pick<Event, "target">) =>
     Option.exists(
         Option.filter(
-            Option.fromNullishOr(event.target),
-            (target): target is Element => "closest" in target,
+            Option.fromNullishOr(target),
+            (candidate): candidate is Element => "closest" in candidate,
         ),
         (element) => element.closest(CONTROLS) !== null,
     );
+
+/**
+ * The swipe a document key press asks for; none for a key the deck leaves alone: a shortcut with
+ * a modifier, a key pressed on a control, or any other key.
+ */
+export const swipeForKey = (press: SwipeKey): Option.Option<SwipeDirection> =>
+    press.altKey || press.ctrlKey || press.metaKey || onControl(press)
+        ? Option.none()
+        : Option.map(Schema.decodeUnknownOption(DeckKey)(press.key), (key) => KEY_SWIPES[key]);
 
 /**
  * Drags and arrow keys on the current card. The key listener lives here, on the card's document,
@@ -176,19 +174,10 @@ export const TrackSwipes = Mount.makeStream("TrackSwipes", {}, (card: HTMLElemen
             };
 
             const key = (event: KeyboardEvent) =>
-                Option.map(
-                    swipeForKey({
-                        key: event.key,
-                        altKey: event.altKey,
-                        ctrlKey: event.ctrlKey,
-                        metaKey: event.metaKey,
-                        onControl: onControl(event),
-                    }),
-                    (direction) => {
-                        event.preventDefault();
-                        Queue.offerUnsafe(queue, direction);
-                    },
-                );
+                Option.map(swipeForKey(event), (direction) => {
+                    event.preventDefault();
+                    Queue.offerUnsafe(queue, direction);
+                });
 
             yield* Effect.acquireRelease(
                 Effect.sync(() => {

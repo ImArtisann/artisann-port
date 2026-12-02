@@ -1,7 +1,11 @@
 import { Card } from "#components/Card";
 import { CARD_CONTENT } from "#components/Classes";
 import { Icon } from "#components/Icon";
-import type { PresenceConnection, PresenceState } from "../../lib/presence-client.ts";
+import {
+    currentSnapshot,
+    type PresenceConnection,
+    type PresenceState,
+} from "../../lib/presence-client.ts";
 import { LivePresence, presenceOf } from "#queries/LivePresence";
 import type { PresencePlayback, PresenceSong } from "@artisann-port/presence/schema";
 import { Component, UiSchema } from "@effect/ui";
@@ -51,14 +55,23 @@ const IDLE_TITLES: Record<PresenceConnection, string> = {
     connecting: "Checking playback",
     failed: "Playback unavailable",
     live: "Between songs",
+    stale: "Between songs",
 };
 
-/** How a fresh snapshot from a live socket shows its song, by its playback. */
+/** How a current snapshot shows its song, by its playback. */
 const LIVE_SONG_STATUS: Record<PresencePlayback, SongStatus> = {
     playing: "playing",
     paused: "paused",
     "last-played": "retained",
     none: "playing",
+};
+
+/** The artwork's tone: a retained song's artwork fades back. */
+const ARTWORK_TONES: Record<SongStatus | "idle", string | false> = {
+    playing: false,
+    paused: false,
+    retained: "opacity-70",
+    idle: false,
 };
 
 interface NowPlaying {
@@ -69,22 +82,21 @@ interface NowPlaying {
     readonly title: string;
 }
 
-const nowPlaying = ({ snapshot, connection }: PresenceState): NowPlaying => {
-    const song = Option.fromNullishOr(snapshot?.song);
+const nowPlaying = (presence: PresenceState): NowPlaying => {
+    const song = Option.fromNullishOr(presence.snapshot?.song);
 
-    if (snapshot === null || Option.isNone(song))
+    if (Option.isNone(song))
         return {
             song: Option.none(),
             status: "idle",
             heading: "Listening",
-            title: IDLE_TITLES[connection],
+            title: IDLE_TITLES[presence.connection],
         };
 
-    // A failed socket or a stale snapshot can only retain the last song.
-    const status =
-        connection === "failed" || snapshot.stale
-            ? "retained"
-            : LIVE_SONG_STATUS[snapshot.playback];
+    const status = Option.match(currentSnapshot(presence), {
+        onNone: (): SongStatus => "retained",
+        onSome: ({ playback }) => LIVE_SONG_STATUS[playback],
+    });
 
     return { song, status, heading: SONG_HEADINGS[status], title: truncated(song.value.title) };
 };
@@ -94,31 +106,40 @@ const artworkView = (
     { song, status }: NowPlaying,
     failedArtwork: ReadonlyArray<string>,
 ) => {
-    const current = Option.getOrUndefined(song);
-    const dimmed = status === "retained" && "opacity-70";
-    const artwork = current?.artworkUrl ?? null;
+    const tone = ARTWORK_TONES[status];
 
-    if (current === undefined || artwork === null || failedArtwork.includes(artwork)) {
-        return h.div
-            .class(
-                "flex size-18 flex-none items-center justify-center rounded-xl border border-dashed border-border text-muted-foreground",
-                dimmed,
-            )
-            .children(Icon(h, MusicNote02Icon, 28));
-    }
+    const artwork = Option.flatMap(song, (current) =>
+        Option.map(
+            Option.filter(
+                Option.fromNullishOr(current.artworkUrl),
+                (src) => !failedArtwork.includes(src),
+            ),
+            (src) => ({ current, src }),
+        ),
+    );
 
-    return h.img
-        .attrs({
-            src: artwork,
-            alt: `Album art for ${current.title} by ${current.artist}`,
-            width: "72",
-            height: "72",
-            loading: "lazy",
-            decoding: "async",
-            draggable: "false",
-        })
-        .on("error", MusicWidgetMessage.FailedArtwork({ src: artwork }))
-        .class("size-18 flex-none rounded-xl bg-muted object-cover", dimmed);
+    return Option.match(artwork, {
+        onNone: () =>
+            h.div
+                .class(
+                    "flex size-18 flex-none items-center justify-center rounded-xl border border-dashed border-border text-muted-foreground",
+                    tone,
+                )
+                .children(Icon(h, MusicNote02Icon, 28)),
+        onSome: ({ current, src }) =>
+            h.img
+                .attrs({
+                    src,
+                    alt: `Album art for ${current.title} by ${current.artist}`,
+                    width: "72",
+                    height: "72",
+                    loading: "lazy",
+                    decoding: "async",
+                    draggable: "false",
+                })
+                .on("error", MusicWidgetMessage.FailedArtwork({ src }))
+                .class("size-18 flex-none rounded-xl bg-muted object-cover", tone),
+    });
 };
 
 const songDetails = (h: Html.H<MusicWidgetMessage>, { song, heading, title }: NowPlaying) => {

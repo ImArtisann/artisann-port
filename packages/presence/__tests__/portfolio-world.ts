@@ -308,7 +308,6 @@ export function portfolioWorld(initial: SiteContent = DEFAULT_SITE_CONTENT) {
 
             return Promise.resolve(value);
         },
-        openSocket: () => Promise.resolve(new Response(null, { status: 426 })),
     };
 
     const env: Omit<PortfolioWorkerEnvironment, "PRESENCE_KV" | "PHOTOS"> = {
@@ -317,7 +316,10 @@ export function portfolioWorld(initial: SiteContent = DEFAULT_SITE_CONTENT) {
         CONTENT_WRITER: { idFromName: (name) => ({ toString: () => name }), get: () => source },
         PRESENCE: {
             idFromName: (name) => ({ toString: () => name }),
-            get: () => ({ ...presenceBinding, fetch: presenceBinding.openSocket }),
+            get: () => ({
+                ...presenceBinding,
+                fetch: () => Promise.resolve(new Response(null, { status: 426 })),
+            }),
         },
         WEBSITE_ORIGIN: ORIGIN,
         DISCORD_NOTES_CHANNEL_ID: "100000000000000004",

@@ -106,6 +106,10 @@ const decodeListeningActivity = Schema.decodeUnknownOption(
 
 const decodePlaybackLabel = Schema.decodeUnknownOption(Schema.Literals(["playing", "paused"]));
 
+const decodePauseIcon = Schema.decodeUnknownOption(
+    Schema.String.check(Schema.isIncluding("pause")),
+);
+
 function songFromActivity(activity: DiscordActivity): Option.Option<SongCandidate> {
     return Option.all({
         listening: decodeListeningActivity(activity),
@@ -133,12 +137,14 @@ function songFromActivity(activity: DiscordActivity): Option.Option<SongCandidat
  * icon, so the text is authoritative and the icon name is the fallback.
  */
 function playbackOf(activity: DiscordActivity): SongCandidate["playback"] {
-    return Option.getOrElse(
-        decodePlaybackLabel(activity.assets?.small_text?.trim().toLowerCase()),
-        () =>
-            (activity.assets?.small_image ?? "").toLowerCase().includes("pause")
-                ? "paused"
-                : "playing",
+    return decodePlaybackLabel(activity.assets?.small_text?.trim().toLowerCase()).pipe(
+        Option.orElse(() =>
+            Option.as(
+                decodePauseIcon(activity.assets?.small_image?.toLowerCase()),
+                "paused" as const,
+            ),
+        ),
+        Option.getOrElse(() => "playing" as const),
     );
 }
 

@@ -2,7 +2,7 @@ import { Story } from "@effect/ui/testing";
 import { Effect } from "effect";
 import { describe, expect, it } from "vite-plus/test";
 import {
-    ApplyTheme,
+    ShowAndStoreTheme,
     PortfolioPageMessage,
     PortfolioPageNoDeps,
     ReadTheme,
@@ -29,19 +29,19 @@ describe("PortfolioPage", () => {
 
                     expect(s.model.theme).toBe("light");
                     s.send(PortfolioPageMessage.ClickedThemeToggle()).expectExact(
-                        ApplyTheme.make({ theme: "dark" }),
+                        ShowAndStoreTheme.make({ theme: "dark" }),
                     );
                     expect(s.model.theme).toBe("light");
                     s.resolve(
-                        ApplyTheme,
+                        ShowAndStoreTheme,
                         PortfolioPageMessage.CompletedApplyTheme({ theme: "dark" }),
                     );
                     expect(s.model.theme).toBe("dark");
                     s.send(PortfolioPageMessage.ClickedThemeToggle()).expectExact(
-                        ApplyTheme.make({ theme: "light" }),
+                        ShowAndStoreTheme.make({ theme: "light" }),
                     );
                     s.resolve(
-                        ApplyTheme,
+                        ShowAndStoreTheme,
                         PortfolioPageMessage.CompletedApplyTheme({ theme: "light" }),
                     );
                     expect(s.model.theme).toBe("light");

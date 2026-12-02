@@ -159,19 +159,23 @@ export class NotesService extends Context.Service<NotesService, NotesServiceCont
             // meaningful when this deployment is itself configured for local development.
             const localDeployment = isLocalOrigin(config.websiteOrigin);
 
+            const WebsiteOrigin = Schema.Literal(config.websiteOrigin);
+
             const decodeAcceptedOrigin = Schema.decodeUnknownOption(
-                AcceptedOrigin.check(
-                    Schema.makeFilter<string>(
-                        (origin) =>
-                            origin === config.websiteOrigin ||
-                            (localDeployment && LOCAL_ORIGIN_PATTERN.test(origin)),
-                        { identifier: "Presence.AcceptedOrigin" },
-                    ),
-                ),
+                localDeployment
+                    ? Schema.Union([
+                          WebsiteOrigin,
+                          Schema.String.check(Schema.isPattern(LOCAL_ORIGIN_PATTERN)),
+                      ])
+                    : WebsiteOrigin,
             );
 
             const acceptedOrigin = (origin: Option.Option<string>) =>
-                Option.flatMap(origin, (value) => decodeAcceptedOrigin(value));
+                Option.flatMap(origin, (value) =>
+                    Option.map(decodeAcceptedOrigin(value), (accepted) =>
+                        AcceptedOrigin.make(accepted),
+                    ),
+                );
 
             const rateLimitKey = (
                 ip: Option.Option<string>,
@@ -324,11 +328,12 @@ export class NotesService extends Context.Service<NotesService, NotesServiceCont
                     return yield* new NoteSubmissionError({ reason: "forbidden" });
                 }
 
-                if (Option.isNone(webhook)) {
-                    return yield* new NoteSubmissionError({ reason: "unavailable" });
-                }
+                const target = yield* webhook.pipe(
+                    Effect.tapError((error) => Effect.logError("Notes.submit failed", error._tag)),
+                    Effect.mapError(() => new NoteSubmissionError({ reason: "unavailable" })),
+                );
 
-                yield* deliverReviewMessage(submission, webhook.value).pipe(
+                yield* deliverReviewMessage(submission, target).pipe(
                     Effect.timeoutOrElse({
                         duration: "15 seconds",
                         orElse: () => Effect.fail("webhook-timeout" as const),

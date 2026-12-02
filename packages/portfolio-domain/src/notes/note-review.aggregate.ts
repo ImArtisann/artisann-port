@@ -27,6 +27,16 @@ export const NoteReviewState = Schema.Struct({
 
 export type NoteReviewState = typeof NoteReviewState.Type;
 
+/** A claim reserved the note and `ApproveNote` has not settled it yet. */
+function isClaimPending(review: NoteReviewState): boolean {
+    return review.approval === "claimed";
+}
+
+/** Approved and not deleted since, so the note is still on the site. */
+function isStillPublished(review: NoteReviewState): boolean {
+    return review.approval === "approved" && !review.deleted;
+}
+
 /**
  * One note's moderation lifecycle. Keeping each final decision in its own
  * aggregate bounds every stored value, however long the decision history grows.
@@ -65,7 +75,7 @@ export class NoteReview extends Domain.Aggregate("NoteReview", {
         SettleNoteApproval: Effect.fn("Portfolio.SettleNoteApproval")(function* (state, command) {
             yield* requirePortfolioActor("owner");
 
-            return state.approval === "claimed"
+            return isClaimPending(state)
                 ? [new NoteApprovalSettled({ approved: command.approved })]
                 : [];
         }),
@@ -76,10 +86,10 @@ export class NoteReview extends Domain.Aggregate("NoteReview", {
                 if (state.rejected)
                     return yield* new ReviewFinal({ id: context.id, decision: "rejected" });
 
-                if (state.approval === "claimed") return yield* new NoteApprovalPending();
+                if (isClaimPending(state)) return yield* new NoteApprovalPending();
 
                 // Like the source writer, only a note that is still published refuses rejection.
-                if (state.approval === "approved" && !state.deleted)
+                if (isStillPublished(state))
                     return yield* new ReviewFinal({ id: context.id, decision: "approved" });
 
                 return [new NoteRejected()];

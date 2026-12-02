@@ -1,3 +1,4 @@
+import { ChallengeGeneration, TurnstileSiteKey } from "#domain/Challenge";
 import { VisitorNote } from "@artisann-port/portfolio-domain/content";
 import { NoteSubmission } from "@artisann-port/presence/notes";
 import { Command, Component, UiSchema } from "@effect/ui";
@@ -23,7 +24,7 @@ import {
 
 /** What the challenge mount reports once Turnstile solves `generation`'s challenge. */
 const solved = (generation: number, token: string) =>
-    NotesMessage.ReceivedToken({ generation, token });
+    NotesMessage.ReceivedToken({ generation: ChallengeGeneration.make(generation), token });
 
 const LOCAL_NOTES_KEY = "artisann:visitor-notes";
 
@@ -48,7 +49,7 @@ const pending = {
 
 const props = (notes: ReadonlyArray<VisitorNote>): NotesProviderProps => ({
     notes,
-    siteKey: "site-key",
+    siteKey: TurnstileSiteKey.make("site-key"),
     composerEnabled: true,
 });
 
@@ -630,7 +631,7 @@ describe("Notes", () => {
             Effect.gen(function* () {
                 const play = yield* HtmlPlay.make(pageWith(), {
                     notes: [noteA],
-                    siteKey: "",
+                    siteKey: TurnstileSiteKey.make(""),
                     composerEnabled: true,
                 });
 

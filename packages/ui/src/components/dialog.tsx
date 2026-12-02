@@ -14,31 +14,17 @@ function DialogTrigger({ ...props }: DialogPrimitive.Trigger.Props) {
     return <DialogPrimitive.Trigger data-slot="dialog-trigger" {...props} />;
 }
 
-function DialogPortal({ ...props }: DialogPrimitive.Portal.Props) {
-    return <DialogPrimitive.Portal data-slot="dialog-portal" {...props} />;
-}
-
 function DialogClose({ ...props }: DialogPrimitive.Close.Props) {
     return <DialogPrimitive.Close data-slot="dialog-close" {...props} />;
 }
 
-function DialogOverlay({ className, ...props }: DialogPrimitive.Backdrop.Props) {
-    return (
-        <DialogPrimitive.Backdrop
-            data-slot="dialog-overlay"
-            className={cn(
-                "fixed inset-0 isolate z-50 bg-black/50 duration-100 data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
-                className,
-            )}
-            {...props}
-        />
-    );
-}
-
 function DialogContent({ className, children, ...props }: DialogPrimitive.Popup.Props) {
     return (
-        <DialogPortal>
-            <DialogOverlay />
+        <DialogPrimitive.Portal data-slot="dialog-portal">
+            <DialogPrimitive.Backdrop
+                data-slot="dialog-overlay"
+                className="fixed inset-0 isolate z-50 bg-black/50 duration-100 data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0"
+            />
             <DialogPrimitive.Popup
                 data-slot="dialog-content"
                 className={cn(
@@ -58,7 +44,7 @@ function DialogContent({ className, children, ...props }: DialogPrimitive.Popup.
                     <span className="sr-only">Close</span>
                 </DialogPrimitive.Close>
             </DialogPrimitive.Popup>
-        </DialogPortal>
+        </DialogPrimitive.Portal>
     );
 }
 
@@ -125,8 +111,6 @@ export {
     DialogDescription,
     DialogFooter,
     DialogHeader,
-    DialogOverlay,
-    DialogPortal,
     DialogTitle,
     DialogTrigger,
 };

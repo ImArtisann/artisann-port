@@ -145,8 +145,6 @@ const EntryCustomId = Schema.TemplateLiteralParser([
     EntryId,
 ]);
 
-const decodeEntryId = Schema.decodeUnknownOption(EntryId);
-
 /**
  * Validate a custom id completely — prefix, section, action, id shape and
  * Discord's 100-character limit. `Option.none()` means the caller answers with
@@ -528,12 +526,6 @@ export interface EntrySummary {
     readonly detail: string;
 }
 
-const withNotice = (notice: Option.Option<string>, content: string): string =>
-    Option.match(notice, {
-        onNone: () => content,
-        onSome: (text) => `${text}\n${content}`,
-    });
-
 /**
  * The ephemeral picker for one section, rendered from the current document.
  * An empty section explains which command adds the first entry instead of
@@ -547,10 +539,11 @@ export const entryPickerPayload = (
 ): CmsPayload => {
     const meta = ENTRY_SECTIONS[section];
     const verb = action === "pick-edit" ? "edit" : "remove";
+    const noticeLine = Option.match(notice, { onNone: () => "", onSome: (text) => `${text}\n` });
 
     if (entries.length === 0) {
         return {
-            content: withNotice(notice, `Nothing to ${verb} yet — use \`/${meta.command} add\`.`),
+            content: `${noticeLine}Nothing to ${verb} yet — use \`/${meta.command} add\`.`,
             embeds: [],
             components: [],
         };
@@ -565,7 +558,7 @@ export const entryPickerPayload = (
         }));
 
     return {
-        content: withNotice(notice, `Pick the ${meta.singular} to ${verb}.`),
+        content: `${noticeLine}Pick the ${meta.singular} to ${verb}.`,
         embeds: [],
         components: [
             {
@@ -635,49 +628,32 @@ const requiredText = (
     return Result.succeed(trimmed);
 };
 
-const requiredHttpsUrl = (
+/** One required link field decoded by `schema`; `accepted` names the forms it allows. */
+const requiredUrl = (
     fields: Map<string, ModalField>,
     field: string,
     label: string,
+    schema: Schema.Codec<string>,
+    accepted: string,
 ): Result.Result<string, string> => {
     const text = requiredText(fields, field, label, 200);
 
     if (Result.isFailure(text)) return text;
-    const decoded = Schema.decodeOption(HttpsUrl)(text.success);
 
-    if (Option.isNone(decoded)) {
-        return Result.fail(`${label} must be an https:// link with no port or credentials.`);
-    }
-
-    return Result.succeed(decoded.value);
-};
-
-const requiredLinkUrl = (
-    fields: Map<string, ModalField>,
-    field: string,
-    label: string,
-): Result.Result<string, string> => {
-    const text = requiredText(fields, field, label, 200);
-
-    if (Result.isFailure(text)) return text;
-    const decoded = Schema.decodeOption(LinkUrl)(text.success);
-
-    if (Option.isNone(decoded)) {
-        return Result.fail(`${label} must be an https:// or mailto: link.`);
-    }
-
-    return Result.succeed(decoded.value);
-};
-
-const requiredIcon = (fields: Map<string, ModalField>): Result.Result<SocialIcon, string> =>
-    Option.match(Schema.decodeUnknownOption(SocialIcon)(selectValues(fields, "icon")[0]), {
-        onNone: () => Result.fail("Pick an icon for the link."),
+    return Option.match(Schema.decodeOption(schema)(text.success), {
+        onNone: () => Result.fail(`${label} must be ${accepted}.`),
         onSome: Result.succeed,
     });
+};
 
-const requiredFactIcon = (fields: Map<string, ModalField>): Result.Result<FactIcon, string> =>
-    Option.match(Schema.decodeUnknownOption(FactIcon)(selectValues(fields, "icon")[0]), {
-        onNone: () => Result.fail("Pick an icon for the fact."),
+/** The modal's `icon` select decoded by `schema`, or `refusal` when no valid icon was picked. */
+const requiredIcon = <Icon extends string>(
+    fields: Map<string, ModalField>,
+    schema: Schema.Codec<Icon>,
+    refusal: string,
+): Result.Result<Icon, string> =>
+    Option.match(Schema.decodeUnknownOption(schema)(selectValues(fields, "icon")[0]), {
+        onNone: () => Result.fail(refusal),
         onSome: Result.succeed,
     });
 
@@ -757,7 +733,14 @@ const parseAppFields = (fields: Map<string, ModalField>): Result.Result<AppField
     const description = requiredText(fields, "description", "Description", 200);
 
     if (Result.isFailure(description)) return Result.fail(description.failure);
-    const url = requiredHttpsUrl(fields, "url", "URL");
+
+    const url = requiredUrl(
+        fields,
+        "url",
+        "URL",
+        HttpsUrl,
+        "an https:// link with no port or credentials",
+    );
 
     if (Result.isFailure(url)) return Result.fail(url.failure);
     const rawHosts = Option.getOrElse(textField(fields, "ogImageHosts"), () => "");
@@ -792,7 +775,7 @@ const parseExperienceFields = (
 };
 
 const parseFactFields = (fields: Map<string, ModalField>): Result.Result<FactFields, string> => {
-    const icon = requiredFactIcon(fields);
+    const icon = requiredIcon(fields, FactIcon, "Pick an icon for the fact.");
 
     if (Result.isFailure(icon)) return Result.fail(icon.failure);
     const label = requiredText(fields, "label", "Label", 80);
@@ -808,7 +791,14 @@ const parseProjectFields = (
     const name = requiredText(fields, "name", "Name", 60);
 
     if (Result.isFailure(name)) return Result.fail(name.failure);
-    const url = requiredHttpsUrl(fields, "url", "URL");
+
+    const url = requiredUrl(
+        fields,
+        "url",
+        "URL",
+        HttpsUrl,
+        "an https:// link with no port or credentials",
+    );
 
     if (Result.isFailure(url)) return Result.fail(url.failure);
     const description = requiredText(fields, "description", "Description", 120);
@@ -828,10 +818,10 @@ const parseSocialFields = (
     const label = requiredText(fields, "label", "Label", 40);
 
     if (Result.isFailure(label)) return Result.fail(label.failure);
-    const url = requiredLinkUrl(fields, "url", "URL");
+    const url = requiredUrl(fields, "url", "URL", LinkUrl, "an https:// or mailto: link");
 
     if (Result.isFailure(url)) return Result.fail(url.failure);
-    const icon = requiredIcon(fields);
+    const icon = requiredIcon(fields, SocialIcon, "Pick an icon for the link.");
 
     if (Result.isFailure(icon)) return Result.fail(icon.failure);
 
@@ -849,12 +839,6 @@ type ContentChange = (current: SiteContent) => Result.Result<SiteContent, Conten
 
 const refuse = (message: string): Result.Result<SiteContent, ContentValidationError> =>
     Result.fail(new ContentValidationError({ message }));
-
-/** The change and owner report one add/edit submission plans. */
-interface EntryPlan {
-    readonly change: ContentChange;
-    readonly success: string;
-}
 
 /**
  * Everything one list section contributes. The pickers, confirmations,
@@ -900,7 +884,7 @@ interface EntrySectionBehavior {
         action: "add" | "edit",
         id: EntryId,
         fields: Map<string, ModalField>,
-    ) => Result.Result<EntryPlan, string>;
+    ) => Result.Result<{ readonly change: ContentChange; readonly success: string }, string>;
 }
 
 const entrySection = <Entry extends { readonly id: string }, Fields>(
@@ -1070,8 +1054,6 @@ const reportOn = (interaction: Discord.APIInteraction) =>
         return report;
     });
 
-const isContentValidationError = Schema.is(ContentValidationError);
-
 /**
  * Log one refused storage operation. A validation message is already
  * user-facing; a storage error contributes only its operation, reason tag and
@@ -1080,7 +1062,7 @@ const isContentValidationError = Schema.is(ContentValidationError);
 const logStorageFailure = (operation: string, error: BotStorageError | ContentValidationError) =>
     Effect.logWarning(
         `CMS: ${operation} refused (${
-            isContentValidationError(error)
+            Schema.is(ContentValidationError)(error)
                 ? error.message
                 : `${error.operation}/${error.reason}/${error.status ?? "no-status"}`
         })`,
@@ -1102,7 +1084,7 @@ const applyChange = (
         const applied = yield* Effect.result(storage.updateContent(change));
 
         if (Result.isFailure(applied)) {
-            if (isContentValidationError(applied.failure)) {
+            if (Schema.is(ContentValidationError)(applied.failure)) {
                 yield* logStorageFailure("updateContent", applied.failure);
                 yield* report(applied.failure.message);
 
@@ -1304,89 +1286,86 @@ const usesSubmission = (fields: Map<string, ModalField>, interaction: Discord.AP
     });
 
 /** A picker selection or a removal confirmation for one list section. */
-const entryComponent = (
-    section: EntrySection,
-    parsed: ParsedCmsCustomId,
-    chosen: Option.Option<string>,
-    interaction: Discord.APIInteraction,
-) =>
-    Effect.gen(function* () {
-        const behavior = ENTRY_SECTIONS[section];
-        const storage = yield* BotContentClient;
+const entryComponent =
+    (section: EntrySection): SectionHandlers["component"] =>
+    (parsed, chosen, interaction) =>
+        Effect.gen(function* () {
+            const behavior = ENTRY_SECTIONS[section];
+            const storage = yield* BotContentClient;
 
-        switch (parsed.action) {
-            case "pick-edit":
-            case "pick-remove": {
-                const content = yield* readContentOrAnswer(storage);
+            switch (parsed.action) {
+                case "pick-edit":
+                case "pick-remove": {
+                    const content = yield* readContentOrAnswer(storage);
 
-                if (content === null) return ephemeralResponse(CONTENT_UNAVAILABLE);
-                const entries = behavior.summaries(content);
-                const entry = Option.flatMap(chosen, (id) => findEntry(entries, id));
+                    if (content === null) return ephemeralResponse(CONTENT_UNAVAILABLE);
+                    const entries = behavior.summaries(content);
+                    const entry = Option.flatMap(chosen, (id) => findEntry(entries, id));
 
-                if (Option.isNone(entry)) {
-                    return updateMessage(
-                        entryPickerPayload(
-                            section,
-                            parsed.action,
-                            entries,
-                            Option.some(MISSING_ENTRY_MESSAGE),
-                        ),
-                    );
-                }
-
-                if (parsed.action === "pick-remove") {
-                    return updateMessage(removeConfirmationPayload(section, entry.value));
-                }
-
-                const modal = behavior.editModal(content, entry.value.id);
-
-                if (Option.isNone(modal)) {
-                    return updateMessage(
-                        entryPickerPayload(
-                            section,
-                            "pick-edit",
-                            entries,
-                            Option.some(MISSING_ENTRY_MESSAGE),
-                        ),
-                    );
-                }
-
-                return modal.value;
-            }
-
-            case "confirm": {
-                if (Option.isNone(parsed.id)) return ephemeralResponse(UNKNOWN_ACTION);
-                const id = parsed.id.value;
-                const report = yield* reportOn(interaction);
-
-                yield* queueReportedJob(
-                    interaction,
-                    Effect.gen(function* () {
-                        const content = yield* storage.loadContent;
-                        const entry = findEntry(behavior.summaries(content), id);
-
-                        if (Option.isNone(entry)) {
-                            yield* report(MISSING_ENTRY_MESSAGE);
-
-                            return;
-                        }
-
-                        yield* applyChange(
-                            storage,
-                            report,
-                            behavior.remove(id),
-                            `Removed **${entry.value.label}**.`,
+                    if (Option.isNone(entry)) {
+                        return updateMessage(
+                            entryPickerPayload(
+                                section,
+                                parsed.action,
+                                entries,
+                                Option.some(MISSING_ENTRY_MESSAGE),
+                            ),
                         );
-                    }),
-                );
+                    }
 
-                return deferredComponentAck;
+                    if (parsed.action === "pick-remove") {
+                        return updateMessage(removeConfirmationPayload(section, entry.value));
+                    }
+
+                    const modal = behavior.editModal(content, entry.value.id);
+
+                    if (Option.isNone(modal)) {
+                        return updateMessage(
+                            entryPickerPayload(
+                                section,
+                                "pick-edit",
+                                entries,
+                                Option.some(MISSING_ENTRY_MESSAGE),
+                            ),
+                        );
+                    }
+
+                    return modal.value;
+                }
+
+                case "confirm": {
+                    if (Option.isNone(parsed.id)) return ephemeralResponse(UNKNOWN_ACTION);
+                    const id = parsed.id.value;
+                    const report = yield* reportOn(interaction);
+
+                    yield* queueReportedJob(
+                        interaction,
+                        Effect.gen(function* () {
+                            const content = yield* storage.loadContent;
+                            const entry = findEntry(behavior.summaries(content), id);
+
+                            if (Option.isNone(entry)) {
+                                yield* report(MISSING_ENTRY_MESSAGE);
+
+                                return;
+                            }
+
+                            yield* applyChange(
+                                storage,
+                                report,
+                                behavior.remove(id),
+                                `Removed **${entry.value.label}**.`,
+                            );
+                        }),
+                    );
+
+                    return deferredComponentAck;
+                }
+
+                default:
+                    return ephemeralResponse(UNKNOWN_ACTION);
             }
-
-            default:
-                return ephemeralResponse(UNKNOWN_ACTION);
-        }
-    });
+        });
 
 /**
  * The entry an add/edit submission targets, or the reason its custom id is
@@ -1399,7 +1378,7 @@ const submittedEntry = (
     if (parsed.action === "add") {
         if (Option.isSome(parsed.id)) return Result.fail(UNKNOWN_ACTION);
 
-        return Option.match(decodeEntryId(interactionId), {
+        return Option.match(Schema.decodeOption(EntryId)(interactionId), {
             onNone: () => Result.fail("That interaction cannot be used as an entry id."),
             onSome: (id) => Result.succeed({ action: "add", id }),
         });
@@ -1410,39 +1389,31 @@ const submittedEntry = (
     return Result.succeed({ action: "edit", id: parsed.id.value });
 };
 
-const entrySubmission = (
-    section: EntrySection,
-    parsed: ParsedCmsCustomId,
-    fields: Map<string, ModalField>,
-    interaction: Discord.APIInteraction,
-) =>
-    Effect.gen(function* () {
-        const target = submittedEntry(parsed, interaction.id);
+/** An add or edit modal submit for one list section. */
+const entrySubmission =
+    (section: EntrySection): SectionHandlers["submit"] =>
+    (parsed, fields, interaction) =>
+        Effect.gen(function* () {
+            const target = submittedEntry(parsed, interaction.id);
 
-        if (Result.isFailure(target)) return ephemeralResponse(target.failure);
-        const { action, id } = target.success;
-        const planned = ENTRY_SECTIONS[section].plan(action, id, fields);
+            if (Result.isFailure(target)) return ephemeralResponse(target.failure);
+            const { action, id } = target.success;
+            const planned = ENTRY_SECTIONS[section].plan(action, id, fields);
 
-        if (Result.isFailure(planned)) return ephemeralResponse(planned.failure);
-        yield* queueChange(interaction, planned.success.change, planned.success.success);
+            if (Result.isFailure(planned)) return ephemeralResponse(planned.failure);
+            yield* queueChange(interaction, planned.success.change, planned.success.success);
 
-        return deferredEphemeralAck;
-    });
-
-const entryHandlers = (section: EntrySection): SectionHandlers => ({
-    component: (parsed, chosen, interaction) =>
-        entryComponent(section, parsed, chosen, interaction),
-    submit: (parsed, fields, interaction) => entrySubmission(section, parsed, fields, interaction),
-});
+            return deferredEphemeralAck;
+        });
 
 const SECTION_HANDLERS: Readonly<Record<CmsSection, SectionHandlers>> = {
     records: wholeSection(recordsSubmission),
     uses: wholeSection(usesSubmission),
-    apps: entryHandlers("apps"),
-    opensource: entryHandlers("opensource"),
-    socials: entryHandlers("socials"),
-    experience: entryHandlers("experience"),
-    facts: entryHandlers("facts"),
+    apps: { component: entryComponent("apps"), submit: entrySubmission("apps") },
+    opensource: { component: entryComponent("opensource"), submit: entrySubmission("opensource") },
+    socials: { component: entryComponent("socials"), submit: entrySubmission("socials") },
+    experience: { component: entryComponent("experience"), submit: entrySubmission("experience") },
+    facts: { component: entryComponent("facts"), submit: entrySubmission("facts") },
 };
 
 /**

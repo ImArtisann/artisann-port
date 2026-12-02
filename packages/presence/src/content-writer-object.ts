@@ -115,29 +115,51 @@ class ContentWriterRefusal extends Schema.TaggedError<
     { readonly brand: unique symbol }
 >()("ContentWriterRefusal", { kind: ContentWriterErrorKind }) {}
 
-const isRefusal = Schema.is(ContentWriterRefusal);
-
-const isMigrationFailure = Schema.is(ContentMigrationFailure);
-
-/*
- * Protocol encoders for the Durable Object RPC wire. RPC keeps only an error's message,
- * so these serialize a typed failure into the response body, byte-identical to the
- * `ContentWriterRpc` and `ContentMigrationSource` contracts. Every operation behind them
- * fails in the Effect error channel; only the public RPC methods call these.
+/**
+ * Protocol encoder for `ContentWriterRpc.apply`, the only place an action's failure becomes
+ * a value. Durable Object RPC keeps only an error's message, so the wire answer carries the
+ * failure, byte-identical to the contract: a refusal as its own kind, anything else as
+ * `unavailable`. Failures are logged by tag only, since a cause can hold unpublished note
+ * text.
  */
-
-/** A refusal travels as its own kind; any other failure as `unavailable`, never its cause. */
-function encodeWriterFailure(cause: Cause.Cause<unknown>): WriterAnswer {
-    return {
-        error: Option.match(Option.filter(Cause.findErrorOption(cause), isRefusal), {
-            onNone: () => "unavailable",
-            onSome: (refusal) => refusal.kind,
+function encodeWriterRpcAnswer(
+    action: Effect.Effect<
+        ContentWriterResult,
+        | ContentWriterRefusal
+        | ContentWriterStorageFailure
+        | ContentMigrationFailure
+        | Schema.SchemaError
+    >,
+): Effect.Effect<WriterAnswer> {
+    return action.pipe(
+        Effect.tapError((failure) => Effect.logWarning("ContentWriter.apply failed", failure._tag)),
+        Effect.tapDefect(() => Effect.logError("ContentWriter.apply defect")),
+        Effect.matchCause({
+            onSuccess: (result): WriterAnswer => result,
+            onFailure: (cause): WriterAnswer => ({
+                error: Option.match(
+                    Option.filter(Cause.findErrorOption(cause), Schema.is(ContentWriterRefusal)),
+                    { onNone: () => "unavailable", onSome: (refusal) => refusal.kind },
+                ),
+            }),
         }),
-    };
+    );
 }
 
-function encodeMigrationFailure<A>(failure: ContentMigrationFailure): ContentMigrationResult<A> {
-    return { ok: false, reason: failure.reason };
+/**
+ * Protocol encoder for the `ContentMigrationSource` migration calls, the only place a
+ * migration failure becomes a value: a migration refusal travels as `{ ok: false, reason }`,
+ * and any other failure rejects the call.
+ */
+function encodeMigrationRpcAnswer<A, E>(call: Effect.Effect<A, E>) {
+    return call.pipe(
+        Effect.map((value): ContentMigrationResult<A> => ({ ok: true, value })),
+        Effect.catchIf(Schema.is(ContentMigrationFailure), (failure) =>
+            Effect.logWarning("ContentWriter.migration refused", failure.reason).pipe(
+                Effect.as<ContentMigrationResult<A>>({ ok: false, reason: failure.reason }),
+            ),
+        ),
+    );
 }
 
 function native<A>(operation: string, evaluate: () => Promise<A>) {
@@ -209,22 +231,6 @@ export class ContentWriterController {
         return this.runPromise(this.lock.withPermits(1)(effect));
     }
 
-    /** RPC edge of a migration call: a migration refusal is encoded, any other failure rejects. */
-    private answerMigrationRpc<A, E>(
-        effect: Effect.Effect<A, E>,
-    ): Promise<ContentMigrationResult<A>> {
-        return this.run(
-            effect.pipe(
-                Effect.map((value): ContentMigrationResult<A> => ({ ok: true, value })),
-                Effect.catchIf(isMigrationFailure, (failure) =>
-                    Effect.logWarning("ContentWriter.migration refused", failure.reason).pipe(
-                        Effect.as(encodeMigrationFailure<A>(failure)),
-                    ),
-                ),
-            ),
-        );
-    }
-
     getState(): Promise<ContentWriterState> {
         return this.run(
             Effect.gen({ self: this }, function* () {
@@ -234,74 +240,68 @@ export class ContentWriterController {
     }
 
     migrationPrepare(epoch: SourcePosition["epoch"]) {
-        return this.answerMigrationRpc(
-            Effect.gen({ self: this }, function* () {
-                yield* this.ensureState();
+        return this.run(
+            encodeMigrationRpcAnswer(
+                Effect.gen({ self: this }, function* () {
+                    yield* this.ensureState();
 
-                return yield* this.journal.prepare(epoch);
-            }),
+                    return yield* this.journal.prepare(epoch);
+                }),
+            ),
         );
     }
 
     migrationStatus() {
-        return this.answerMigrationRpc(
-            Effect.gen({ self: this }, function* () {
-                yield* this.ensureState();
+        return this.run(
+            encodeMigrationRpcAnswer(
+                Effect.gen({ self: this }, function* () {
+                    yield* this.ensureState();
 
-                return yield* this.journal.status;
-            }),
+                    return yield* this.journal.status;
+                }),
+            ),
         );
     }
 
     migrationBaseline() {
-        return this.answerMigrationRpc(this.journal.baseline);
+        return this.run(encodeMigrationRpcAnswer(this.journal.baseline));
     }
 
     migrationEntries(after: SourcePosition["sequence"], take: number) {
-        return this.answerMigrationRpc(this.journal.entries(after, take));
+        return this.run(encodeMigrationRpcAnswer(this.journal.entries(after, take)));
     }
 
     migrationDecisions(after: ContentDecisionPage["cursor"], take: number) {
-        return this.answerMigrationRpc(this.journal.decisions(after, take));
+        return this.run(encodeMigrationRpcAnswer(this.journal.decisions(after, take)));
     }
 
     migrationFence(epoch: SourcePosition["epoch"], sequence: SourcePosition["sequence"]) {
-        return this.answerMigrationRpc(
-            Effect.gen({ self: this }, function* () {
-                yield* this.pump();
-                const current = yield* this.readStored();
+        return this.run(
+            encodeMigrationRpcAnswer(
+                Effect.gen({ self: this }, function* () {
+                    yield* this.pump();
+                    const current = yield* this.readStored();
 
-                if (
-                    Option.isNone(current) ||
-                    current.value.dirty ||
-                    Option.isSome(this.inFlightWrite)
-                ) {
-                    return yield* new ContentMigrationFailure({ reason: "unavailable" });
-                }
+                    if (
+                        Option.isNone(current) ||
+                        current.value.dirty ||
+                        Option.isSome(this.inFlightWrite)
+                    ) {
+                        return yield* new ContentMigrationFailure({ reason: "unavailable" });
+                    }
 
-                return yield* this.journal.fence(epoch, sequence);
-            }),
+                    return yield* this.journal.fence(epoch, sequence);
+                }),
+            ),
         );
     }
 
     migrationComplete(epoch: SourcePosition["epoch"], sequence: SourcePosition["sequence"]) {
-        return this.answerMigrationRpc(this.journal.complete(epoch, sequence));
+        return this.run(encodeMigrationRpcAnswer(this.journal.complete(epoch, sequence)));
     }
 
-    /**
-     * RPC edge of an action. Failures are logged by tag only, since a cause can hold
-     * unpublished note text, then encoded for the wire.
-     */
     apply(action: ContentWriterAction): Promise<WriterAnswer> {
-        return this.run(
-            this.applyAction(action).pipe(
-                Effect.tapError((failure) =>
-                    Effect.logWarning("ContentWriter.apply failed", failure._tag),
-                ),
-                Effect.tapDefect(() => Effect.logError("ContentWriter.apply defect")),
-                Effect.catchCause((cause) => Effect.succeed(encodeWriterFailure(cause))),
-            ),
-        );
+        return this.run(encodeWriterRpcAnswer(this.applyAction(action)));
     }
 
     /** Alarm invocation: reconcile the owed projection under the same lock. */
@@ -588,7 +588,14 @@ export class ContentWriterController {
             if (!(yield* this.journal.isLegacy)) return;
 
             if (Option.isSome(this.inFlightWrite)) {
-                const previous = yield* Effect.result(settleWithin(this.inFlightWrite.value));
+                const previous = yield* Effect.result(
+                    settleWithin(this.inFlightWrite.value).pipe(
+                        // A rejected earlier write has settled: a new attempt may start.
+                        Effect.catchTag("ContentWriterStorageFailure", (failure) =>
+                            Effect.logWarning("ContentWriter earlier projection", failure._tag),
+                        ),
+                    ),
+                );
 
                 if (Result.isFailure(previous)) {
                     yield* Effect.logWarning("ContentWriter projection", previous.failure._tag);
@@ -639,13 +646,7 @@ export class ContentWriterController {
     private attemptProjection(document: string) {
         const write = this.env.PRESENCE_KV.put(CONTENT_KEY, document);
 
-        // Settles either way, so a later pump run can wait on it without a rejection escaping.
-        this.inFlightWrite = Option.some(
-            write.then(
-                () => undefined,
-                () => undefined,
-            ),
-        );
+        this.inFlightWrite = Option.some(write);
 
         return settleWithin(write);
     }

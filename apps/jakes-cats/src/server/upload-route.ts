@@ -30,20 +30,15 @@ import { capRequestBody, isBodyTooLarge } from "./body-limit.ts";
 import { UploadError, UploadService } from "./upload-service.ts";
 
 /**
- * Multipart framing (boundaries, headers, field names) rides on top of the
- * file itself, so a declared length is only rejected well past the real cap.
- * This ceiling bounds the framing a parser may buffer; the file bytes inside
- * still have to satisfy the smaller `MAX_UPLOAD_BYTES` cap.
+ * The largest request the route reads: the file cap plus 64 KiB of multipart framing
+ * (boundaries, headers, field names), which rides on top of the file itself, so a declared
+ * length is only rejected well past the real cap. The file bytes inside still have to satisfy
+ * the smaller `MAX_UPLOAD_BYTES` cap.
  */
-const MULTIPART_FRAMING_BYTES = 64 * 1024;
-
-/** The largest request, file and multipart framing together, the route reads. */
-const MAX_UPLOAD_REQUEST_BYTES = MAX_UPLOAD_BYTES + MULTIPART_FRAMING_BYTES;
+const MAX_UPLOAD_REQUEST_BYTES = MAX_UPLOAD_BYTES + 64 * 1024;
 
 /** A multipart field that carries bytes rather than text. */
-const UploadFile = Schema.instanceOf(File);
-
-const decodeUploadFile = Schema.decodeUnknownOption(UploadFile);
+const decodeUploadFile = Schema.decodeUnknownOption(Schema.instanceOf(File));
 
 /** A JSON answer that is never cached. */
 function jsonResponse(status: number, body: Schema.Json): Response {
@@ -56,12 +51,21 @@ function jsonResponse(status: number, body: Schema.Json): Response {
     });
 }
 
-/** A refusal; `code` is stable, `message` is for the Shortcut's author. */
-const errorResponse = (status: number, code: string, message: string) =>
-    jsonResponse(status, { error: { code, message } });
-
-/** The refusal a client can act on, for each reason an upload fails. */
-const UPLOAD_FAILURES = {
+/**
+ * Every refusal a client can act on, the upload's own failures included: `code` is stable,
+ * `message` is for the Shortcut's author.
+ */
+const REFUSALS = {
+    Unauthorized: {
+        status: 401,
+        code: "unauthorized",
+        message: "A valid bearer token is required.",
+    },
+    InvalidTag: {
+        status: 400,
+        code: "invalid_tag",
+        message: 'tag must be "cats" or "life".',
+    },
     TooLarge: {
         status: 413,
         code: "too_large",
@@ -78,9 +82,15 @@ const UPLOAD_FAILURES = {
         message: "Photo storage is unavailable; try again.",
     },
 } satisfies Record<
-    UploadError["reason"],
+    UploadError["reason"] | "Unauthorized" | "InvalidTag",
     { readonly status: number; readonly code: string; readonly message: string }
 >;
+
+function refusalResponse(reason: keyof typeof REFUSALS): Response {
+    const { status, code, message } = REFUSALS[reason];
+
+    return jsonResponse(status, { error: { code, message } });
+}
 
 /** The file field named `photo`, else the first file field, in form order. */
 function firstFile(form: FormData): Option.Option<File> {
@@ -136,8 +146,7 @@ export function uploadRoute(
     token: Redacted.Redacted<string>,
 ): Effect.Effect<Response, never, UploadService> {
     return Effect.gen(function* () {
-        if (!isAuthorized(request, token))
-            return errorResponse(401, "unauthorized", "A valid bearer token is required.");
+        if (!isAuthorized(request, token)) return refusalResponse("Unauthorized");
 
         if (Number(request.headers.get("content-length") ?? "0") > MAX_UPLOAD_REQUEST_BYTES)
             return yield* new UploadError({ reason: "TooLarge" });
@@ -146,8 +155,7 @@ export function uploadRoute(
             new URL(request.url).searchParams.get("tag") ?? "cats",
         );
 
-        if (Option.isNone(tag))
-            return errorResponse(400, "invalid_tag", 'tag must be "cats" or "life".');
+        if (Option.isNone(tag)) return refusalResponse("InvalidTag");
 
         const uploads = yield* UploadService;
         const body = yield* readUploadBody(request);
@@ -155,10 +163,6 @@ export function uploadRoute(
 
         return jsonResponse(201, stored);
     }).pipe(
-        Effect.catchTag("Upload.Error", (error) => {
-            const { status, code, message } = UPLOAD_FAILURES[error.reason];
-
-            return Effect.succeed(errorResponse(status, code, message));
-        }),
+        Effect.catchTag("Upload.Error", (error) => Effect.succeed(refusalResponse(error.reason))),
     );
 }
