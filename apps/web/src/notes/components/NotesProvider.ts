@@ -618,10 +618,15 @@ export const NotesProvider = NotesProviderDef.make({
             $.model.composerFocus?.field === "name" ? $.evolve({ composerFocus: null }) : $.model,
         BlurredBodyField: ($) =>
             $.model.composerFocus?.field === "body" ? $.evolve({ composerFocus: null }) : $.model,
+        // A field's `selectionchange` can arrive after focus left it: only focus moves focus.
         ChangedNameFieldSelection: ($, { start, end }) =>
-            $.evolve({ composerFocus: { field: "name", start, end } }),
+            $.model.composerFocus?.field === "name"
+                ? $.evolve({ composerFocus: { field: "name", start, end } })
+                : $.model,
         ChangedBodyFieldSelection: ($, { start, end }) =>
-            $.evolve({ composerFocus: { field: "body", start, end } }),
+            $.model.composerFocus?.field === "body"
+                ? $.evolve({ composerFocus: { field: "body", start, end } })
+                : $.model,
     },
     subscriptions: ({ model, props }) => [
         Subscription.make(

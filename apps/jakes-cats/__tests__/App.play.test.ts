@@ -15,7 +15,14 @@ import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as Socket from "effect/socket/Socket";
 import { CatsApi } from "@artisann-port/cats-domain/cats.api";
 import * as Domain from "@alchemy.run/domain";
-import { AppMessage, AppNoDeps, HeartPhoto, ReadHeart, RestoreScroll } from "../src/App.ts";
+import {
+    AppMessage,
+    AppNoDeps,
+    EnterEntry,
+    HeartPhoto,
+    ReadHeart,
+    RestoreScroll,
+} from "../src/App.ts";
 import { CommentWriter } from "../src/comments/services/CommentWriter.ts";
 import {
     MAX_COMMENTS_PER_PHOTO,
@@ -168,7 +175,12 @@ const testApp = (counts: Counts, hearts: Layer.Layer<HeartPhoto> = refusingHeart
                 CommentWriter.layer.pipe(Layer.provide(CatsJsonApi.layer)),
                 ReadHeart.toLayer(() => Effect.die("ReadHeart is not part of these plays")),
                 RestoreScroll.toLayer(() => Effect.void),
-                Layer.succeed(ScrollMemory, { track: Stream.never, restore: () => Effect.void }),
+                EnterEntry.toLayer(() => Effect.void),
+                Layer.succeed(ScrollMemory, {
+                    track: Stream.never,
+                    enter: Effect.void,
+                    restore: () => Effect.void,
+                }),
                 counts,
             ),
         ),

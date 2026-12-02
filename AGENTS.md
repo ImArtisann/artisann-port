@@ -316,7 +316,8 @@ Effect **4.1.7**. Use Effect 4 paths such as `effect/http/*` and
 - Untrusted input decodes to a typed outcome, never a throw. `.check`-filtered
   `Schema.decodeUnknownEffect` / `decodeEffect` fail in the Effect channel,
   `Schema.decodeUnknownOption` returns `Option.none()`, and wrappers such as
-  `decodeNotePayload` return an `Option`. Synchronous decoders can throw.
+  `decodeNotePayload` fail with a typed `NotePayloadMismatch`. Synchronous
+  decoders can throw.
 - Corrupt persisted data **fails the read**. It does not fall back to defaults.
 - Bound concurrency with `Semaphore`. Timeouts at every I/O edge (bot HTTP 15s,
   interaction jobs 120s).

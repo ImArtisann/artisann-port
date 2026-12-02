@@ -45,15 +45,22 @@ const reconnectDelay = (attempt: number) =>
  * Presence must reconnect for the page's lifetime; per AGENTS.md "retry on a bounded cadence",
  * the 30-second cap is the cadence.
  */
-const reconnectForever = <E>(
-    connect: (attempts: Ref.Ref<number>) => Effect.Effect<void, E>,
+const reconnectForever = (
+    connect: (
+        attempts: Ref.Ref<number>,
+    ) => Effect.Effect<void, Socket.SocketError | Schema.SchemaError>,
 ): Effect.Effect<never> =>
     Effect.gen(function* () {
         const attempts = yield* Ref.make(0);
 
         while (true) {
             yield* connect(attempts).pipe(
-                Effect.catch(() => Effect.logWarning("presence: connection failed; reconnecting")),
+                // The tag tells a socket failure from a malformed snapshot, without the frame.
+                Effect.catch((error) =>
+                    Effect.logWarning("presence: connection failed; reconnecting", {
+                        error: error._tag,
+                    }),
+                ),
             );
 
             const attempt = yield* Ref.getAndUpdate(attempts, (current) => current + 1);

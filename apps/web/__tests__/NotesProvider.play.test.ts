@@ -453,6 +453,11 @@ describe("Notes", () => {
                 yield* play.type(body, "Half written");
                 yield* play.fire(body, "focus", { focusVisible: true });
                 yield* play.fire(body, "selectionchange", { selectionStart: 4, selectionEnd: 9 });
+                // The name field's selection event, queued before focus moved, arrives late.
+                yield* play.fire(HtmlLocator.label("Name (optional)"), "selectionchange", {
+                    selectionStart: 0,
+                    selectionEnd: 0,
+                });
                 yield* play.expectMount(PresentComposer({ placement: "mobile", handover: null }));
 
                 yield* TestMediaQueries.set("(min-width: 64rem)", true);

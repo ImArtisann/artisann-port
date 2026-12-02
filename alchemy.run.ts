@@ -18,6 +18,11 @@ export default Alchemy.Stack(
             stage,
         });
 
+        // Under `alchemy dev` the asset layer would answer the home document with the source
+        // `index.html` template, so the Worker renders it. Deployed, it's the prerendered asset.
+        const { dev } = yield* Alchemy.AlchemyContext;
+        const homeWorkerFirst = dev ? ["/", "/index.html"] : [];
+
         const websiteProps = {
             rootDir: "apps/web",
             memo: {
@@ -28,7 +33,9 @@ export default Alchemy.Stack(
                 ],
             },
             env: { PORTFOLIO: backend },
-            assets: { runWorkerFirst: ["/api/*", "/presence", "/projects/*"] },
+            assets: {
+                runWorkerFirst: [...homeWorkerFirst, "/api/*", "/presence", "/projects/*"],
+            },
         };
 
         if (!isProductionStage(stage)) {

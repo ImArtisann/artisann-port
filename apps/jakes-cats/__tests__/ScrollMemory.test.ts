@@ -21,10 +21,14 @@ class FakeNavigationTiming implements PerformanceEntry {
 }
 
 /**
- * The browser globals `ScrollMemory` reads, over `storage`, which outlives a reload. `scrollTo`
- * fires the scroll listener, as the browser does.
+ * The browser globals `ScrollMemory` reads, over `storage`, which outlives a reload, and `entry`,
+ * the history entry the document shows. `scrollTo` fires the scroll listener, as the browser does.
  */
-const browser = (storage: Map<string, string>, navigationType: string) => {
+const browser = (
+    storage: Map<string, string>,
+    navigationType: string,
+    entry: HistoryEntry = { state: {} },
+) => {
     let listener = Option.none<() => void>();
     const listening = Deferred.makeUnsafe<void>();
 
@@ -43,7 +47,15 @@ const browser = (storage: Map<string, string>, navigationType: string) => {
     };
 
     vi.stubGlobal("window", window);
-    vi.stubGlobal("history", { scrollRestoration: "auto" });
+    vi.stubGlobal("history", {
+        scrollRestoration: "auto",
+        get state() {
+            return entry.state;
+        },
+        replaceState: (state: HistoryEntry["state"]) => {
+            entry.state = state;
+        },
+    });
     vi.stubGlobal("sessionStorage", {
         getItem: (key: string) => storage.get(key) ?? null,
         setItem: (key: string, value: string) => {
@@ -132,6 +144,32 @@ describe("scroll memory", () => {
         );
     });
 
+    it("returns to a pushed entry's top after leaving it before its page loaded", async () => {
+        const page = browser(new Map(), "navigate");
+        await run(
+            "/",
+            Effect.gen(function* () {
+                const memory = yield* tracked(page.listening);
+                const router = yield* Router.Router;
+                yield* router.navigate("/photos/123456789012345678");
+                yield* memory.enter;
+                yield* memory.restore("Top");
+                page.scrollBy(500);
+                yield* router.back;
+                yield* memory.restore("Saved");
+                // Photo B reuses photo A's history index, and the user leaves before it loads.
+                yield* router.navigate("/photos/223456789012345678");
+                yield* memory.enter;
+                yield* router.back;
+                yield* memory.restore("Saved");
+                yield* router.forward;
+                yield* memory.restore("Saved");
+                expect(router.location().url).toBe("/photos/223456789012345678");
+                expect(page.top()).toBe(0);
+            }),
+        );
+    });
+
     it("doesn't restore another document's position after a reload", async () => {
         const storage = new Map<string, string>();
         const previous = browser(storage, "navigate");
@@ -142,8 +180,9 @@ describe("scroll memory", () => {
                 previous.scrollBy(700);
             }),
         );
-        // A new document in the same tab starts at the same Router index.
-        const fresh = browser(storage, "navigate");
+        // A new document in the same tab starts at the same Router index, on a new entry.
+        const shown: HistoryEntry = { state: {} };
+        const fresh = browser(storage, "navigate", shown);
         await run(
             "/",
             Effect.gen(function* () {
@@ -152,7 +191,8 @@ describe("scroll memory", () => {
                 expect(fresh.top()).toBe(0);
             }),
         );
-        const reloaded = browser(storage, "reload");
+        // A reload loads the document again on the same entry.
+        const reloaded = browser(storage, "reload", shown);
         await run(
             "/",
             Effect.gen(function* () {
@@ -162,7 +202,7 @@ describe("scroll memory", () => {
                 reloaded.scrollBy(300);
             }),
         );
-        const again = browser(storage, "reload");
+        const again = browser(storage, "reload", shown);
         await run(
             "/",
             Effect.gen(function* () {
@@ -213,7 +253,49 @@ describe("scroll memory", () => {
             }),
         );
     });
+
+    it("returns to a document's position after a newer document used its index, without the Navigation API", async () => {
+        const storage = new Map<string, string>();
+        const first: HistoryEntry = { state: {} };
+        const before = browser(storage, "navigate", first);
+
+        await run(
+            "/top",
+            Effect.gen(function* () {
+                const memory = yield* tracked(before.listening);
+                yield* memory.restore("Initial");
+                before.scrollBy(700);
+            }),
+        );
+        // A full navigation opens a new document on a new entry, which starts at the same index.
+        const newer = browser(storage, "navigate");
+
+        await run(
+            "/photos/123456789012345678",
+            Effect.gen(function* () {
+                const memory = yield* tracked(newer.listening);
+                yield* memory.restore("Initial");
+                expect(newer.top()).toBe(0);
+                newer.scrollBy(300);
+            }),
+        );
+        // Back, with the first document out of the cache: it loads again on its own entry.
+        const back = browser(storage, "back_forward", first);
+
+        await run(
+            "/top",
+            Effect.gen(function* () {
+                const memory = yield* tracked(back.listening);
+                yield* memory.restore("Initial");
+                expect(back.top()).toBe(700);
+            }),
+        );
+    });
 });
+
+interface HistoryEntry {
+    state: Readonly<Record<string, string>>;
+}
 
 interface Entry {
     readonly url: string;

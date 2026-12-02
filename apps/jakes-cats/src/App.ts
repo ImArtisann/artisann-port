@@ -150,6 +150,11 @@ export class RestoreScroll extends Command.Service<RestoreScroll>()("scroll/Rest
     );
 }
 
+/** Starts a pushed history entry at the top in memory while its page loads, without scrolling. */
+export class EnterEntry extends Command.Service<EnterEntry>()("scroll/EnterEntry") {
+    static readonly layer = this.toLayer(Effect.map(ScrollMemory, (memory) => () => memory.enter));
+}
+
 const shownTarget = (restoring: boolean) => (restoring ? "Saved" : "Top");
 
 /** A route that loads nothing shows at once; the 404 route shows the 404 page. */
@@ -290,8 +295,11 @@ export const AppNoDeps = AppDef.make({
                 toast: null,
             });
 
-            // A page that loads nothing shows what it will show at once.
-            return loads ? next : next.run(RestoreScroll.make({ target: shownTarget(restoring) }));
+            // A page that loads nothing shows what it will show at once. One that loads claims its
+            // new entry's saved position now, in case the user leaves before it shows.
+            if (!loads) return next.run(RestoreScroll.make({ target: shownTarget(restoring) }));
+
+            return restoring ? next : next.run(EnterEntry.make());
         },
         LoadedPage: ($, { status }) =>
             $.model.loading
@@ -400,6 +408,7 @@ export const App = AppNoDeps.pipe(
             ReadHeart.layer.pipe(Layer.provide(CatsApi.layer)),
             CommentWriter.layer.pipe(Layer.provide(CatsApi.layer)),
             RestoreScroll.layer,
+            EnterEntry.layer,
             PhotoCountsFeed.layer,
         ).pipe(Layer.provideMerge(ScrollMemory.layer)),
     ),

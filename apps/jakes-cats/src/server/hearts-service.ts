@@ -129,13 +129,16 @@ export class HeartsService extends Context.Service<HeartsService, HeartsOperatio
             const photo = yield* Photo;
             const projection = yield* PhotoIndex.Progress;
 
-            /** One statement's decoded rows; a failed read or a bad row fails `operation`. */
+            /**
+             * One statement's decoded rows; a failed `prepare`, `bind` or read, or a bad row,
+             * fails `operation`.
+             */
             const rows = <A>(
                 operation: HeartsError["operation"],
-                statement: HeartsStatement,
+                statement: () => HeartsStatement,
                 row: Schema.Codec<A, unknown>,
             ) =>
-                Effect.tryPromise({ try: () => statement.all(), catch: failure(operation) }).pipe(
+                Effect.tryPromise({ try: () => statement().all(), catch: failure(operation) }).pipe(
                     Effect.flatMap((result) =>
                         Schema.decodeEffect(Schema.Array(row))(result.results).pipe(
                             Effect.mapError(failure(operation)),
@@ -146,10 +149,13 @@ export class HeartsService extends Context.Service<HeartsService, HeartsOperatio
             /** One statement's first row, decoded, as `rows` does. */
             const firstRow = <A>(
                 operation: HeartsError["operation"],
-                statement: HeartsStatement,
+                statement: () => HeartsStatement,
                 row: Schema.Codec<A, unknown>,
             ) =>
-                Effect.tryPromise({ try: () => statement.first(), catch: failure(operation) }).pipe(
+                Effect.tryPromise({
+                    try: () => statement().first(),
+                    catch: failure(operation),
+                }).pipe(
                     Effect.flatMap((first) =>
                         Schema.decodeEffect(row)(first).pipe(Effect.mapError(failure(operation))),
                     ),
@@ -159,7 +165,7 @@ export class HeartsService extends Context.Service<HeartsService, HeartsOperatio
             const countsIn = (table: string) => (tag: PhotoTag) =>
                 rows(
                     "counts",
-                    db.prepare(HEARTS_COUNTS_SQL.replace("photo_hearts", table)).bind(tag),
+                    () => db.prepare(HEARTS_COUNTS_SQL.replace("photo_hearts", table)).bind(tag),
                     CountRow,
                 ).pipe(Effect.map((counts) => new Map(counts.map((row) => [row.key, row.likes]))));
 
@@ -167,7 +173,10 @@ export class HeartsService extends Context.Service<HeartsService, HeartsOperatio
             const heartedIn = (table: string) => (visitorId: VisitorId) =>
                 rows(
                     "hearted",
-                    db.prepare(HEARTS_HEARTED_SQL.replace("photo_hearts", table)).bind(visitorId),
+                    () =>
+                        db
+                            .prepare(HEARTS_HEARTED_SQL.replace("photo_hearts", table))
+                            .bind(visitorId),
                     KeyRow,
                 ).pipe(Effect.map((keys) => new Set(keys.map((row) => row.key))));
 
@@ -187,7 +196,7 @@ export class HeartsService extends Context.Service<HeartsService, HeartsOperatio
 
                     const count = yield* firstRow(
                         "heart",
-                        db.prepare(HEARTS_COUNT_SQL).bind(key),
+                        () => db.prepare(HEARTS_COUNT_SQL).bind(key),
                         Count,
                     );
 
@@ -196,7 +205,7 @@ export class HeartsService extends Context.Service<HeartsService, HeartsOperatio
                 commentsFor: (key, visitorId) =>
                     rows(
                         "comments",
-                        db.prepare(COMMENTS_FOR_SQL).bind(key, MAX_COMMENTS_PER_PHOTO),
+                        () => db.prepare(COMMENTS_FOR_SQL).bind(key, MAX_COMMENTS_PER_PHOTO),
                         CommentRow,
                     ).pipe(
                         Effect.map((comments) =>
@@ -213,7 +222,7 @@ export class HeartsService extends Context.Service<HeartsService, HeartsOperatio
 
                     const comment = yield* firstRow(
                         "comment",
-                        db.prepare(COMMENT_INSERT_SQL).bind(key, visitorId, body, createdAt),
+                        () => db.prepare(COMMENT_INSERT_SQL).bind(key, visitorId, body, createdAt),
                         CommentRow,
                     );
 
@@ -237,11 +246,15 @@ export class HeartsService extends Context.Service<HeartsService, HeartsOperatio
                     if (receipt.events.length === 0) {
                         const projected = yield* firstRow(
                             "heart",
-                            db
-                                .prepare(
-                                    HEARTS_COUNT_SQL.replace("photo_hearts", "cats_domain_hearts"),
-                                )
-                                .bind(key),
+                            () =>
+                                db
+                                    .prepare(
+                                        HEARTS_COUNT_SQL.replace(
+                                            "photo_hearts",
+                                            "cats_domain_hearts",
+                                        ),
+                                    )
+                                    .bind(key),
                             Count,
                         );
 

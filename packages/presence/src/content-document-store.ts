@@ -42,19 +42,22 @@ export class KvContentDocuments extends Context.Service<
                             catch: () => new ContentDocumentUnavailable(),
                         }),
                     ),
+                    // A put that started is always recorded, even when an interrupt arrives.
                     Effect.andThen(
                         Effect.try({
                             try: () => snapshots.put(CONTENT_KEY, document),
                             catch: () => new ContentDocumentUnavailable(),
-                        }),
-                    ),
-                    Effect.tap((put) =>
-                        Ref.set(
-                            outstanding,
-                            put.then(
-                                () => undefined,
-                                () => undefined,
+                        }).pipe(
+                            Effect.tap((put) =>
+                                Ref.set(
+                                    outstanding,
+                                    put.then(
+                                        () => undefined,
+                                        () => undefined,
+                                    ),
+                                ),
                             ),
+                            Effect.uninterruptible,
                         ),
                     ),
                     Effect.flatMap((put) =>

@@ -31,6 +31,7 @@ import { Ix } from "dfx";
 import {
     decodeNotePayload,
     encodeNotePayload,
+    NotePayloadMismatch,
     noteFinalizedMessage,
 } from "@artisann-port/presence/notes";
 import { AssetsHost, BotConfig, PortfolioApiOrigin } from "../src/config.ts";
@@ -1086,7 +1087,9 @@ describe("review payload codec", () => {
 
     it("rejects junk footers", () => {
         for (const junk of ["", "note.v9:AAAA", "note.v1:###"]) {
-            expect(Exit.isFailure(Effect.runSyncExit(decodeNotePayload(junk)))).toBe(true);
+            expect(Effect.runSync(Effect.flip(decodeNotePayload(junk)))).toBeInstanceOf(
+                NotePayloadMismatch,
+            );
         }
     });
 });

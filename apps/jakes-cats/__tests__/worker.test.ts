@@ -14,7 +14,7 @@ import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as HttpClient from "effect/http/HttpClient";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
-import { AppNoDeps, HeartPhoto, ReadHeart, RestoreScroll } from "../src/App.ts";
+import { AppNoDeps, EnterEntry, HeartPhoto, ReadHeart, RestoreScroll } from "../src/App.ts";
 import { CommentWriter } from "../src/comments/services/CommentWriter.ts";
 import type { DeckPayload, LeaderboardPayload, PhotoDetail } from "../src/domain/Contracts.ts";
 import type * as PagesSource from "../src/entry.server.ts";
@@ -109,6 +109,7 @@ const renderedResponse = async (
                 HeartPhoto.toLayer(() => Effect.die("unused")),
                 ReadHeart.toLayer(() => Effect.die("unused")),
                 RestoreScroll.toLayer(() => Effect.void),
+                EnterEntry.toLayer(() => Effect.void),
                 Layer.succeed(PhotoCountsFeed, { watch: () => Stream.empty }),
                 Layer.succeed(CommentWriter, { post: () => Effect.die("unused") }),
                 scroll,
@@ -336,7 +337,11 @@ describe("the Cats Worker", () => {
 
     it("answers a bare 500 when the page below a working root fails", async () => {
         const { rendered, response } = await renderedResponse(
-            Layer.succeed(ScrollMemory, { track: Stream.never, restore: () => Effect.void }),
+            Layer.succeed(ScrollMemory, {
+                track: Stream.never,
+                enter: Effect.void,
+                restore: () => Effect.void,
+            }),
             // Every page's `CatsApi` fails to build on this client; the root builds no `CatsApi`.
             new Proxy(
                 HttpClient.make(() => Effect.die("unused")),

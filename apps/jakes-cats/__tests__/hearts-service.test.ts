@@ -6,7 +6,8 @@ import { Cats } from "@artisann-port/cats-domain/cats.model";
 import { CatsApi } from "@artisann-port/cats-domain/cats.api";
 import { CatsInternalApi } from "@artisann-port/cats-domain/cats-internal.api";
 import { PhotoCountChanged } from "@artisann-port/cats-domain/photo-counts.view";
-import { HeartService } from "../src/server/heart-service.ts";
+import { HeartError, HeartService } from "../src/server/heart-service.ts";
+import { HEARTS_COUNT_SQL } from "../src/server/hearts-service.ts";
 import { DeckError, DeckService } from "../src/server/deck-service.ts";
 import { MigrationService } from "../src/server/migration-service.ts";
 import { PHOTO_A, VISITOR_A, VISITOR_B, catsWorld, requester } from "./cats-world.ts";
@@ -35,6 +36,40 @@ describe("Cats authoritative model and trusted API", () => {
 
             expect(failure).toBeInstanceOf(DeckError);
             expect(failure).toMatchObject({ operation: "photo.read" });
+        } finally {
+            world.db.sqlite.close();
+        }
+    });
+    it("answers a heart with a typed failure when D1 refuses to bind its count read", async () => {
+        const world = catsWorld();
+        world.installCapture();
+        const prepare = world.db.prepare.bind(world.db);
+
+        // D1's `bind` throws synchronously on a value type it doesn't support.
+        world.db.prepare = (query) => {
+            const statement = prepare(query);
+
+            if (query === HEARTS_COUNT_SQL)
+                statement.bind = () => {
+                    throw new Error("D1_TYPE_ERROR");
+                };
+
+            return statement;
+        };
+
+        try {
+            const failure = await Effect.runPromise(
+                Effect.gen(function* () {
+                    const heart = yield* HeartService;
+
+                    return yield* heart
+                        .heart({ key: PHOTO_A }, requester(VISITOR_A, "ip-a"))
+                        .pipe(Effect.flip);
+                }).pipe(Effect.scoped, Effect.provide(world.layer)),
+            );
+
+            expect(failure).toBeInstanceOf(HeartError);
+            expect(failure).toMatchObject({ reason: "Unavailable" });
         } finally {
             world.db.sqlite.close();
         }

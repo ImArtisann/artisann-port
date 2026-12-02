@@ -8,6 +8,7 @@ import {
     HeartPhoto,
     ReadHeart,
     RestoreScroll,
+    EnterEntry,
     type AppModel,
 } from "../src/App.ts";
 import type { DeckPhoto } from "../src/domain/Contracts.ts";
@@ -185,6 +186,7 @@ describe("hearts", () => {
                 s.send(AppMessage.RequestedHeart({ photo: photoA }))
                     .keepPending(HeartPhoto)
                     .send(AppMessage.ChangedRoute({ route: homeRoute, restoring: false }))
+                    .resolve(EnterEntry, Component.noop)
                     .resolve(
                         HeartPhoto,
                         AppMessage.SucceededHeartPhoto({ key: photoA.key, likes: 2 }),
@@ -246,7 +248,9 @@ describe("navigation", () => {
                 const s = yield* start();
                 s.send(AppMessage.RefusedPhotoPage({ message: "Comment is too long" }));
                 expect(s.model.toast).toBe("Comment is too long");
-                s.send(AppMessage.ChangedRoute({ route: topRoute, restoring: false }));
+                s.send(AppMessage.ChangedRoute({ route: topRoute, restoring: false }))
+                    .expectExact(EnterEntry.make())
+                    .resolve(EnterEntry, Component.noop);
                 expect(s.model.toast).toBeNull();
                 s.send(AppMessage.LoadedPage({ status: "Shown" })).resolve(
                     RestoreScroll,
@@ -265,6 +269,7 @@ describe("refused hearts after a navigation", () => {
                 s.send(AppMessage.RequestedHeart({ photo: seen }))
                     .keepPending(HeartPhoto)
                     .send(AppMessage.ChangedRoute({ route: homeRoute, restoring: false }))
+                    .resolve(EnterEntry, Component.noop)
                     .send(AppMessage.LoadedPage({ status: "Shown" }))
                     .resolve(RestoreScroll, Component.noop)
                     .resolve(
