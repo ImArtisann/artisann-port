@@ -1,10 +1,10 @@
 import { ChallengeGeneration, TurnstileSiteKey } from "#domain/Challenge";
 import { VisitorNote } from "@artisann-port/portfolio-domain/content";
 import { NoteSubmission } from "@artisann-port/presence/notes";
-import { Command, Component, UiSchema } from "@effect/ui";
-import { Html, HtmlServer } from "@effect/ui/html";
-import { HtmlLocator, HtmlPlay, TestMediaQueries } from "@effect/ui/html/testing";
-import { Locator, Story, TestHost } from "@effect/ui/testing";
+import { Command, Component, UiSchema } from "effect/ui";
+import { Html, HtmlServer } from "effect/ui/html";
+import { HtmlLocator, HtmlPlay, TestMediaQueries } from "effect/ui/html/testing";
+import { Locator, Story, TestHost } from "effect/ui/testing";
 import { Deferred, Effect, Layer, Predicate, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";

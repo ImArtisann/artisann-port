@@ -1,5 +1,5 @@
 import type { DeckPhoto } from "#domain/Contracts";
-import type { Html } from "@effect/ui/html";
+import type { Html } from "effect/ui/html";
 
 /** The heart button, disabled once the photo is hearted, with "Hearted" below it then. */
 export const HeartButton = <M>(h: Html.H<M>, photo: DeckPhoto, press: M) =>

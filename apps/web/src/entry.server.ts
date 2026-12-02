@@ -1,6 +1,6 @@
-/// <reference types="@effect/ui/html/HtmlServerViteDocument" />
+/// <reference types="effect/ui/html/HtmlServerViteDocument" />
 import type { SiteContent } from "@artisann-port/portfolio-domain/content";
-import { HtmlServer } from "@effect/ui/html";
+import { HtmlServer } from "effect/ui/html";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -11,7 +11,7 @@ import * as HttpRouter from "effect/http/HttpRouter";
 import type * as HttpServerError from "effect/http/HttpServerError";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
-import { document } from "virtual:@effect/ui/document";
+import { document } from "virtual:effect/ui/document";
 import { classifyDocumentRequest, DocumentAnswer, type DocumentVary } from "./document-request.ts";
 import type { ApiError } from "./lib/api-client.ts";
 import { NOTES_SETTINGS } from "./lib/notes-settings.ts";

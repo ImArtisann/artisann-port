@@ -1,4 +1,4 @@
-import type { Html } from "@effect/ui/html";
+import type { Html } from "effect/ui/html";
 import type { PlusSignIcon } from "@hugeicons-pro/core-solid-rounded";
 
 export type IconGlyph = typeof PlusSignIcon;

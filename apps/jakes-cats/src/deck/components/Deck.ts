@@ -1,7 +1,7 @@
 import { HeartCount } from "#components/HeartCount";
 import { photoPagePath, type DeckPhoto } from "#domain/Contracts";
-import { Mount } from "@effect/ui";
-import type { Html } from "@effect/ui/html";
+import { Mount } from "effect/ui";
+import type { Html } from "effect/ui/html";
 import * as Option from "effect/Option";
 import { TrackSwipes } from "../gestures.ts";
 import { STAMP_ROTATE_DEG, SWIPES, type SwipeDirection } from "../swipe.ts";

@@ -1,6 +1,6 @@
 import { NotFound } from "#components/NotFound";
 import { SiteHead } from "#components/SiteHead";
-import { Html } from "@effect/ui/html";
+import { Html } from "effect/ui/html";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 

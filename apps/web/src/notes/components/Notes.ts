@@ -2,8 +2,8 @@ import { Glyph, type IconGlyph } from "#components/Icon";
 import { ChallengeGeneration, TurnstileSiteKey } from "#domain/Challenge";
 import { normalizeNoteName, normalizeNoteText } from "@artisann-port/portfolio-domain/content";
 import { NOTE_BODY_MAX, NOTE_NAME_MAX, TURNSTILE_ACTION } from "@artisann-port/presence/notes";
-import { Mount, UiSchema } from "@effect/ui";
-import { Html } from "@effect/ui/html";
+import { Mount, UiSchema } from "effect/ui";
+import { Html } from "effect/ui/html";
 import {
     Cancel01Icon,
     ChevronLeftIcon,

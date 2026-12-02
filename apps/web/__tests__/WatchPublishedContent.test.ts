@@ -1,5 +1,5 @@
 import { DEFAULT_SITE_CONTENT } from "@artisann-port/portfolio-domain/content";
-import { Query } from "@effect/ui";
+import { Query } from "effect/ui";
 import { Clock, Effect, Fiber, Layer, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { describe, expect, it } from "vite-plus/test";

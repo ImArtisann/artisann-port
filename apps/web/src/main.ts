@@ -1,6 +1,6 @@
 import * as BrowserRuntime from "@effect/platform-browser/BrowserRuntime";
-import type { Renderer } from "@effect/ui";
-import { HtmlHydrate } from "@effect/ui/html";
+import type { Renderer } from "effect/ui";
+import { HtmlHydrate } from "effect/ui/html";
 import * as Layer from "effect/Layer";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { PortfolioPage } from "./PortfolioPage.ts";

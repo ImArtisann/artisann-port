@@ -9,8 +9,8 @@ import { type ContentReading, currentContent } from "#domain/Content";
 import { latestSuccess } from "#domain/LatestResult";
 import { GetSiteContent } from "#queries/GetSiteContent";
 import { WatchPublishedContent } from "#queries/WatchPublishedContent";
-import { Command, Component, UiSchema } from "@effect/ui";
-import { Html, HtmlHead } from "@effect/ui/html";
+import { Command, Component, UiSchema } from "effect/ui";
+import { Html, HtmlHead } from "effect/ui/html";
 import {
     ArrowUpRight01Icon,
     BirthdayCakeIcon,

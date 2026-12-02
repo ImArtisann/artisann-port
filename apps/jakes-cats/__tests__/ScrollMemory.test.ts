@@ -1,4 +1,4 @@
-import { Router } from "@effect/ui";
+import { Router } from "effect/ui";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

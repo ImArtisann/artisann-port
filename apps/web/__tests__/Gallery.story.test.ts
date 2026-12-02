@@ -1,7 +1,7 @@
 import { ListPhotos } from "#queries/ListPhotos";
-import { Component, MessageLog, Subscription } from "@effect/ui";
-import { HtmlServer } from "@effect/ui/html";
-import { Story } from "@effect/ui/testing";
+import { Component, MessageLog, Subscription } from "effect/ui";
+import { HtmlServer } from "effect/ui/html";
+import { Story } from "effect/ui/testing";
 import { Effect, Option } from "effect";
 import { describe, expect, it } from "vite-plus/test";
 

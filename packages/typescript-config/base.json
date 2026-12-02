@@ -32,9 +32,9 @@
                     "effect/Path#layer",
                     "@effect/platform-browser/BrowserRuntime#runMain",
                     "@effect/platform-bun/BunRuntime#runMain",
-                    "@effect/platform-bun/BunSocket#layerWebSocketConstructor"
-                ],
-                "allowedExperimentalApis": ["@effect/ui"]
+                    "@effect/platform-bun/BunSocket#layerWebSocketConstructor",
+                    "effect/ui"
+                ]
             }
         ]
     }

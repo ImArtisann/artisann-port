@@ -5,8 +5,8 @@
  */
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Component, Router } from "@effect/ui";
-import { HtmlServer } from "@effect/ui/html";
+import { Component, Router } from "effect/ui";
+import { HtmlServer } from "effect/ui/html";
 import { createServer, type ViteDevServer } from "vite";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -19,7 +19,7 @@ import { CommentWriter } from "../src/comments/services/CommentWriter.ts";
 import type { DeckPayload, LeaderboardPayload, PhotoDetail } from "../src/domain/Contracts.ts";
 import type * as PagesSource from "../src/entry.server.ts";
 import { PhotoCountsFeed } from "../src/photos/services/PhotoCountsFeed.ts";
-import { AppRoute, resolveAppUrl, routerUrl } from "../src/routes.ts";
+import { AppRoute, routerUrl } from "../src/routes.ts";
 import { ScrollMemory } from "../src/scroll/services/ScrollMemory.ts";
 import type * as WorkerSource from "../src/worker.ts";
 import type { CatsWorkerEnv } from "../src/worker.ts";
@@ -309,12 +309,15 @@ describe("the Cats Worker", () => {
         expect(routerUrl("/top", "?utm_source=x")).toBe("/top?utm_source=x");
         expect(routerUrl("/nope", "?q=%")).toBe("/nope?q=%");
 
-        // The Router can't start on a malformed path escape; the browser keeps this page static.
+        // A malformed path escape gets the 404, and the browser's Router starts on that same page.
         const escape = await get("/photos/%zz");
 
         expect(escape.status).toBe(404);
         expect(await escape.text()).toContain("That cat wandered off.");
-        expect(resolveAppUrl("/photos/%zz").routable).toBe(false);
+        expect(routerUrl("/photos/%zz", "")).toBe("/photos/%zz");
+        expect(AppRoute.parse("/photos/%zz")).toEqual(
+            Option.some(AppRoute.NotFound({ params: { "*": "photos/%zz" } })),
+        );
     });
 
     it("answers a bare 500 when the app itself fails to render", async () => {

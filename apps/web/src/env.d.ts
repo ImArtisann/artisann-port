@@ -11,7 +11,7 @@ interface ImportMeta {
 }
 
 /** The server entry `HtmlServerVite` builds from `src/entry.server.ts`. */
-declare module "virtual:@effect/ui/server" {
+declare module "virtual:effect/ui/server" {
     import type { Context } from "effect/Context";
 
     export const handler: (request: Request, context?: Context<never>) => Promise<Response>;

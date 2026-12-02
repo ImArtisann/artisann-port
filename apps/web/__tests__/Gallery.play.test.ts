@@ -1,12 +1,12 @@
 import { type Photo, PhotoTag } from "@artisann-port/presence/photos";
-import { Html } from "@effect/ui/html";
+import { Html } from "effect/ui/html";
 import {
     HtmlLocator,
     HtmlPlay,
     TestAnimationFrames,
     TestMediaQueries,
-} from "@effect/ui/html/testing";
-import { Locator, TestHost } from "@effect/ui/testing";
+} from "effect/ui/html/testing";
+import { Locator, TestHost } from "effect/ui/testing";
 import { Array as Arr, Effect, Layer, Option, Schema, type Scope } from "effect";
 import type * as HttpClient from "effect/http/HttpClient";
 import * as UrlParams from "effect/http/UrlParams";

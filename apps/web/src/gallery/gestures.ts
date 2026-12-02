@@ -1,4 +1,4 @@
-import { Mount } from "@effect/ui";
+import { Mount } from "effect/ui";
 import { Effect, Option, Queue, Schema, Stream } from "effect";
 import { GalleryMessage } from "./model.ts";
 

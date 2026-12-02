@@ -1,5 +1,5 @@
-import { HtmlLocator, HtmlPlay } from "@effect/ui/html/testing";
-import { Locator } from "@effect/ui/testing";
+import { HtmlLocator, HtmlPlay } from "effect/ui/html/testing";
+import { Locator } from "effect/ui/testing";
 import { Effect, Option } from "effect";
 import { describe, it } from "vite-plus/test";
 import { projectImageSource } from "../src/lib/project-image.ts";

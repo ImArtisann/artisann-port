@@ -1,6 +1,6 @@
 import { SiteContent } from "@artisann-port/portfolio-domain/content";
 import { keepNewestContent } from "#domain/Content";
-import { Query } from "@effect/ui";
+import { Query } from "effect/ui";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";

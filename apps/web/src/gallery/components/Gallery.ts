@@ -3,8 +3,8 @@ import { deckOf, positionOf, type PhotoDeck } from "#domain/PhotoDeck";
 import { ListPhotos } from "#queries/ListPhotos";
 import type { Photo, PhotoTag } from "@artisann-port/presence/photos";
 import { ImagesIcon } from "@hugeicons-pro/core-solid-rounded";
-import { Component, Mount, Subscription, UiStruct } from "@effect/ui";
-import { Html, HtmlSubscription } from "@effect/ui/html";
+import { Component, Mount, Subscription, UiStruct } from "effect/ui";
+import { Html, HtmlSubscription } from "effect/ui/html";
 import { Array as Arr, Effect, Option, Random, Schema, Stream } from "effect";
 import { AsyncResult } from "effect/reactivity";
 

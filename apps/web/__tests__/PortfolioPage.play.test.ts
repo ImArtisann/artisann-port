@@ -1,8 +1,8 @@
 import type { SiteContent } from "@artisann-port/portfolio-domain/content";
-import { Component } from "@effect/ui";
-import { HtmlHydrate, HtmlServer } from "@effect/ui/html";
-import { HtmlLocator, HtmlPlay } from "@effect/ui/html/testing";
-import { Locator, TestHost } from "@effect/ui/testing";
+import { Component } from "effect/ui";
+import { HtmlHydrate, HtmlServer } from "effect/ui/html";
+import { HtmlLocator, HtmlPlay } from "effect/ui/html/testing";
+import { Locator, TestHost } from "effect/ui/testing";
 import { Deferred, Effect, Layer, Option, Stream } from "effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { TestClock } from "effect/testing";

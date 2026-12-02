@@ -2,7 +2,7 @@ import { Glyph } from "#components/Icon";
 import { positionOf, type PhotoDeck } from "#domain/PhotoDeck";
 import type { Photo } from "@artisann-port/presence/photos";
 import { ImageNotFound01Icon } from "@hugeicons-pro/core-solid-rounded";
-import type { Html } from "@effect/ui/html";
+import type { Html } from "effect/ui/html";
 import { Option } from "effect";
 
 import { TrackSwipe } from "../gestures.ts";

@@ -1,4 +1,4 @@
-import type { Html } from "@effect/ui/html";
+import type { Html } from "effect/ui/html";
 import * as Option from "effect/Option";
 import { ACTION } from "./Classes.ts";
 

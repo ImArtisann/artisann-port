@@ -1,5 +1,5 @@
 import type { PhotoComment } from "#domain/Contracts";
-import type { Html } from "@effect/ui/html";
+import type { Html } from "effect/ui/html";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { relativeTime } from "../relativeTime.ts";

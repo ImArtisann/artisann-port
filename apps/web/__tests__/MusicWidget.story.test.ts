@@ -1,4 +1,4 @@
-import { Story } from "@effect/ui/testing";
+import { Story } from "effect/ui/testing";
 import { Effect } from "effect";
 import { describe, expect, it } from "vite-plus/test";
 import { MusicWidgetMessage, MusicWidgetNoDeps } from "../src/widgets/components/MusicWidget.ts";

@@ -1,6 +1,6 @@
 import { photoPagePath, SITE_OG_IMAGE_URL, SITE_URL, type DeckPhoto } from "#domain/Contracts";
-import { Head } from "@effect/ui";
-import { HtmlHead } from "@effect/ui/html";
+import { Head } from "effect/ui";
+import { HtmlHead } from "effect/ui/html";
 import * as Option from "effect/Option";
 
 const SITE_PREVIEW = {

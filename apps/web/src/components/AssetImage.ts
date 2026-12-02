@@ -7,7 +7,7 @@ import {
     assetSrc,
     assetUrl,
 } from "@artisann-port/assets/urls";
-import type { Html } from "@effect/ui/html";
+import type { Html } from "effect/ui/html";
 
 export interface AssetImageOptions {
     readonly asset: AssetPath;

@@ -1,5 +1,5 @@
 import { keepNewestRevision, NO_REVISION, PublishedState } from "#domain/Content";
-import { Query } from "@effect/ui";
+import { Query } from "effect/ui";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { PublishedContentFeed } from "../content/services/PublishedContentFeed.ts";

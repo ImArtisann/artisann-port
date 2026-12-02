@@ -8,8 +8,8 @@ import type {
     PresenceSnapshot,
     PresenceSong,
 } from "@artisann-port/presence/schema";
-import { Component, UiSchema } from "@effect/ui";
-import { Html } from "@effect/ui/html";
+import { Component, UiSchema } from "effect/ui";
+import { Html } from "effect/ui/html";
 import { ArrowUpRight01Icon, MusicNote02Icon } from "@hugeicons-pro/core-solid-rounded";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";

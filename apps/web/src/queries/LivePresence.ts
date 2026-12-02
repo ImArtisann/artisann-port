@@ -1,5 +1,5 @@
 import { latestValue } from "#domain/LatestResult";
-import { Query } from "@effect/ui";
+import { Query } from "effect/ui";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
 import * as Stream from "effect/Stream";

@@ -1,10 +1,10 @@
 import { BrowserRuntime } from "@effect/platform-browser";
-import { Router, type Renderer } from "@effect/ui";
-import { BrowserRouter, HtmlHydrate } from "@effect/ui/html";
+import { Router, type Renderer } from "effect/ui";
+import { BrowserRouter, HtmlHydrate } from "effect/ui/html";
 import * as Layer from "effect/Layer";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { App } from "./App.ts";
-import { AppRoute, resolveAppUrl, routerUrl } from "./routes.ts";
+import { AppRoute, routerUrl } from "./routes.ts";
 
 const hydrate = () => {
     const start = routerUrl(location.pathname, location.search);
@@ -27,5 +27,4 @@ const hydrate = () => {
     );
 };
 
-// A path the Router can't start on got the server's 404 page; it stays static, with plain links.
-if (resolveAppUrl(location.pathname).routable) BrowserRuntime.runMain(Layer.launch(hydrate()));
+BrowserRuntime.runMain(Layer.launch(hydrate()));

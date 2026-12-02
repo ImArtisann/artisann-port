@@ -11,8 +11,8 @@ import {
     requestHeart,
 } from "#domain/Heart";
 import { PageStatus } from "#domain/PageStatus";
-import { Command, Component, Router, Subscription, UiSchema } from "@effect/ui";
-import { Html, HtmlHead } from "@effect/ui/html";
+import { Command, Component, Router, Subscription, UiSchema } from "effect/ui";
+import { Html, HtmlHead } from "effect/ui/html";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";

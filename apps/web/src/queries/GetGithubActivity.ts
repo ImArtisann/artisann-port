@@ -1,5 +1,5 @@
 import { GithubSnapshot } from "@artisann-port/presence/github-schema";
-import { Query } from "@effect/ui";
+import { Query } from "effect/ui";
 import * as Effect from "effect/Effect";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";

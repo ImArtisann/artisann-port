@@ -1,4 +1,4 @@
-import type { Html } from "@effect/ui/html";
+import type { Html } from "effect/ui/html";
 
 /** A photo's heart count in a pill; each new count replays the pop animation. */
 export const HeartCount = <M>(h: Html.H<M>, likes: number) =>

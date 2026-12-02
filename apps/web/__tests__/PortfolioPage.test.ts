@@ -1,4 +1,4 @@
-import { HtmlHydrate, HtmlServer } from "@effect/ui/html";
+import { HtmlHydrate, HtmlServer } from "effect/ui/html";
 import { Effect } from "effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";

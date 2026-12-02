@@ -1,6 +1,6 @@
 import { CatsApiFailure } from "#domain/ApiFailure";
 import { DeckPayload } from "#domain/Contracts";
-import { Query } from "@effect/ui";
+import { Query } from "effect/ui";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as HttpClient from "effect/http/HttpClient";

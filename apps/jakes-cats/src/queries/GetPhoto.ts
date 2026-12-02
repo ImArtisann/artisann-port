@@ -1,6 +1,6 @@
 import { CatsApiFailure } from "#domain/ApiFailure";
 import { PhotoDetail, PhotoId } from "#domain/Contracts";
-import { Query } from "@effect/ui";
+import { Query } from "effect/ui";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";

@@ -1,7 +1,7 @@
 import {
     plugin as htmlServer,
     type Plugin as HtmlServerPlugin,
-} from "@effect/ui/html/HtmlServerVite";
+} from "effect/ui/html/HtmlServerVite";
 import tailwindcss from "@tailwindcss/vite";
 import { defineConfig, loadEnv, type Plugin } from "vite";
 import { fillDocumentHead, type DocumentHeadSettings } from "./src/document-head.ts";

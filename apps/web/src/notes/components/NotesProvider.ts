@@ -17,8 +17,8 @@ import {
     NoteSubmissionId,
     newSubmissionId,
 } from "@artisann-port/presence/notes";
-import { Command, Subscription, UiSchema, UiStruct } from "@effect/ui";
-import { Html, HtmlSubscription } from "@effect/ui/html";
+import { Command, Subscription, UiSchema, UiStruct } from "effect/ui";
+import { Html, HtmlSubscription } from "effect/ui/html";
 import { DateTime, Effect, Option, Random, Schema, Stream } from "effect";
 import * as HttpClient from "effect/http/HttpClient";
 import { postNote } from "../../lib/api-client.ts";

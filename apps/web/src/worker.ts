@@ -1,7 +1,7 @@
-import { handler } from "virtual:@effect/ui/server";
+import { handler } from "virtual:effect/ui/server";
 
 /** `HtmlServerVite` prerenders `/` through these, so the Worker bundle keeps them. */
-export { dispose, handler, prerender, prerenderContext } from "virtual:@effect/ui/server";
+export { dispose, handler, prerender, prerenderContext } from "virtual:effect/ui/server";
 
 export interface PortfolioEnvironment {
     readonly PORTFOLIO: { fetch(request: Request): Promise<Response> };

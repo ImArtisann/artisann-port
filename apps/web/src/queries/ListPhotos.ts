@@ -1,5 +1,5 @@
 import { collectPhotos, Photo, PhotoPage, PhotoTag } from "@artisann-port/presence/photos";
-import { Query } from "@effect/ui";
+import { Query } from "effect/ui";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";

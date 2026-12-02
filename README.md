@@ -8,10 +8,10 @@ listening to, and a little about life in Dallas.
 ## Run the project locally
 
 Use Bun `1.4.2` and install from the repository root with `bun install`. The
-root catalog pins Effect `4.1.7`, Alchemy `2.0.0-beta.85`, and Effect UI
-(`@effect/ui`) at a pkg.pr.new snapshot of one commit. Cloudflare and GitHub
-providers come from `@alchemy.run/cloudflare` and `@alchemy.run/github`. Domain
-uses `@alchemy.run/domain`. Do not copy APIs from a newer Alchemy release.
+root catalog pins Effect `4.2.0`, which includes Effect UI (`effect/ui`), and
+Alchemy `2.0.0-beta.85`. Cloudflare and GitHub providers come from
+`@alchemy.run/cloudflare` and `@alchemy.run/github`. Domain uses
+`@alchemy.run/domain`. Do not copy APIs from a newer Alchemy release.
 
 The applications and shared packages have separate responsibilities.
 

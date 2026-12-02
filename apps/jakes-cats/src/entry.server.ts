@@ -1,6 +1,6 @@
-/// <reference types="@effect/ui/html/HtmlServerViteDocument" />
-import { Router } from "@effect/ui";
-import { HtmlServer } from "@effect/ui/html";
+/// <reference types="effect/ui/html/HtmlServerViteDocument" />
+import { Router } from "effect/ui";
+import { HtmlServer } from "effect/ui/html";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -12,7 +12,7 @@ import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerError from "effect/http/HttpServerError";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
-import { document } from "virtual:@effect/ui/document";
+import { document } from "virtual:effect/ui/document";
 import type { PageStatus } from "#domain/PageStatus";
 import { App, type AppModel } from "./App.ts";
 import { classifyDocumentRequest } from "./document/DocumentRequest.ts";
@@ -120,7 +120,7 @@ const renderPage = Effect.fn("CatsPage.render")(function* (
             }),
         });
 
-    const { route, routable } = resolveAppUrl(url.pathname);
+    const route = resolveAppUrl(url.pathname);
     const backend = yield* HttpClient.HttpClient;
 
     const cookies = yield* Ref.make<ReadonlyArray<string>>([]);
@@ -129,10 +129,7 @@ const renderPage = Effect.fn("CatsPage.render")(function* (
     const rendered = yield* HtmlServer.renderToHtml(App, { route }, { budget: RENDER_BUDGET }).pipe(
         Effect.provide(
             Layer.merge(
-                Router.static({
-                    routes: AppRoute,
-                    url: routable ? routerUrl(url.pathname, url.search) : AppRoute.print(route),
-                }),
+                Router.static({ routes: AppRoute, url: routerUrl(url.pathname, url.search) }),
                 Layer.succeed(HttpClient.HttpClient, client),
             ),
         ),

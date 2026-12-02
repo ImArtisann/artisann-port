@@ -1,7 +1,7 @@
 import { TurnstileSiteKey } from "#domain/Challenge";
 import { DEFAULT_SITE_CONTENT, SiteContent } from "@artisann-port/portfolio-domain/content";
-import { TestAnimationFrames, TestMediaQueries } from "@effect/ui/html/testing";
-import { TestHost } from "@effect/ui/testing";
+import { TestAnimationFrames, TestMediaQueries } from "effect/ui/html/testing";
+import { TestHost } from "effect/ui/testing";
 import { Effect, Layer, Option, Schema, type Scope } from "effect";
 import * as UrlParams from "effect/http/UrlParams";
 import { TestClock } from "effect/testing";

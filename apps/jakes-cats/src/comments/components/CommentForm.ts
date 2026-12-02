@@ -1,5 +1,5 @@
 import { MAX_COMMENT_LENGTH } from "#domain/Contracts";
-import type { Html } from "@effect/ui/html";
+import type { Html } from "effect/ui/html";
 
 /** What the comment form reports: each edit of the draft and a submit. */
 export interface CommentFormMessages<M> {

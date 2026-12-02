@@ -10,8 +10,8 @@ import { DeckPhoto, MAX_COMMENTS_PER_PHOTO, PhotoComment, PhotoId } from "#domai
 import { Hearts, showPhoto } from "#domain/Heart";
 import { PageStatus, settledStatus } from "#domain/PageStatus";
 import { GetPhoto, type LoadedPhoto } from "#queries/GetPhoto";
-import { Command, Component, Subscription, UiSchema } from "@effect/ui";
-import { Html } from "@effect/ui/html";
+import { Command, Component, Subscription, UiSchema } from "effect/ui";
+import { Html } from "effect/ui/html";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

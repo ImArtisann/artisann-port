@@ -3,7 +3,7 @@
  * handlers share: the top card's motion, its springs, exits and environment changes.
  */
 import { keyAfter, reconcileOrder, type PhotoDeck } from "#domain/PhotoDeck";
-import { UiSchema, UiStruct } from "@effect/ui";
+import { UiSchema, UiStruct } from "effect/ui";
 import { Equal, Option, Schema } from "effect";
 
 export const GalleryPlacement = Schema.Literals(["life-desktop", "life-mobile", "cats"]);

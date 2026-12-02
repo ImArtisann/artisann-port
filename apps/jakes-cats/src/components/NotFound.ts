@@ -1,4 +1,4 @@
-import type { Html } from "@effect/ui/html";
+import type { Html } from "effect/ui/html";
 import { FOCUS } from "./Classes.ts";
 
 /** What a missing page or photo shows. */

@@ -2,8 +2,8 @@ import { DeployedApp, OpenSourceProject } from "@artisann-port/portfolio-domain/
 import { CARD_CONTENT, ICON_BUTTON } from "#components/Classes";
 import { Icon } from "#components/Icon";
 import { ProjectKind } from "#domain/Content";
-import { Mount, UiSchema } from "@effect/ui";
-import { Html } from "@effect/ui/html";
+import { Mount, UiSchema } from "effect/ui";
+import { Html } from "effect/ui/html";
 import {
     Album01Icon,
     ArrowUpRight01Icon,

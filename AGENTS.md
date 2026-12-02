@@ -305,7 +305,7 @@ provides.
 
 ### Effect, errors, async
 
-Effect **4.1.7**. Use Effect 4 paths such as `effect/http/*` and
+Effect **4.2.0**. Use Effect 4 paths such as `effect/http/*` and
 `effect/socket/*`. Do not use Effect 3 paths.
 
 - Named functions: `Effect.fn("Name")`. Service methods: `Effect.withSpan`.
@@ -501,8 +501,9 @@ for non-interactive deploys. CI deploys after a successful `main` push
 
 ### Effect UI
 
-Both frontends use Effect UI (`@effect/ui`) and render on the server with
-`@effect/ui/html/HtmlServerVite`. Each app has the same shape.
+Both frontends use Effect UI (`effect/ui`, part of the `effect` package) and
+render on the server with `effect/ui/html/HtmlServerVite`. Each app has the same
+shape.
 
 - `index.html` is the document template.
 - `src/entry.server.ts` default-exports an `HttpRouter` Layer that renders pages
@@ -517,24 +518,21 @@ Both frontends use Effect UI (`@effect/ui`) and render on the server with
 
 Working rules:
 
-- Read the framework guide at `apps/web/node_modules/@effect/ui/AGENTS.md`. Bun
-  links `@effect/ui` into each app, not the root. Its examples are under
-  `apps/web/node_modules/@effect/ui/ai-docs/src/10_ui/`. Prefer them to web
-  docs.
-- Effect UI is not on npm. The root `catalog` pins `@effect/ui` to a pkg.pr.new
-  snapshot of one `Effect-TS/ui` commit, such as
-  `https://pkg.pr.new/Effect-TS/ui/@effect/ui@9a74c82`. Never use `@main`. To
-  bump, change the URL to a new short SHA, run `bun install`, and commit
-  `bun.lock`. Check the peer `effect` range first; keep the catalog's `effect`
-  and `@effect/platform-*` pins in lockstep with it.
+- Read the framework guide at `node_modules/effect/AGENTS.md`, section "Building
+  user interfaces with `effect/ui`". Its examples are under
+  `node_modules/effect/ai-docs/src/90_ui/`. Prefer them to web docs.
+- Effect UI ships inside `effect` from `4.2.0`. Import it from `effect/ui`,
+  `effect/ui/html`, `effect/ui/kit`, `effect/ui/testing`, and
+  `effect/ui/html/testing`. Do not add `@effect/ui` or a pkg.pr.new snapshot.
+  Bump it with the catalog's `effect` pin and keep `@effect/platform-*` in
+  lockstep.
 - Effect UI requires `strict` and `exactOptionalPropertyTypes`. The shared base
   tsconfig sets `strict`, and both app tsconfigs set the other. Pass no
   `undefined` to an optional property; leave the key out.
-- `packages/typescript-config/base.json` allowlists the unstable and
-  experimental Effect APIs this repo depends on (`allowedUnstableApis`,
-  `allowedExperimentalApis`), including all of `@effect/ui` and `effect/http`.
-  Add a new module or export there when you adopt it deliberately; do not
-  suppress the warning per line.
+- `packages/typescript-config/base.json` allowlists the unstable Effect APIs
+  this repo depends on (`allowedUnstableApis`), including all of `effect/ui` and
+  `effect/http`. Add a new module or export there when you adopt it
+  deliberately; do not suppress the warning per line.
 - Do not add `@effect/vitest`. Under `vp test` it loads a second Vitest copy and
   its suites fail to register. Write tests with `it` from `vite-plus/test` and
   run each Effect with `Effect.runPromise`. Add `Effect.scoped` for `Story` and
@@ -582,7 +580,7 @@ Domain stories use the real model and public or privileged API appropriate to
 the boundary. Use deterministic storage and external-service fakes. Test
 acknowledged writes, replay, convergence, authorization, and failure recovery.
 Do not replace these tests with command echoes or module mocks. Web and Cats
-rendering tests use `@effect/ui/html` `HtmlServer` and the Effect UI testing
+rendering tests use `effect/ui/html` `HtmlServer` and the Effect UI testing
 modules (`HtmlPlay`, `TestHost`), not React or Atom SSR. No jsdom or Testing
 Library.
 

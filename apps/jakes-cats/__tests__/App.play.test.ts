@@ -1,6 +1,6 @@
-import { Component, Router } from "@effect/ui";
-import { HtmlLocator, HtmlPlay } from "@effect/ui/html/testing";
-import { Locator, TestHost } from "@effect/ui/testing";
+import { Component, Router } from "effect/ui";
+import { HtmlLocator, HtmlPlay } from "effect/ui/html/testing";
+import { Locator, TestHost } from "effect/ui/testing";
 import { describe, expect, it } from "vite-plus/test";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -243,7 +243,7 @@ describe("the running app", () => {
         play(
             routerUrl("/top", "?q=%"),
             Effect.gen(function* () {
-                const app = yield* mount(resolveAppUrl("/top").route);
+                const app = yield* mount(resolveAppUrl("/top"));
 
                 yield* TestClock.adjust("1 minute");
                 yield* app.expect(HtmlLocator.role("heading", { name: "Top cats" })).toExist();

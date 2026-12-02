@@ -1,5 +1,5 @@
-import { Component } from "@effect/ui";
-import { Story } from "@effect/ui/testing";
+import { Component } from "effect/ui";
+import { Story } from "effect/ui/testing";
 import { describe, expect, it } from "vite-plus/test";
 import * as Effect from "effect/Effect";
 import {

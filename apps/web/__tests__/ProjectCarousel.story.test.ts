@@ -1,4 +1,4 @@
-import { Story } from "@effect/ui/testing";
+import { Story } from "effect/ui/testing";
 import { Effect, Option, type Scope } from "effect";
 import { describe, expect, it } from "vite-plus/test";
 import { projectImageSource } from "../src/lib/project-image.ts";
