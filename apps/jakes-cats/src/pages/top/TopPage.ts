@@ -8,11 +8,9 @@ import { GetLeaderboard } from "#queries/GetLeaderboard";
 import { Command, Component, UiSchema } from "@effect/ui";
 import { Html } from "@effect/ui/html";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { AsyncResult } from "effect/reactivity";
-import { CatsApi } from "../../photos/services/CatsApi.ts";
 
 export const TopPageMessage = UiSchema.TaggedEnum({
     LoadedLeaderboard: { status: PageStatus },
@@ -150,6 +148,4 @@ export const TopPageNoDeps = Html.component({
     },
 });
 
-export const TopPage = TopPageNoDeps.pipe(
-    Component.provide(GetLeaderboard.layer.pipe(Layer.provide(CatsApi.layer))),
-);
+export const TopPage = TopPageNoDeps.pipe(Component.provide(GetLeaderboard.layer));

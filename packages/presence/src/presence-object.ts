@@ -29,8 +29,6 @@ export interface PresenceSocket {
 
 const unavailable = (operation: string): ApiUnavailable => new ApiUnavailable({ operation });
 
-const isUnavailable = Schema.is(ApiUnavailable);
-
 const SnapshotDocument = Schema.fromJsonString(PresenceSnapshot);
 
 const decodeStoredSnapshot = Schema.decodeUnknownEffect(SnapshotDocument);
@@ -40,10 +38,6 @@ const encodeStoredSnapshot = Schema.encodeEffect(SnapshotDocument);
 const decodeSnapshot = Schema.decodeUnknownEffect(PresenceSnapshot);
 
 const decodeObservationTime = Schema.decodeUnknownEffect(IsoTimestamp);
-
-function epochNow(): number {
-    return DateTime.toEpochMillis(DateTime.nowUnsafe());
-}
 
 function freshProjection(snapshot: PresenceSnapshot, now: number): PresenceSnapshot {
     return withFreshness(snapshot, DateTime.toDateUtc(DateTime.makeUnsafe(now)));
@@ -65,10 +59,10 @@ export class PresenceController {
         private readonly legacy: PresenceKvBinding,
         private readonly peers: () => ReadonlyArray<PresenceSocket>,
         private readonly runPromise: EffectRunner,
-        private readonly now: () => number = epochNow,
+        private readonly now: () => number = () => DateTime.toEpochMillis(DateTime.nowUnsafe()),
     ) {}
 
-    private run<A>(effect: Effect.Effect<A, ApiUnavailable>): Promise<A> {
+    private runExclusive<A>(effect: Effect.Effect<A, ApiUnavailable>): Promise<A> {
         return this.runPromise(this.lock.withPermits(1)(effect));
     }
 
@@ -77,7 +71,9 @@ export class PresenceController {
      * never been initialized. A failed KV read does not write an initialization
      * marker, so a later invocation can retry the migration.
      */
-    private ensureInitialized(operation: string): Effect.Effect<PresenceSnapshot, ApiUnavailable> {
+    private loadOrMigrateSnapshot(
+        operation: string,
+    ): Effect.Effect<PresenceSnapshot, ApiUnavailable> {
         return Effect.gen({ self: this }, function* () {
             const stored = yield* Effect.tryPromise({
                 try: () => this.storage.get<unknown>(PRESENCE_SNAPSHOT_KEY),
@@ -98,7 +94,11 @@ export class PresenceController {
             let initial = UNINITIALIZED_SNAPSHOT;
 
             if (Option.isSome(legacyValue)) {
+                // A corrupt legacy value is abandoned: the native object becomes the authority.
                 initial = yield* decodeStoredSnapshot(legacyValue.value).pipe(
+                    Effect.tapError((error) =>
+                        Effect.logWarning("Presence legacy snapshot discarded", error._tag),
+                    ),
                     Effect.orElseSucceed(() => UNINITIALIZED_SNAPSHOT),
                 );
             }
@@ -120,35 +120,43 @@ export class PresenceController {
         snapshot: PresenceSnapshot,
         operation: string,
     ): Effect.Effect<void, ApiUnavailable> {
-        return encodeStoredSnapshot(snapshot).pipe(
-            Effect.mapError(() => unavailable(operation)),
-            Effect.flatMap((message) =>
-                Effect.try({
-                    try: () => {
-                        // This is intentionally discovered on every fanout. Native
-                        // hibernation can reconstruct a DO after the controller is gone.
-                        const sockets = this.peers();
+        return Effect.gen({ self: this }, function* () {
+            const message = yield* encodeStoredSnapshot(snapshot).pipe(
+                Effect.mapError(() => unavailable(operation)),
+            );
 
-                        for (const socket of sockets) {
-                            try {
-                                socket.send(message);
-                            } catch {
-                                // One broken attachment must not suppress the committed value
-                                // for any other visitor. Native close/error cleanup owns the
-                                // attachment's eventual removal.
-                            }
-                        }
-                    },
-                    catch: () => unavailable(operation),
-                }),
-            ),
-        );
+            // This is intentionally discovered on every fanout. Native
+            // hibernation can reconstruct a DO after the controller is gone.
+            const sockets = yield* Effect.try({
+                try: () => this.peers(),
+                catch: () => unavailable(operation),
+            });
+
+            yield* Effect.forEach(
+                sockets,
+                (socket) =>
+                    Effect.try({
+                        try: () => socket.send(message),
+                        catch: () => unavailable(operation),
+                    }).pipe(
+                        // One broken attachment must not suppress the committed value for
+                        // any other visitor. Native close/error cleanup owns its removal.
+                        Effect.catch((error) =>
+                            Effect.logWarning(
+                                "Presence broadcast skipped a socket",
+                                error.operation,
+                            ),
+                        ),
+                    ),
+                { discard: true },
+            );
+        });
     }
 
     getSnapshot(): Promise<PresenceSnapshot> {
-        return this.run(
+        return this.runExclusive(
             Effect.gen({ self: this }, function* () {
-                const snapshot = yield* this.ensureInitialized("presence.get");
+                const snapshot = yield* this.loadOrMigrateSnapshot("presence.get");
 
                 return freshProjection(snapshot, this.now());
             }).pipe(Effect.withSpan("Presence.getSnapshot")),
@@ -156,7 +164,7 @@ export class PresenceController {
     }
 
     publishSnapshot(snapshot: PresenceSnapshot): Promise<PresenceSnapshot> {
-        return this.run(
+        return this.runExclusive(
             Effect.gen({ self: this }, function* () {
                 const validated = yield* decodeSnapshot(snapshot).pipe(
                     Effect.mapError(() => unavailable("presence.publish")),
@@ -168,7 +176,7 @@ export class PresenceController {
                     Effect.mapError(() => unavailable("presence.publish")),
                 );
 
-                const current = yield* this.ensureInitialized("presence.publish");
+                const current = yield* this.loadOrMigrateSnapshot("presence.publish");
                 const observedAt = Date.parse(observationTime);
                 const now = this.now();
 
@@ -215,9 +223,9 @@ export class PresenceController {
     }
 
     connect(socket: PresenceSocket, accept: () => void): Promise<void> {
-        return this.run(
+        return this.runExclusive(
             Effect.gen({ self: this }, function* () {
-                const snapshot = yield* this.ensureInitialized("presence.connect");
+                const snapshot = yield* this.loadOrMigrateSnapshot("presence.connect");
                 const projection = freshProjection(snapshot, this.now());
 
                 if (!projection.stale && projection.updatedAt !== null) {
@@ -245,17 +253,16 @@ export class PresenceController {
                         accept();
                         socket.send(message);
                     },
-                    catch: (error) =>
-                        isUnavailable(error) ? error : unavailable("presence.connect"),
+                    catch: () => unavailable("presence.connect"),
                 });
             }).pipe(Effect.withSpan("Presence.connect")),
         );
     }
 
     alarm(): Promise<void> {
-        return this.run(
+        return this.runExclusive(
             Effect.gen({ self: this }, function* () {
-                const current = yield* this.ensureInitialized("presence.alarm");
+                const current = yield* this.loadOrMigrateSnapshot("presence.alarm");
                 const now = this.now();
 
                 if (!Number.isFinite(now)) return yield* unavailable("presence.alarm");

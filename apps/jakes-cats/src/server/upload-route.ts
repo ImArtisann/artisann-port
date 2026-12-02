@@ -24,17 +24,10 @@ import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import { PhotoTag } from "@artisann-port/presence/photos";
-import { MAX_UPLOAD_BYTES, type UploadResult } from "#domain/Contracts";
+import { MAX_UPLOAD_BYTES } from "#domain/Contracts";
 import { isAuthorized } from "./auth.ts";
 import { capRequestBody, isBodyTooLarge } from "./body-limit.ts";
 import { UploadError, UploadService } from "./upload-service.ts";
-
-/** JSON error body; `code` is stable, `message` is for the Shortcut's author. */
-interface ApiErrorBody {
-    readonly error: { readonly code: string; readonly message: string };
-}
-
-type ApiBody = ApiErrorBody | UploadResult;
 
 /**
  * Multipart framing (boundaries, headers, field names) rides on top of the
@@ -44,51 +37,50 @@ type ApiBody = ApiErrorBody | UploadResult;
  */
 const MULTIPART_FRAMING_BYTES = 64 * 1024;
 
-const isPhotoTag = Schema.is(PhotoTag);
+/** The largest request, file and multipart framing together, the route reads. */
+const MAX_UPLOAD_REQUEST_BYTES = MAX_UPLOAD_BYTES + MULTIPART_FRAMING_BYTES;
 
 /** A multipart field that carries bytes rather than text. */
 const UploadFile = Schema.instanceOf(File);
 
 const decodeUploadFile = Schema.decodeUnknownOption(UploadFile);
 
-function errorBody(code: string, message: string): ApiErrorBody {
-    return { error: { code, message } };
-}
-
-function jsonResponse(status: number, body: ApiBody, headers?: Record<string, string>): Response {
+/** A JSON answer that is never cached. */
+function jsonResponse(status: number, body: Schema.Json): Response {
     return new Response(JSON.stringify(body), {
         status,
         headers: {
             "content-type": "application/json; charset=utf-8",
             "cache-control": "no-store",
-            ...headers,
         },
     });
 }
 
-/** The failure a client can act on, mapped from the upload's reason. */
-function uploadFailureResponse(error: UploadError): Response {
-    switch (error.reason) {
-        case "TooLarge":
-            return jsonResponse(
-                413,
-                errorBody("too_large", `Photos must be at most ${MAX_UPLOAD_BYTES} bytes.`),
-            );
-        case "InvalidImage":
-            return jsonResponse(
-                400,
-                errorBody(
-                    "invalid_image",
-                    "That body is not a readable image. Convert HEIC photos to JPEG before uploading.",
-                ),
-            );
-        case "Unavailable":
-            return jsonResponse(
-                503,
-                errorBody("unavailable", "Photo storage is unavailable; try again."),
-            );
-    }
-}
+/** A refusal; `code` is stable, `message` is for the Shortcut's author. */
+const errorResponse = (status: number, code: string, message: string) =>
+    jsonResponse(status, { error: { code, message } });
+
+/** The refusal a client can act on, for each reason an upload fails. */
+const UPLOAD_FAILURES = {
+    TooLarge: {
+        status: 413,
+        code: "too_large",
+        message: `Photos must be at most ${MAX_UPLOAD_BYTES} bytes.`,
+    },
+    InvalidImage: {
+        status: 400,
+        code: "invalid_image",
+        message: "That body is not a readable image. Convert HEIC photos to JPEG before uploading.",
+    },
+    Unavailable: {
+        status: 503,
+        code: "unavailable",
+        message: "Photo storage is unavailable; try again.",
+    },
+} satisfies Record<
+    UploadError["reason"],
+    { readonly status: number; readonly code: string; readonly message: string }
+>;
 
 /** The file field named `photo`, else the first file field, in form order. */
 function firstFile(form: FormData): Option.Option<File> {
@@ -122,7 +114,7 @@ function readUploadBody(
         return Effect.succeed(request.body ?? new Uint8Array());
     }
 
-    const bounded = capRequestBody(request, MAX_UPLOAD_BYTES + MULTIPART_FRAMING_BYTES);
+    const bounded = capRequestBody(request, MAX_UPLOAD_REQUEST_BYTES);
 
     return Effect.gen(function* () {
         const form = yield* Effect.tryPromise({
@@ -144,31 +136,29 @@ export function uploadRoute(
     token: Redacted.Redacted<string>,
 ): Effect.Effect<Response, never, UploadService> {
     return Effect.gen(function* () {
-        if (!isAuthorized(request, token)) {
-            return jsonResponse(
-                401,
-                errorBody("unauthorized", "A valid bearer token is required."),
-            );
-        }
+        if (!isAuthorized(request, token))
+            return errorResponse(401, "unauthorized", "A valid bearer token is required.");
 
-        const declared = Number(request.headers.get("content-length") ?? "0");
+        if (Number(request.headers.get("content-length") ?? "0") > MAX_UPLOAD_REQUEST_BYTES)
+            return yield* new UploadError({ reason: "TooLarge" });
 
-        if (declared > MAX_UPLOAD_BYTES + MULTIPART_FRAMING_BYTES) {
-            return uploadFailureResponse(new UploadError({ reason: "TooLarge" }));
-        }
+        const tag = Schema.decodeUnknownOption(PhotoTag)(
+            new URL(request.url).searchParams.get("tag") ?? "cats",
+        );
 
-        const requested = new URL(request.url).searchParams.get("tag") ?? "cats";
-
-        if (!isPhotoTag(requested)) {
-            return jsonResponse(400, errorBody("invalid_tag", 'tag must be "cats" or "life".'));
-        }
+        if (Option.isNone(tag))
+            return errorResponse(400, "invalid_tag", 'tag must be "cats" or "life".');
 
         const uploads = yield* UploadService;
         const body = yield* readUploadBody(request);
-        const stored = yield* uploads.upload(requested, body);
+        const stored = yield* uploads.upload(tag.value, body);
 
         return jsonResponse(201, stored);
     }).pipe(
-        Effect.catchTag("Upload.Error", (error) => Effect.succeed(uploadFailureResponse(error))),
+        Effect.catchTag("Upload.Error", (error) => {
+            const { status, code, message } = UPLOAD_FAILURES[error.reason];
+
+            return Effect.succeed(errorResponse(status, code, message));
+        }),
     );
 }

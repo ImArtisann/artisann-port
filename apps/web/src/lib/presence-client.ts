@@ -8,15 +8,22 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as Socket from "effect/socket/Socket";
 
+/**
+ * The presence socket's state: no snapshot answered yet, the latest snapshot arrived live, or the
+ * socket failed and `snapshot` is the last one known.
+ */
+export const PresenceConnection = Schema.Literals(["connecting", "live", "failed"]);
+
+export type PresenceConnection = typeof PresenceConnection.Type;
+
 export const PresenceState = Schema.Struct({
     snapshot: Schema.NullOr(PresenceSnapshot),
-    settled: Schema.Boolean,
-    failed: Schema.Boolean,
+    connection: PresenceConnection,
 });
 
 export type PresenceState = typeof PresenceState.Type;
 
-export const INITIAL_PRESENCE: PresenceState = { snapshot: null, settled: false, failed: false };
+export const INITIAL_PRESENCE: PresenceState = { snapshot: null, connection: "connecting" };
 
 const MAX_RECONNECT_DELAY = Duration.seconds(30);
 
@@ -111,8 +118,7 @@ export const presenceStream = (endpoint: string): Stream.Stream<PresenceState> =
                 Stream.tapError(() =>
                     Queue.offer(states, {
                         snapshot: Option.getOrNull(snapshot),
-                        settled: true,
-                        failed: true,
+                        connection: "failed",
                     }),
                 ),
             );
@@ -122,11 +128,7 @@ export const presenceStream = (endpoint: string): Stream.Stream<PresenceState> =
                     Stream.runForEach((value) =>
                         Ref.set(attempts, 0).pipe(
                             Effect.andThen(
-                                Queue.offer(states, {
-                                    snapshot: value,
-                                    settled: true,
-                                    failed: false,
-                                }),
+                                Queue.offer(states, { snapshot: value, connection: "live" }),
                             ),
                         ),
                     ),

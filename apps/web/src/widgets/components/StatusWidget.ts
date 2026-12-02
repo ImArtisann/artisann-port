@@ -23,13 +23,15 @@ export const StatusWidgetNoDeps = Html.component({
     init: () => ({}),
     update: {},
     view: (h) => {
-        const { snapshot, failed, settled } = presenceOf(h.queries.presence);
-        const status = snapshot === null || failed || snapshot.stale ? null : snapshot.status;
+        const { snapshot, connection } = presenceOf(h.queries.presence);
+
+        const status =
+            snapshot === null || connection === "failed" || snapshot.stale ? null : snapshot.status;
 
         const label =
             status !== null
                 ? STATUS_LABELS[status]
-                : !settled
+                : connection === "connecting"
                   ? "Connecting"
                   : "Status unavailable";
 

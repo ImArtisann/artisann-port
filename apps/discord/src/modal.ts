@@ -19,8 +19,11 @@ const TEXT_INPUT = 4;
 
 const LABEL = 18;
 
-/** One extracted modal field: a text input value or a select's chosen values. */
-export type ModalField = string | readonly string[];
+/**
+ * One extracted modal field: a select's chosen values, or a text input's value
+ * as the only element, so every reader handles both kinds the same way.
+ */
+export type ModalField = readonly string[];
 
 /**
  * The top-level modal submission component union (action row | label | text
@@ -38,13 +41,9 @@ type RowComponent = Extract<SubmissionComponent, { components: readonly unknown[
 /** Leaf modal components: what a Label or an Action Row directly contains. */
 type LeafComponent = LabeledComponent["component"] | RowComponent["components"][number];
 
-function isStringArray(value: ModalField): value is readonly string[] {
-    return globalThis.Array.isArray(value);
-}
-
 function visitLeaf(component: LeafComponent, fields: Map<string, ModalField>): void {
     if (component.type === TEXT_INPUT) {
-        fields.set(component.custom_id, component.value);
+        fields.set(component.custom_id, [component.value]);
 
         return;
     }
@@ -91,22 +90,10 @@ export function modalFields(data: Discord.APIModalSubmission): Map<string, Modal
  * (not possible here — every select is `required: true`) reads as `Option.none()`.
  */
 export function textField(fields: Map<string, ModalField>, name: string): Option.Option<string> {
-    const value = fields.get(name);
-
-    if (value === undefined) return Option.none();
-
-    if (isStringArray(value)) return Option.fromUndefinedOr(value[0]);
-
-    return Option.some(value);
+    return Option.fromUndefinedOr(fields.get(name)?.[0]);
 }
 
 /** Read one field as a select's chosen values; a text input reads as `[value]`. */
 export function selectValues(fields: Map<string, ModalField>, name: string): readonly string[] {
-    const value = fields.get(name);
-
-    if (value === undefined) return [];
-
-    if (isStringArray(value)) return value;
-
-    return [value];
+    return fields.get(name) ?? [];
 }

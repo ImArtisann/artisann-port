@@ -1,6 +1,6 @@
 import { FOCUS } from "#components/Classes";
 import { failureMessage, isUncertain } from "#domain/ApiFailure";
-import { DeckPhoto, photoIdFromKey, SITE_MARK_URL } from "#domain/Contracts";
+import { DeckPhoto, decodeCatPhotoKey, photoIdOf, SITE_MARK_URL } from "#domain/Contracts";
 import {
     confirmHeart,
     countHeart,
@@ -117,10 +117,10 @@ export class ReadHeart extends Command.Service<ReadHeart>()("hearts/ReadHeart", 
             const api = yield* CatsApi;
 
             return ({ key, message }) =>
-                Option.match(photoIdFromKey(key), {
+                Option.match(decodeCatPhotoKey(key), {
                     onNone: () => Effect.succeed(AppMessage.FailedReadHeart({ key, message })),
-                    onSome: (id) =>
-                        api.photo(id).pipe(
+                    onSome: (managed) =>
+                        api.photo(photoIdOf(managed)).pipe(
                             Effect.match({
                                 onSuccess: ({ photo }) =>
                                     AppMessage.SucceededReadHeart({

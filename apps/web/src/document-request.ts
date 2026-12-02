@@ -4,6 +4,7 @@
  * JSON gets a bare 404 instead of a page. The rules of Cats' `document-request.ts`.
  */
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 
 /** Static membership tables; `Object.hasOwn` keeps keys such as `constructor` out. */
 const table = (keys: ReadonlyArray<string>): Readonly<Record<string, true>> =>
@@ -46,7 +47,7 @@ const ASSET_EXTENSIONS = table([
 ]);
 
 /** `Sec-Fetch-Dest` values of subresources, never of a navigation or a scripted fetch. */
-const SUBRESOURCE_DESTINATIONS = table([
+const SubresourceDestination = Schema.Literals([
     "audio",
     "audioworklet",
     "embed",
@@ -65,21 +66,17 @@ const SUBRESOURCE_DESTINATIONS = table([
     "xslt",
 ]);
 
-/** How closely a media range names HTML; 0 when it doesn't cover it. */
-const htmlSpecificity = (mediaType: string) => {
-    switch (mediaType) {
-        case "text/html":
-            return 3;
-        case "text/*":
-            return 2;
-        case "*/*":
-            return 1;
-        default:
-            return 0;
-    }
-};
+const isSubresourceDestination = Schema.is(SubresourceDestination);
 
-const NEGOTIATED_VARY = "Accept, Sec-Fetch-Dest";
+/** How closely each media range names HTML; a range missing here doesn't cover it. */
+const HTML_SPECIFICITY: ReadonlyMap<string, number> = new Map([
+    ["text/html", 3],
+    ["text/*", 2],
+    ["*/*", 1],
+]);
+
+/** The `Vary` of an answer that depended on the request's headers. */
+export type DocumentVary = "Sec-Fetch-Dest" | "Accept, Sec-Fetch-Dest";
 
 /** Splits on `delimiter` outside double-quoted strings, where `\` escapes the next character. */
 const splitOutsideQuotes = (value: string, delimiter: string) => {
@@ -129,7 +126,7 @@ const acceptsHtml = (header: Option.Option<string>) => {
 
     for (const range of splitOutsideQuotes(accept, ",")) {
         const [mediaType = "", ...parameters] = splitOutsideQuotes(range, ";");
-        const found = htmlSpecificity(mediaType.trim().toLowerCase());
+        const found = HTML_SPECIFICITY.get(mediaType.trim().toLowerCase()) ?? 0;
 
         if (found > specificity) {
             specificity = found;
@@ -177,8 +174,9 @@ const isAssetPath = (pathname: string) => {
 };
 
 export interface DocumentRequest {
-    readonly page: boolean;
-    readonly vary: Option.Option<string>;
+    /** A `document` request gets a page; a `resource` request gets a bare 404. */
+    readonly kind: "document" | "resource";
+    readonly vary: Option.Option<DocumentVary>;
 }
 
 /** The request headers that decide whether a path is a page. */
@@ -193,19 +191,23 @@ export interface DocumentHeaders {
  * negotiate on `Accept` and `Sec-Fetch-Dest`.
  */
 export const classifyDocumentRequest = (
-    pathname: string,
+    { pathname }: URL,
     headers: DocumentHeaders,
 ): DocumentRequest => {
-    if (resolvesToIndex(pathname)) return { page: true, vary: Option.none() };
+    if (resolvesToIndex(pathname)) return { kind: "document", vary: Option.none() };
 
-    if (isAssetPath(pathname)) return { page: false, vary: Option.none() };
+    if (isAssetPath(pathname)) return { kind: "resource", vary: Option.none() };
 
     if (
-        Option.exists(headers.destination, (destination) =>
-            Object.hasOwn(SUBRESOURCE_DESTINATIONS, destination.trim().toLowerCase()),
+        headers.destination.pipe(
+            Option.map((value) => value.trim().toLowerCase()),
+            Option.exists(isSubresourceDestination),
         )
     )
-        return { page: false, vary: Option.some("Sec-Fetch-Dest") };
+        return { kind: "resource", vary: Option.some("Sec-Fetch-Dest") };
 
-    return { page: acceptsHtml(headers.accept), vary: Option.some(NEGOTIATED_VARY) };
+    return {
+        kind: acceptsHtml(headers.accept) ? "document" : "resource",
+        vary: Option.some("Accept, Sec-Fetch-Dest"),
+    };
 };

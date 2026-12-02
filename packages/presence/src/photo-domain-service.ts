@@ -2,6 +2,9 @@ import { PhotoOperations } from "@artisann-port/portfolio-domain/photo/photo.agg
 import { AuthorizePhotoExecution } from "@artisann-port/portfolio-domain/photo/authorize-photo-execution.command";
 import { CompletePhotoOperation } from "@artisann-port/portfolio-domain/photo/complete-photo-operation.command";
 import {
+    ManagedPhotoKey,
+    PhotoGeneration,
+    PhotoOperationId,
     type PhotoOperationOutcome,
     type PhotoOperationState,
     type PhotoOperationRequest,
@@ -11,7 +14,10 @@ import { PreparePhotoDeletion } from "@artisann-port/portfolio-domain/photo/prep
 import { ReconcilePhotoOperation } from "@artisann-port/portfolio-domain/photo/reconcile-photo-operation.command";
 import { RequestPhotoUpload } from "@artisann-port/portfolio-domain/photo/request-photo-upload.command";
 import { RequestPhotoDeletion } from "@artisann-port/portfolio-domain/photo/request-photo-deletion.command";
-import { RecordPhotoUncertainty } from "@artisann-port/portfolio-domain/photo/record-photo-uncertainty.command";
+import {
+    RecordPhotoUncertainty,
+    type PhotoUncertaintyStage,
+} from "@artisann-port/portfolio-domain/photo/record-photo-uncertainty.command";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -43,6 +49,15 @@ export interface PhotoOperationStart {
     readonly execute: boolean;
 }
 
+/** One attempt of a photo operation: its managed key, its operation, and that attempt's generation. */
+export const PhotoExecution = Schema.Struct({
+    key: ManagedPhotoKey,
+    operationId: PhotoOperationId,
+    generation: PhotoGeneration,
+});
+
+export type PhotoExecution = typeof PhotoExecution.Type;
+
 export interface PhotoOperatorDecision {
     readonly operationId: string;
     readonly expectedGeneration: number;
@@ -63,28 +78,18 @@ export class PhotoDomainService extends Context.Service<
             key: string,
             operationId: string,
         ) => Effect.Effect<PhotoOperationState, PhotoMutationError>;
-        readonly authorize: (
-            key: string,
-            operationId: string,
-            generation: number,
-        ) => Effect.Effect<void, PhotoMutationError>;
+        readonly authorize: (execution: PhotoExecution) => Effect.Effect<void, PhotoMutationError>;
         readonly prepareDeletion: (
-            key: string,
-            operationId: string,
-            generation: number,
+            execution: PhotoExecution,
             etag: Option.Option<string>,
         ) => Effect.Effect<PhotoOperationState, PhotoMutationError>;
         readonly complete: (
-            key: string,
-            operationId: string,
-            generation: number,
+            execution: PhotoExecution,
             outcome: PhotoOperationOutcome,
         ) => Effect.Effect<void, PhotoMutationError>;
         readonly uncertain: (
-            key: string,
-            operationId: string,
-            generation: number,
-            stage: "r2-upload" | "r2-delete",
+            execution: PhotoExecution,
+            stage: PhotoUncertaintyStage,
         ) => Effect.Effect<void, PhotoMutationError>;
         readonly reconcile: (
             key: string,
@@ -160,11 +165,11 @@ export class PhotoDomainService extends Context.Service<
             return { operation, execute: receipt.events.length > 0 };
         });
 
-        const authorize = Effect.fn("PhotoDomain.authorize")(function* (
-            key: string,
-            operationId: string,
-            generation: number,
-        ) {
+        const authorize = Effect.fn("PhotoDomain.authorize")(function* ({
+            key,
+            operationId,
+            generation,
+        }: PhotoExecution) {
             yield* operations
                 .send(key, new AuthorizePhotoExecution({ operationId, generation }))
                 .pipe(
@@ -187,9 +192,7 @@ export class PhotoDomainService extends Context.Service<
         });
 
         const prepareDeletion = Effect.fn("PhotoDomain.prepareDeletion")(function* (
-            key: string,
-            operationId: string,
-            generation: number,
+            { key, operationId, generation }: PhotoExecution,
             etag: Option.Option<string>,
         ) {
             const receipt = yield* operations
@@ -224,9 +227,7 @@ export class PhotoDomainService extends Context.Service<
         });
 
         const complete = Effect.fn("PhotoDomain.complete")(function* (
-            key: string,
-            operationId: string,
-            generation: number,
+            { key, operationId, generation }: PhotoExecution,
             outcome: PhotoOperationOutcome,
         ) {
             const failure =
@@ -245,10 +246,8 @@ export class PhotoDomainService extends Context.Service<
         });
 
         const uncertain = Effect.fn("PhotoDomain.uncertain")(function* (
-            key: string,
-            operationId: string,
-            generation: number,
-            stage: "r2-upload" | "r2-delete",
+            { key, operationId, generation }: PhotoExecution,
+            stage: PhotoUncertaintyStage,
         ) {
             yield* operations
                 .send(key, new RecordPhotoUncertainty({ operationId, generation, stage }))

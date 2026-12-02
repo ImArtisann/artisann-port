@@ -69,11 +69,6 @@ function encodeKey(key: string): string {
     return key.split("/").map(encodeURIComponent).join("/");
 }
 
-const execute = (request: HttpClientRequest.HttpClientRequest) =>
-    HttpClient.execute(request).pipe(
-        Effect.mapError((error) => new UploadError({ message: error.message })),
-    );
-
 const executeSigned = (client: AwsClient, request: HttpClientRequest.HttpClientRequest) =>
     HttpClientRequest.toWeb(request).pipe(
         Effect.mapError((error) => new UploadError({ message: error.message })),
@@ -138,7 +133,9 @@ const cloudflareTransport = Effect.fn("Assets.cloudflareTransport")(function* (b
         const base = `https://api.cloudflare.com/client/v4/accounts/${accountId}/r2/buckets/${bucketName}/objects`;
 
         const authorized = (request: HttpClientRequest.HttpClientRequest) =>
-            execute(HttpClientRequest.bearerToken(request, apiToken));
+            HttpClient.execute(HttpClientRequest.bearerToken(request, apiToken)).pipe(
+                Effect.mapError((error) => new UploadError({ message: error.message })),
+            );
 
         return {
             name: "Cloudflare REST API",

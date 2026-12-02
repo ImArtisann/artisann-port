@@ -1,9 +1,9 @@
 import { Card } from "#components/Card";
 import { CARD_CONTENT } from "#components/Classes";
 import { Icon } from "#components/Icon";
-import type { PresenceState } from "../../lib/presence-client.ts";
+import type { PresenceConnection, PresenceState } from "../../lib/presence-client.ts";
 import { LivePresence, presenceOf } from "#queries/LivePresence";
-import type { PresenceSong } from "@artisann-port/presence/schema";
+import type { PresencePlayback, PresenceSong } from "@artisann-port/presence/schema";
 import { Component, UiSchema } from "@effect/ui";
 import { Html } from "@effect/ui/html";
 import { ArrowUpRight01Icon, MusicNote02Icon } from "@hugeicons-pro/core-solid-rounded";
@@ -37,62 +37,72 @@ const truncated = (title: string) => {
     return `${kept}…`;
 };
 
-/** The heading over a known song: retained after it stopped, paused, or playing. */
-const songHeading = (retained: boolean, paused: boolean) => {
-    if (retained) return "Last played";
+/** How a known song shows: live, paused, or retained after it stopped, went stale or failed. */
+type SongStatus = "playing" | "paused" | "retained";
 
-    return paused ? "Paused" : "Listening";
+const SONG_HEADINGS: Record<SongStatus, string> = {
+    playing: "Listening",
+    paused: "Paused",
+    retained: "Last played",
 };
 
-/** The title while no song is known. */
-const idleTitle = (settled: boolean, failed: boolean) => {
-    if (!settled) return "Checking playback";
+/** The title while no song is known, by the state of the presence socket. */
+const IDLE_TITLES: Record<PresenceConnection, string> = {
+    connecting: "Checking playback",
+    failed: "Playback unavailable",
+    live: "Between songs",
+};
 
-    return failed ? "Playback unavailable" : "Between songs";
+/** How a fresh snapshot from a live socket shows its song, by its playback. */
+const LIVE_SONG_STATUS: Record<PresencePlayback, SongStatus> = {
+    playing: "playing",
+    paused: "paused",
+    "last-played": "retained",
+    none: "playing",
 };
 
 interface NowPlaying {
     readonly song: Option.Option<PresenceSong>;
-    /** The song is no longer playing live: stopped, stale, or the presence failed. */
-    readonly retained: boolean;
+    /** `idle` while no song is known. */
+    readonly status: SongStatus | "idle";
     readonly heading: string;
     readonly title: string;
 }
 
-const nowPlaying = ({ snapshot, failed, settled }: PresenceState): NowPlaying =>
-    Option.match(Option.fromNullishOr(snapshot?.song), {
-        onNone: () => ({
-            song: Option.none(),
-            retained: false,
-            heading: "Listening",
-            title: idleTitle(settled, failed),
-        }),
-        onSome: (song) => {
-            const retained =
-                failed || snapshot?.stale === true || snapshot?.playback === "last-played";
+const nowPlaying = ({ snapshot, connection }: PresenceState): NowPlaying => {
+    const song = Option.fromNullishOr(snapshot?.song);
 
-            return {
-                song: Option.some(song),
-                retained,
-                heading: songHeading(retained, snapshot?.playback === "paused"),
-                title: truncated(song.title),
-            };
-        },
-    });
+    if (snapshot === null || Option.isNone(song))
+        return {
+            song: Option.none(),
+            status: "idle",
+            heading: "Listening",
+            title: IDLE_TITLES[connection],
+        };
+
+    // A failed socket or a stale snapshot can only retain the last song.
+    const status =
+        connection === "failed" || snapshot.stale
+            ? "retained"
+            : LIVE_SONG_STATUS[snapshot.playback];
+
+    return { song, status, heading: SONG_HEADINGS[status], title: truncated(song.value.title) };
+};
 
 const artworkView = (
     h: Html.H<MusicWidgetMessage>,
-    { song, retained }: NowPlaying,
+    { song, status }: NowPlaying,
     failedArtwork: ReadonlyArray<string>,
 ) => {
     const current = Option.getOrUndefined(song);
+    const dimmed = status === "retained" && "opacity-70";
     const artwork = current?.artworkUrl ?? null;
 
     if (current === undefined || artwork === null || failedArtwork.includes(artwork)) {
         return h.div
             .class(
                 "flex size-18 flex-none items-center justify-center rounded-xl border border-dashed border-border text-muted-foreground",
-                retained && "opacity-70",
+                dimmed,
             )
             .children(Icon(h, MusicNote02Icon, 28));
     }
@@ -108,7 +118,7 @@ const artworkView = (
             draggable: "false",
         })
         .on("error", MusicWidgetMessage.FailedArtwork({ src: artwork }))
-        .class("size-18 flex-none rounded-xl bg-muted object-cover", retained && "opacity-70");
+        .class("size-18 flex-none rounded-xl bg-muted object-cover", dimmed);
 };
 
 const songDetails = (h: Html.H<MusicWidgetMessage>, { song, heading, title }: NowPlaying) => {

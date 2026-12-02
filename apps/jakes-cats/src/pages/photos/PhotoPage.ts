@@ -13,8 +13,8 @@ import { GetPhoto, type LoadedPhoto } from "#queries/GetPhoto";
 import { Command, Component, Subscription, UiSchema } from "@effect/ui";
 import { Html } from "@effect/ui/html";
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -22,7 +22,6 @@ import { AsyncResult } from "effect/reactivity";
 import { CommentForm } from "../../comments/components/CommentForm.ts";
 import { CommentList } from "../../comments/components/CommentList.ts";
 import { CommentWriter } from "../../comments/services/CommentWriter.ts";
-import { CatsApi } from "../../photos/services/CatsApi.ts";
 import { PhotoCountsFeed } from "../../photos/services/PhotoCountsFeed.ts";
 
 export const PhotoPageMessage = UiSchema.TaggedEnum({
@@ -130,7 +129,7 @@ const shownPhoto = (result: PhotoResult, model: PhotoPageModel, hearts: Hearts) 
                       (comment) => !model.posted.some((posted) => posted.id === comment.id),
                   ),
               ].slice(0, MAX_COMMENTS_PER_PHOTO),
-              now: model.now ?? result.value.loadedAt,
+              now: DateTime.makeUnsafe(model.now ?? result.value.loadedAt),
           }))
         : Option.none();
 
@@ -206,8 +205,12 @@ export const PhotoPageNoDeps = Html.component({
                         Stream.map((likes) =>
                             PhotoPageMessage.ChangedPhotoCount({ key: watched, likes }),
                         ),
-                        // A failed watch leaves the shown count as it is.
-                        Stream.catchCause(() => Stream.empty),
+                        // A failed watch leaves the shown count as it is, once its cause is logged.
+                        Stream.catchCause((cause) =>
+                            Stream.fromEffectDrain(
+                                Effect.logWarning("The photo's count watch stopped", cause),
+                            ),
+                        ),
                     ),
                 ),
         }),
@@ -282,7 +285,7 @@ export const PhotoPageNoDeps = Html.component({
                             h.h2
                                 .class("font-display text-ink text-xl font-bold")
                                 .children("Comments"),
-                            CommentForm(h, model.draft, model.sending, {
+                            CommentForm(h, model, {
                                 updated: (body) => PhotoPageMessage.UpdatedCommentDraft({ body }),
                                 submitted: PhotoPageMessage.SubmittedComment(),
                             }),
@@ -294,5 +297,5 @@ export const PhotoPageNoDeps = Html.component({
 });
 
 export const PhotoPage = PhotoPageNoDeps.pipe(
-    Component.provide([GetPhoto.layer.pipe(Layer.provide(CatsApi.layer)), PostComment.layer]),
+    Component.provide([GetPhoto.layer, PostComment.layer]),
 );

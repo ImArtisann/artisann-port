@@ -6,6 +6,9 @@ import { SiteContentAggregate } from "./site-content.aggregate.ts";
 
 export class ContentHistoryPrivate extends Domain.Rejection("ContentHistoryPrivate") {}
 
+/** Reads that return only the published snapshot; event history and key listing stay private. */
+const isSnapshotRead = Schema.is(Schema.Literals(["get", "watch"]));
+
 export class PublicContentChanged extends Domain.Event("PublicContentChanged", {
     content: SiteContent,
     revision: Schema.Int,
@@ -18,9 +21,7 @@ export class PublishedContent extends Domain.View("PublishedContent", {
     initial: null,
     rejects: [ContentHistoryPrivate],
     validate: (request) =>
-        request.mode === "events" || request.mode === "list"
-            ? Effect.fail(new ContentHistoryPrivate())
-            : Effect.void,
+        isSnapshotRead(request.mode) ? Effect.void : Effect.fail(new ContentHistoryPrivate()),
     events: [PublicContentChanged],
     evolve: {
         ContentPublished: (_state, event) => ({ content: event.content, revision: event.revision }),

@@ -183,13 +183,12 @@ describe("visitor submission contract", () => {
         const encoded = encodeNotePayload(payload);
         assert(Option.isSome(encoded));
         expect(decodeNotePayload(encoded.value)).toEqual(Option.some(payload));
-        const review = noteReviewMessage(payload);
-        assert(Option.isSome(review));
-        expect(decodeNotePayload(review.value.embeds[0]?.footer?.text ?? "")).toEqual(
+        const review = Effect.runSync(noteReviewMessage(payload));
+        expect(decodeNotePayload(review.embeds[0]?.footer?.text ?? "")).toEqual(
             Option.some(payload),
         );
-        expect(review.value.allowed_mentions.parse).toEqual([]);
-        expect(review.value.components[0]?.components).toEqual([
+        expect(review.allowed_mentions.parse).toEqual([]);
+        expect(review.components[0]?.components).toEqual([
             expect.objectContaining({
                 label: "Ok",
                 style: 3,

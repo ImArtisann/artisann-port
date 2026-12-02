@@ -31,7 +31,7 @@ import {
     type NoteReviewPayload,
 } from "@artisann-port/presence/notes";
 import type { BotConfigService } from "./config.ts";
-import { BotConfig } from "./config.ts";
+import { BotConfig, notesWebhookUrl } from "./config.ts";
 import {
     BotContentClient,
     type BotContentClientService,
@@ -42,6 +42,7 @@ import {
     PRIVATE_BOT_MESSAGE,
     deferredComponentAck,
     ephemeralResponse,
+    isOwnerInteraction,
     queueJob,
 } from "./interaction-jobs.ts";
 
@@ -78,6 +79,12 @@ export class NoteModeration extends Context.Service<NoteModeration, NoteModerati
     static readonly layer = Layer.effect(this, this.make);
 }
 
+/** A review button's decision, as the shared `note:` custom-id grammar carries it. */
+type NoteDecision = Option.Option.Value<ReturnType<typeof parseNoteCustomId>>["action"];
+
+/** The label a settled review message is finalized with. */
+type FinalizedOutcome = Parameters<typeof noteFinalizedMessage>[0];
+
 /** Everything one decision job needs, captured before the ACK is sent. */
 interface DecisionJobInput {
     readonly rest: DiscordRestService;
@@ -86,7 +93,7 @@ interface DecisionJobInput {
     readonly content: BotContentClientService;
     readonly config: BotConfigService;
     readonly webhook: { readonly id: string; readonly token: string };
-    readonly action: "approve" | "reject";
+    readonly action: NoteDecision;
     readonly submissionId: string;
     readonly sourceMessageId: string;
 }
@@ -121,7 +128,7 @@ const logDecisionFailure = (operation: string, reason: string) =>
  * embeds, both buttons removed. A failed edit never un-does the durable
  * outcome — the next click converges through the writer's idempotency.
  */
-const finalizeMessage = (input: DecisionJobInput, outcome: "approved" | "rejected" | "malformed") =>
+const finalizeMessage = (input: DecisionJobInput, outcome: FinalizedOutcome) =>
     input.rest
         .updateWebhookMessage(input.webhook.id, input.webhook.token, input.sourceMessageId, {
             payload: noteFinalizedMessage(outcome, input.submissionId),
@@ -153,7 +160,7 @@ const reportOwner = (input: DecisionJobInput, content: string) =>
 
 /** Owner-facing text for one writer refusal, by sanitized status class. */
 const writerRefusalMessage = (
-    action: "approve" | "reject",
+    action: NoteDecision,
     failure: BotStorageError | ContentValidationError,
 ): string => {
     if (Schema.is(ContentValidationError)(failure)) {
@@ -318,11 +325,8 @@ export const noteDecisionHandler = Ix.messageComponent(
         const rest: DiscordRestService = yield* DiscordREST;
         const moderation = yield* NoteModeration;
 
-        const memberUserId = interaction.member?.user.id ?? interaction.user?.id;
-
         const authorized =
-            interaction.guild_id === config.serverId &&
-            memberUserId === config.userId &&
+            isOwnerInteraction(interaction, config) &&
             interaction.channel_id === config.notesChannelId &&
             interaction.application_id === config.clientId;
 
@@ -338,7 +342,15 @@ export const noteDecisionHandler = Ix.messageComponent(
             return ephemeralResponse("That moderation request is not valid.");
         }
 
-        const webhook = parseDiscordWebhookUrl(Redacted.value(config.notesWebhookUrl));
+        const webhook = yield* notesWebhookUrl.pipe(
+            Effect.map((url) => parseDiscordWebhookUrl(Redacted.value(url))),
+            Effect.catch(() =>
+                Effect.as(
+                    Effect.logError("Notes: DISCORD_NOTES_WEBHOOK_URL could not be read"),
+                    Option.none(),
+                ),
+            ),
+        );
 
         if (Option.isNone(webhook) || interaction.message === undefined) {
             return ephemeralResponse("Moderation is not configured correctly; check the bot logs.");
@@ -373,7 +385,19 @@ export const verifyNotesWebhook: Effect.Effect<void, NotesWebhookError, BotConfi
     Effect.gen(function* () {
         const config: BotConfigService = yield* BotConfig;
         const rest: DiscordRestService = yield* DiscordREST;
-        const parsedWebhook = parseDiscordWebhookUrl(Redacted.value(config.notesWebhookUrl));
+
+        const webhookUrl = yield* notesWebhookUrl.pipe(
+            Effect.tapError(Effect.logError),
+            Effect.mapError(
+                () =>
+                    new NotesWebhookError({
+                        field: "DISCORD_NOTES_WEBHOOK_URL",
+                        reason: "missing",
+                    }),
+            ),
+        );
+
+        const parsedWebhook = parseDiscordWebhookUrl(Redacted.value(webhookUrl));
 
         if (Option.isNone(parsedWebhook)) {
             return yield* new NotesWebhookError({

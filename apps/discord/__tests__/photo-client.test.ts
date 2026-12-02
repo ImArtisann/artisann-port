@@ -1,17 +1,18 @@
 import { describe, expect, it } from "vite-plus/test";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { PhotoMutationError } from "@artisann-port/presence/photo-owner-client";
 import { photoUrl } from "@artisann-port/presence/photos";
-import { BotConfig } from "../src/config.ts";
+import { AssetsHost, BotConfig, PortfolioApiOrigin } from "../src/config.ts";
 import { describeError } from "../src/interaction-jobs.ts";
 import { BotPhotoClient } from "../src/photo-client.ts";
 import { BotPortfolioClient } from "../src/portfolio-client.ts";
+import { ApplicationId, ChannelId, GuildId, UserId, WebhookId } from "../src/discord-schema.ts";
 
 const KEY = "life/123456789012345678.webp";
 
@@ -64,19 +65,17 @@ const photoWorld = (exchanges: Array<Exchange>) => {
         Layer.provide(
             Layer.mergeAll(
                 Layer.succeed(HttpClient.HttpClient, transport),
+                ConfigProvider.layer(
+                    ConfigProvider.fromUnknown({ CONTENT_WRITER_TOKEN: "writer-token" }),
+                ),
                 Layer.succeed(BotConfig, {
-                    token: Redacted.make("bot-token"),
-                    clientId: "111111111111111111",
-                    serverId: "222222222222222222",
-                    userId: "333333333333333333",
-                    notesChannelId: "444444444444444444",
-                    notesWebhookId: "555555555555555555",
-                    notesWebhookUrl: Redacted.make(
-                        "https://discord.com/api/webhooks/555555555555555555/test",
-                    ),
-                    portfolioApiUrl: "https://presence.artisann.dev",
-                    contentWriterToken: Redacted.make("writer-token"),
-                    assetsHost: "assets.example.com",
+                    clientId: ApplicationId.make("111111111111111111"),
+                    serverId: GuildId.make("222222222222222222"),
+                    userId: UserId.make("333333333333333333"),
+                    notesChannelId: ChannelId.make("444444444444444444"),
+                    notesWebhookId: WebhookId.make("555555555555555555"),
+                    portfolioApiUrl: PortfolioApiOrigin.make("https://presence.artisann.dev"),
+                    assetsHost: AssetsHost.make("assets.example.com"),
                 }),
             ),
         ),

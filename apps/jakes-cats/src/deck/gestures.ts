@@ -2,6 +2,7 @@ import { Mount } from "@effect/ui";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { animate, type AnimationPlaybackControlsWithThen } from "motion";
 import {
@@ -13,11 +14,21 @@ import {
     exitTranslation,
     SNAP_BACK_SPRING,
     SWIPE_OFFSET_PX,
+    SWIPES,
     type SwipeDirection,
 } from "./swipe.ts";
 
 /** Keys pressed on these controls do what the control does, never swipe. */
 const CONTROLS = "button,a,input,textarea,select,[contenteditable]";
+
+/** The keys that swipe the card on top. */
+const DeckKey = Schema.Literals(["ArrowLeft", "ArrowRight", "Enter"]);
+
+const KEY_SWIPES = {
+    ArrowLeft: "left",
+    ArrowRight: "right",
+    Enter: "right",
+} satisfies Record<typeof DeckKey.Type, SwipeDirection>;
 
 export interface SwipeKey {
     readonly key: string;
@@ -29,21 +40,17 @@ export interface SwipeKey {
 }
 
 /** The swipe a document key press asks for; none for a key the deck leaves alone. */
-export const swipeForKey = (press: SwipeKey): Option.Option<SwipeDirection> => {
-    if (press.altKey || press.ctrlKey || press.metaKey || press.onControl) return Option.none();
-
-    if (press.key === "ArrowLeft") return Option.some("left");
-
-    return press.key === "ArrowRight" || press.key === "Enter"
-        ? Option.some("right")
-        : Option.none();
-};
-
-const isElement = (target: EventTarget): target is Element => "closest" in target;
+export const swipeForKey = (press: SwipeKey): Option.Option<SwipeDirection> =>
+    press.altKey || press.ctrlKey || press.metaKey || press.onControl
+        ? Option.none()
+        : Option.map(Schema.decodeUnknownOption(DeckKey)(press.key), (key) => KEY_SWIPES[key]);
 
 const onControl = (event: Event) =>
     Option.exists(
-        Option.filter(Option.fromNullishOr(event.target), isElement),
+        Option.filter(
+            Option.fromNullishOr(event.target),
+            (target): target is Element => "closest" in target,
+        ),
         (element) => element.closest(CONTROLS) !== null,
     );
 
@@ -57,8 +64,8 @@ export const TrackSwipes = Mount.makeStream("TrackSwipes", {}, (card: HTMLElemen
         Effect.gen(function* () {
             const document = card.ownerDocument;
             const preference = window.matchMedia("(prefers-reduced-motion: reduce)");
-            const like = card.querySelector<HTMLElement>("[data-stamp='like']");
-            const skip = card.querySelector<HTMLElement>("[data-stamp='skip']");
+            const like = card.querySelector<HTMLElement>(`[data-stamp='${SWIPES.right.stamp}']`);
+            const skip = card.querySelector<HTMLElement>(`[data-stamp='${SWIPES.left.stamp}']`);
             let pointer = Option.none<number>();
             let startX = 0;
             let startY = 0;
@@ -141,10 +148,10 @@ export const TrackSwipes = Mount.makeStream("TrackSwipes", {}, (card: HTMLElemen
                 const direction =
                     event.type !== "pointerup" || !horizontal
                         ? Option.none<SwipeDirection>()
-                        : commitDirection(
-                              event.clientX - startX,
-                              event.timeStamp - lastTime > 100 ? 0 : velocity,
-                          );
+                        : commitDirection({
+                              offsetPx: event.clientX - startX,
+                              velocityPxS: event.timeStamp - lastTime > 100 ? 0 : velocity,
+                          });
 
                 Option.match(direction, {
                     onSome: (committed) => {
@@ -240,17 +247,17 @@ export const exitCard = (direction: SwipeDirection): Effect.Effect<void> =>
 
         const x = exitTranslation(
             direction,
-            rect.left + rect.width / 2 - dragged,
-            card.offsetWidth,
-            card.offsetHeight,
+            {
+                centerX: rect.left + rect.width / 2 - dragged,
+                width: card.offsetWidth,
+                height: card.offsetHeight,
+            },
             card.ownerDocument.documentElement.clientWidth,
         );
 
-        const rotation = direction === "right" ? DRAG_ROTATE_DEG : -DRAG_ROTATE_DEG;
+        const rotation = SWIPES[direction].sign * DRAG_ROTATE_DEG;
 
-        const stamp = card.querySelector<HTMLElement>(
-            `[data-stamp='${direction === "right" ? "like" : "skip"}']`,
-        );
+        const stamp = card.querySelector<HTMLElement>(`[data-stamp='${SWIPES[direction].stamp}']`);
 
         if (stamp !== null) stamp.style.opacity = "1";
 

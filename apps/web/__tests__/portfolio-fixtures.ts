@@ -1,11 +1,12 @@
-import { DEFAULT_SITE_CONTENT, type SiteContent } from "@artisann-port/portfolio-domain/content";
+import { DEFAULT_SITE_CONTENT, SiteContent } from "@artisann-port/portfolio-domain/content";
 import { TestAnimationFrames, TestMediaQueries } from "@effect/ui/html/testing";
 import { TestHost } from "@effect/ui/testing";
-import { Effect, Layer, type Scope } from "effect";
+import { Effect, Layer, Option, Schema, type Scope } from "effect";
+import * as UrlParams from "effect/http/UrlParams";
 import { TestClock } from "effect/testing";
 import { vi } from "vite-plus/test";
 import type { PortfolioPageProps } from "../src/PortfolioPage.ts";
-import { PortfolioHttp } from "../src/lib/api-client.ts";
+import { scriptedHttp } from "./scripted-http.ts";
 
 export const content: SiteContent = {
     ...DEFAULT_SITE_CONTENT,
@@ -74,18 +75,33 @@ export const props: PortfolioPageProps = {
     composerEnabled: false,
 };
 
-/** The page's backend with nothing settled: every read waits, and nothing may be sent. */
+/**
+ * The page's backend with nothing settled: the content API answers `read`, every photo listing
+ * is empty, GitHub and weather reads wait, and nothing may be sent.
+ */
 export const pendingHttp = (read: Effect.Effect<SiteContent> = Effect.never) =>
-    Layer.succeed(
-        PortfolioHttp,
-        PortfolioHttp.of({
-            content: read,
-            photos: () => Effect.succeed([]),
-            github: Effect.never,
-            weather: Effect.never,
-            submitNote: () => Effect.die("no note is sent here"),
-        }),
-    );
+    scriptedHttp((request) => {
+        switch (request.url) {
+            case "/api/content":
+                return read.pipe(
+                    Effect.flatMap(Schema.encodeEffect(SiteContent)),
+                    Effect.orDie,
+                    Effect.map((body) => Response.json(body)),
+                );
+            case "/api/photos":
+                return Effect.succeed(
+                    Response.json({
+                        tag: Option.getOrUndefined(UrlParams.getFirst(request.urlParams, "tag")),
+                        photos: [],
+                        nextCursor: null,
+                    }),
+                );
+            case "/api/notes":
+                return Effect.die("no note is sent here");
+            default:
+                return Effect.never;
+        }
+    });
 
 /** A WebSocket that never opens, so the live presence stays connecting. */
 class ClosedSocket extends EventTarget {

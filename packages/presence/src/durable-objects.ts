@@ -11,6 +11,7 @@ import * as Effect from "effect/Effect";
 import { PresenceController } from "./presence-object.ts";
 import type { PresenceSnapshot } from "./schema.ts";
 import { presenceKv } from "./store.ts";
+import type { SourcePosition } from "@artisann-port/portfolio-domain/content/content-state";
 import { ContentWriterController } from "./content-writer-object.ts";
 import type { ContentDecisionPage } from "./content-migration-source.ts";
 import type {
@@ -30,7 +31,13 @@ declare const WebSocketPair: typeof NativeWebSocketPair;
 
 declare const Response: typeof NativeResponse;
 
-/** Existing class identity and storage namespace remain unchanged. */
+/**
+ * Native adapter only. Existing class identity and storage namespace remain unchanged.
+ *
+ * workerd exposes RPC only through prototype methods of a `DurableObject` subclass, so each
+ * RPC method has to be declared here. The behavior lives in `ContentWriterController`, which
+ * runs against storage fakes outside workerd.
+ */
 export class ContentWriter extends DurableObject<PresenceObjectEnv> {
     readonly controller: ContentWriterController;
     constructor(state: DurableObjectState, env: PresenceObjectEnv) {
@@ -49,7 +56,7 @@ export class ContentWriter extends DurableObject<PresenceObjectEnv> {
     ): Promise<ContentWriterResult | { error: ContentWriterErrorKind }> {
         return this.controller.apply(action);
     }
-    migrationPrepare(epoch: string) {
+    migrationPrepare(epoch: SourcePosition["epoch"]) {
         return this.controller.migrationPrepare(epoch);
     }
     migrationStatus() {
@@ -58,16 +65,16 @@ export class ContentWriter extends DurableObject<PresenceObjectEnv> {
     migrationBaseline() {
         return this.controller.migrationBaseline();
     }
-    migrationEntries(after: number, take: number) {
+    migrationEntries(after: SourcePosition["sequence"], take: number) {
         return this.controller.migrationEntries(after, take);
     }
     migrationDecisions(after: ContentDecisionPage["cursor"], take: number) {
         return this.controller.migrationDecisions(after, take);
     }
-    migrationFence(epoch: string, sequence: number) {
+    migrationFence(epoch: SourcePosition["epoch"], sequence: SourcePosition["sequence"]) {
         return this.controller.migrationFence(epoch, sequence);
     }
-    migrationComplete(epoch: string, sequence: number) {
+    migrationComplete(epoch: SourcePosition["epoch"], sequence: SourcePosition["sequence"]) {
         return this.controller.migrationComplete(epoch, sequence);
     }
     override alarm(): Promise<void> {

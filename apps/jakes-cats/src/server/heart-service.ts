@@ -13,8 +13,10 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import {
     MAX_COMMENT_LENGTH,
-    SITE_PHOTO_TAG,
+    decodeCatPhotoKey,
+    type CommentInput,
     type CommentResult,
+    type LikeInput,
     type LikeResult,
 } from "#domain/Contracts";
 import type { VisitorRateLimitBinding } from "../env.ts";
@@ -22,7 +24,7 @@ import { spamProblem } from "./comment-filter.ts";
 import { PhotosBinding } from "./deck-service.ts";
 import { HeartsService } from "./hearts-service.ts";
 import { ModerationService } from "./moderation-service.ts";
-import { parseManagedKey } from "./photo-id.ts";
+import type { ClientKey, Requester } from "./visitor.ts";
 
 export class HeartError extends Schema.TaggedError<HeartError, { readonly brand: unique symbol }>()(
     "Heart.Error",
@@ -46,18 +48,15 @@ export class RateLimitBinding extends Context.Service<RateLimitBinding, VisitorR
 ) {}
 
 export interface HeartOperations {
-    /** Land one heart on one managed cat photo; a repeat is a no-op. */
+    /** Land the requester's heart on one managed cat photo; a repeat is a no-op. */
     readonly heart: (
-        key: string,
-        visitorId: string,
-        clientKey: string,
+        input: LikeInput,
+        requester: Requester,
     ) => Effect.Effect<LikeResult, HeartError>;
-    /** Store one comment on one managed cat photo. */
+    /** Store the requester's comment on one managed cat photo. */
     readonly comment: (
-        key: string,
-        visitorId: string,
-        clientKey: string,
-        body: string,
+        input: CommentInput,
+        requester: Requester,
     ) => Effect.Effect<CommentResult, HeartError>;
 }
 
@@ -72,61 +71,58 @@ export class HeartService extends Context.Service<HeartService, HeartOperations>
             const moderation = yield* ModerationService;
 
             /** Both actions start here: a refused client never reaches storage. */
-            const enforceRateLimit = Effect.fn("Heart.rateLimit")(function* (clientKey: string) {
+            const enforceRateLimit = Effect.fn("Heart.rateLimit")(function* (client: ClientKey) {
                 const verdict = yield* Effect.tryPromise({
-                    try: () => rateLimit.limit({ key: clientKey }),
+                    try: () => rateLimit.limit({ key: client }),
                     catch: () => new HeartError({ reason: "Unavailable" }),
                 });
 
                 if (!verdict.success) return yield* new HeartError({ reason: "RateLimited" });
             });
 
-            /** The key must be a managed cat photo, and the object must exist. */
+            /** The key must name a managed cat photo whose object exists; it comes back decoded. */
             const requireLiveCatPhoto = Effect.fn("Heart.requirePhoto")(function* (key: string) {
-                const managed = parseManagedKey(key);
+                const managed = decodeCatPhotoKey(key);
 
-                if (!Option.exists(managed, (photo) => photo.tag === SITE_PHOTO_TAG)) {
-                    return yield* new HeartError({ reason: "InvalidKey" });
-                }
+                if (Option.isNone(managed)) return yield* new HeartError({ reason: "InvalidKey" });
 
                 const object = yield* Effect.tryPromise({
-                    try: () => photos.head(key),
+                    try: () => photos.head(managed.value),
                     catch: () => new HeartError({ reason: "Unavailable" }),
                 });
 
                 if (object === null) return yield* new HeartError({ reason: "NotFound" });
+
+                return managed.value;
             });
 
             const heart = Effect.fn("Heart.heart")(function* (
-                key: string,
-                visitorId: string,
-                clientKey: string,
+                input: LikeInput,
+                requester: Requester,
             ) {
-                yield* enforceRateLimit(clientKey);
-                yield* requireLiveCatPhoto(key);
+                yield* enforceRateLimit(requester.client);
+                const photo = yield* requireLiveCatPhoto(input.key);
 
                 const count = yield* hearts
-                    .heart(key, visitorId)
+                    .heart(photo, requester.visitorId)
                     .pipe(
                         Effect.mapError(
                             (error) => new HeartError({ reason: "Unavailable", cause: error }),
                         ),
                     );
 
-                const outcome: LikeResult = { key, likes: count, hearted: true };
+                const outcome: LikeResult = { key: photo, likes: count, hearted: true };
 
                 return outcome;
             });
 
             const comment = Effect.fn("Heart.comment")(function* (
-                key: string,
-                visitorId: string,
-                clientKey: string,
-                body: string,
+                input: CommentInput,
+                requester: Requester,
             ) {
-                yield* enforceRateLimit(clientKey);
+                yield* enforceRateLimit(requester.client);
 
-                const trimmed = body.trim();
+                const trimmed = input.body.trim();
 
                 if (trimmed.length === 0) return yield* new HeartError({ reason: "EmptyComment" });
 
@@ -138,7 +134,7 @@ export class HeartService extends Context.Service<HeartService, HeartOperations>
                     return yield* new HeartError({ reason: "Filtered" });
                 }
 
-                yield* requireLiveCatPhoto(key);
+                const photo = yield* requireLiveCatPhoto(input.key);
 
                 const profane = yield* moderation
                     .isProfane(trimmed)
@@ -151,7 +147,7 @@ export class HeartService extends Context.Service<HeartService, HeartOperations>
                 if (profane) return yield* new HeartError({ reason: "Filtered" });
 
                 const created = yield* hearts
-                    .addComment(key, visitorId, trimmed)
+                    .addComment(photo, requester.visitorId, trimmed)
                     .pipe(
                         Effect.mapError(
                             (error) => new HeartError({ reason: "Unavailable", cause: error }),

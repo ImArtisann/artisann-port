@@ -4,42 +4,53 @@
  * touches a credential.
  */
 
+import * as Schema from "effect/Schema";
+
 export const PORTFOLIO_API_ORIGIN = "https://presence.artisann.dev";
 
 export const PRESENCE_WEBSOCKET_PATH = "/presence";
 
 /**
- * Accept the base origin used by typed clients. Production origins must use
- * HTTPS; local verification may use HTTP only for an explicitly-port-qualified
- * loopback origin. The value itself must already be trimmed and root-pathed.
+ * The base origin typed clients target. Production origins must use HTTPS; local
+ * verification may use HTTP only for an explicitly-port-qualified loopback origin. The
+ * value itself must already be trimmed and root-pathed.
  */
-export function isPortfolioApiOrigin(value: string): boolean {
-    if (value.length === 0 || value !== value.trim()) return false;
-    let parsed: URL;
+export const PortfolioApiOrigin = Schema.String.check(
+    Schema.makeFilter<string>(
+        (value) => {
+            if (value.length === 0 || value !== value.trim()) return false;
+            let parsed: URL;
 
-    try {
-        parsed = new URL(value);
-    } catch {
-        return false;
-    }
+            try {
+                parsed = new URL(value);
+            } catch {
+                return false;
+            }
 
-    return (
-        parsed.pathname === "/" &&
-        parsed.username === "" &&
-        parsed.password === "" &&
-        parsed.search === "" &&
-        parsed.hash === "" &&
-        parsed.hostname.length > 0 &&
-        (parsed.protocol === "https:" ||
-            (parsed.protocol === "http:" &&
-                (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1") &&
-                // URL normalizes the default :80 away, so inspect the
-                // authority to require that local HTTP always names a port.
-                /^(?:localhost|127\.0\.0\.1):[0-9]+$/iu.test(
-                    value.slice(value.indexOf("//") + 2).split("/")[0] ?? "",
-                )))
-    );
-}
+            return (
+                parsed.pathname === "/" &&
+                parsed.username === "" &&
+                parsed.password === "" &&
+                parsed.search === "" &&
+                parsed.hash === "" &&
+                parsed.hostname.length > 0 &&
+                (parsed.protocol === "https:" ||
+                    (parsed.protocol === "http:" &&
+                        (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1") &&
+                        // URL normalizes the default :80 away, so inspect the
+                        // authority to require that local HTTP always names a port.
+                        /^(?:localhost|127\.0\.0\.1):[0-9]+$/iu.test(
+                            value.slice(value.indexOf("//") + 2).split("/")[0] ?? "",
+                        )))
+            );
+        },
+        { identifier: "Presence.PortfolioApiOrigin" },
+    ),
+).pipe(Schema.brand("Presence.PortfolioApiOrigin"));
+
+export type PortfolioApiOrigin = typeof PortfolioApiOrigin.Type;
+
+export const isPortfolioApiOrigin = Schema.is(PortfolioApiOrigin);
 
 export const GITHUB_CRON = "*/15 * * * *";
 

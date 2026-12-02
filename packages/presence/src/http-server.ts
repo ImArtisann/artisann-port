@@ -16,16 +16,22 @@ import {
 } from "./api-errors.ts";
 import { CmsContentService } from "./cms-service.ts";
 import { ContentWriterAction, CONTENT_WRITER_BODY_BYTES_MAX } from "./content-writer.ts";
+import { Revision } from "@artisann-port/portfolio-domain/content/content-state";
 import { PortfolioMigration } from "./content-migration-service.ts";
-import { ContentMigrationFailure } from "./content-migration-source.ts";
+import { ContentMigrationFailure, MigrationPageSize } from "./content-migration-source.ts";
 import { GithubService } from "./github.ts";
-import { HttpRequestFailure, readJsonRequest, readRequestBody } from "./http-body.ts";
-import { NotesService, originAllowed } from "./notes-service.ts";
+import {
+    BodyByteLimit,
+    HttpRequestFailure,
+    readJsonRequest,
+    readRequestBody,
+} from "./http-body.ts";
+import { NotesService } from "./notes-service.ts";
 import { RawNoteSubmission, type NoteSubmissionAccepted } from "./notes.ts";
 import { PhotoMutationError } from "./photo-domain-service.ts";
 import { PhotosService, PhotoReconciliationRequest } from "./photos-service.ts";
 import { PhotoTag } from "./photos.ts";
-import { PortfolioEnvironment } from "./portfolio-bindings.ts";
+import { WriterAuthorization } from "./writer-authorization.ts";
 import { PresenceService } from "./presence-service.ts";
 import { PresenceSnapshot } from "./schema.ts";
 import { projectImageCache } from "./project-image-cache.ts";
@@ -65,15 +71,40 @@ export function jsonResponse(
     });
 }
 
-function photoMutationStatus(reason: PhotoMutationError["reason"]): number {
-    return Match.value(reason).pipe(
-        Match.when("Unauthorized", () => 401),
-        Match.when("TooLarge", () => 413),
-        Match.whenOr("InvalidKey", "InvalidImage", () => 400),
-        Match.whenOr("Collision", "OperationConflict", () => 409),
-        Match.orElse(() => 503),
-    );
-}
+/** Each failure code's HTTP status; a new code fails to compile until it has one. */
+const PHOTO_MUTATION_STATUS: Readonly<Record<PhotoMutationError["reason"], number>> = {
+    Unauthorized: 401,
+    TooLarge: 413,
+    InvalidKey: 400,
+    InvalidImage: 400,
+    Collision: 409,
+    OperationConflict: 409,
+    Unavailable: 503,
+    Uncertain: 503,
+    Partial: 503,
+};
+
+const CONTENT_WRITE_STATUS: Readonly<Record<ContentWriteError["kind"], number>> = {
+    conflict: 409,
+    validation: 422,
+    capacity: 422,
+    unavailable: 503,
+};
+
+const NOTE_SUBMISSION_STATUS: Readonly<Record<NoteSubmissionError["reason"], number>> = {
+    invalid: 400,
+    forbidden: 403,
+    throttled: 429,
+    unavailable: 503,
+};
+
+const CONTENT_MIGRATION_STATUS: Readonly<Record<ContentMigrationFailure["reason"], number>> = {
+    unavailable: 503,
+    invalid: 400,
+    conflict: 409,
+    "not-prepared": 409,
+    fenced: 409,
+};
 
 export function errorResponse(error: HttpFailure): Response {
     return Match.valueTags(error, {
@@ -85,42 +116,40 @@ export function errorResponse(error: HttpFailure): Response {
         ContentWriteError: (failure) =>
             jsonResponse(
                 Struct.pick(failure, ["_tag", "kind"]),
-                Match.value(failure.kind).pipe(
-                    Match.when("conflict", () => 409),
-                    Match.when("unavailable", () => 503),
-                    Match.orElse(() => 422),
-                ),
-                { "cache-control": "no-store" },
+                CONTENT_WRITE_STATUS[failure.kind],
+                {
+                    "cache-control": "no-store",
+                },
             ),
         NoteSubmissionError: (failure) =>
             jsonResponse(
                 Struct.pick(failure, ["_tag", "reason"]),
-                Match.value(failure.reason).pipe(
-                    Match.when("invalid", () => 400),
-                    Match.when("forbidden", () => 403),
-                    Match.when("throttled", () => 429),
-                    Match.orElse(() => 503),
-                ),
+                NOTE_SUBMISSION_STATUS[failure.reason],
                 { "cache-control": "no-store" },
             ),
         PhotoMutationError: (failure) =>
             jsonResponse(
                 Struct.pick(failure, ["_tag", "reason", "outcome"]),
-                photoMutationStatus(failure.reason),
+                PHOTO_MUTATION_STATUS[failure.reason],
                 { "cache-control": "no-store" },
             ),
         ContentMigrationFailure: (failure) =>
             jsonResponse(
                 Struct.pick(failure, ["_tag", "reason"]),
-                Match.value(failure.reason).pipe(
-                    Match.when("unavailable", () => 503),
-                    Match.when("invalid", () => 400),
-                    Match.orElse(() => 409),
-                ),
+                CONTENT_MIGRATION_STATUS[failure.reason],
                 { "cache-control": "no-store" },
             ),
     });
 }
+
+/** Streamed body caps: control and note inputs, snapshots, content documents, and photos. */
+const CONTROL_BODY_LIMIT = BodyByteLimit.make(8 * 1024);
+
+const SNAPSHOT_BODY_LIMIT = BodyByteLimit.make(16 * 1024);
+
+const CONTENT_BODY_LIMIT = BodyByteLimit.make(CONTENT_WRITER_BODY_BYTES_MAX);
+
+const PHOTO_BODY_LIMIT = BodyByteLimit.make(32 * 1024 * 1024);
 
 const commandId = Schema.NonEmptyString.check(Schema.isMaxLength(128));
 
@@ -129,12 +158,12 @@ const MigrationPrepare = Schema.Struct({
 });
 
 const MigrationPage = Schema.Struct({
-    take: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 }))),
+    take: Schema.optionalKey(MigrationPageSize),
 });
 
 const MigrationExport = Schema.Struct({
-    after: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
-    take: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 })),
+    after: Revision,
+    take: MigrationPageSize,
 });
 
 function parameter<A, I>(schema: Schema.Codec<A, I>, input: Schema.Json) {
@@ -168,17 +197,15 @@ const RECOGNIZED_PATHS = [
 
 /** Rejects a private request without the writer token, or a note from a disallowed origin. */
 const admitRequest = Effect.fn("Portfolio.admit")(function* (request: Request, path: string) {
-    const env = yield* PortfolioEnvironment;
-    const origin = request.headers.get("origin");
+    const writers = yield* WriterAuthorization;
+    const notes = yield* NotesService;
+
+    if (isPrivatePath(path) && !writers.admits(request)) return yield* new WriterUnauthorized();
 
     if (
-        isPrivatePath(path) &&
-        (env.CONTENT_WRITER_TOKEN.length === 0 ||
-            request.headers.get("authorization") !== `Bearer ${env.CONTENT_WRITER_TOKEN}`)
+        path === "/api/notes" &&
+        Option.isNone(notes.acceptedOrigin(Option.fromNullOr(request.headers.get("origin"))))
     )
-        return yield* new WriterUnauthorized();
-
-    if (path === "/api/notes" && (origin === null || !originAllowed(origin, env.WEBSITE_ORIGIN)))
         return yield* new NoteSubmissionError({ reason: "forbidden" });
 });
 
@@ -211,7 +238,7 @@ const submitNote = Effect.fn("Portfolio.submitNote")(function* (request: Request
     const input = yield* readJsonRequest(
         request,
         RawNoteSubmission.annotate({ parseOptions: { onExcessProperty: "error" } }),
-        8 * 1024,
+        CONTROL_BODY_LIMIT,
     );
 
     const reviewFailure = () => new NoteSubmissionError({ reason: "unavailable" });
@@ -245,11 +272,7 @@ const applyWriterContent = Effect.fn("Portfolio.applyWriterContent")(function* (
     const cms = yield* CmsContentService;
     const id = yield* parameter(commandId, request.headers.get("x-command-id"));
 
-    const action = yield* readJsonRequest(
-        request,
-        ContentWriterAction,
-        CONTENT_WRITER_BODY_BYTES_MAX,
-    );
+    const action = yield* readJsonRequest(request, ContentWriterAction, CONTENT_BODY_LIMIT);
 
     return jsonResponse(yield* cms.apply(action, id), 200, { "cache-control": "no-store" });
 });
@@ -261,7 +284,7 @@ const readPresence = Effect.fn("Portfolio.readPresence")(function* () {
 });
 
 const publishPresence = Effect.fn("Portfolio.publishPresence")(function* (request: Request) {
-    const snapshot = yield* readJsonRequest(request, PresenceSnapshot, 16 * 1024);
+    const snapshot = yield* readJsonRequest(request, PresenceSnapshot, SNAPSHOT_BODY_LIMIT);
 
     return jsonResponse(yield* (yield* PresenceService).publish(snapshot), 200, {
         "cache-control": "no-store",
@@ -269,7 +292,7 @@ const publishPresence = Effect.fn("Portfolio.publishPresence")(function* (reques
 });
 
 const reconcilePhoto = Effect.fn("Portfolio.reconcilePhoto")(function* (request: Request) {
-    const input = yield* readJsonRequest(request, PhotoReconciliationRequest, 8 * 1024);
+    const input = yield* readJsonRequest(request, PhotoReconciliationRequest, CONTROL_BODY_LIMIT);
 
     return jsonResponse(
         yield* (yield* PhotosService).reconcile({ ...input, actor: "owner" }),
@@ -315,7 +338,7 @@ const uploadPhoto = Effect.fn("Portfolio.uploadPhoto")(function* (request: Reque
     const photos = yield* PhotosService;
     const { id, actor, key } = yield* photoMutationTarget(request, url);
     const tag = yield* parameter(PhotoTag, url.searchParams.get("tag"));
-    const bytes = yield* readRequestBody(request, 32 * 1024 * 1024);
+    const bytes = yield* readRequestBody(request, PHOTO_BODY_LIMIT);
 
     const receipt = yield* photos.upload({
         key,
@@ -337,7 +360,7 @@ const migrationStatus = Effect.fn("Portfolio.migrationStatus")(function* () {
 
 const prepareMigration = Effect.fn("Portfolio.prepareMigration")(function* (request: Request) {
     const migration = yield* PortfolioMigration;
-    const input = yield* readJsonRequest(request, MigrationPrepare, 8 * 1024);
+    const input = yield* readJsonRequest(request, MigrationPrepare, CONTROL_BODY_LIMIT);
 
     return jsonResponse(yield* migration.prepare(input.epoch), 200, {
         "cache-control": "no-store",
@@ -348,7 +371,7 @@ const importMigrationPage = Effect.fn("Portfolio.importMigrationPage")(function*
     request: Request,
 ) {
     const migration = yield* PortfolioMigration;
-    const input = yield* readJsonRequest(request, MigrationPage, 8 * 1024);
+    const input = yield* readJsonRequest(request, MigrationPage, CONTROL_BODY_LIMIT);
 
     return jsonResponse(yield* migration.importPage(input.take ?? 100), 200, {
         "cache-control": "no-store",
@@ -359,7 +382,7 @@ const exportMigrationPage = Effect.fn("Portfolio.exportMigrationPage")(function*
     request: Request,
 ) {
     const migration = yield* PortfolioMigration;
-    const input = yield* readJsonRequest(request, MigrationExport, 8 * 1024);
+    const input = yield* readJsonRequest(request, MigrationExport, CONTROL_BODY_LIMIT);
 
     return jsonResponse(yield* migration.exportPage(input.after, input.take), 200, {
         "cache-control": "no-store",
@@ -438,7 +461,7 @@ export const handlePortfolioHttp = Effect.fn("Portfolio.http")(
     },
     (effect, request) =>
         Effect.gen(function* () {
-            const env = yield* PortfolioEnvironment;
+            const notes = yield* NotesService;
 
             const response = yield* effect.pipe(
                 Effect.tapDefect(() => Effect.logError("Portfolio HTTP request failed")),
@@ -454,14 +477,13 @@ export const handlePortfolioHttp = Effect.fn("Portfolio.http")(
                 response.headers.delete("access-control-allow-headers");
             }
 
-            const origin = request.headers.get("origin");
+            const origin =
+                path === "/api/notes"
+                    ? notes.acceptedOrigin(Option.fromNullOr(request.headers.get("origin")))
+                    : Option.none();
 
-            if (
-                path === "/api/notes" &&
-                origin !== null &&
-                originAllowed(origin, env.WEBSITE_ORIGIN)
-            ) {
-                response.headers.set("access-control-allow-origin", origin);
+            if (Option.isSome(origin)) {
+                response.headers.set("access-control-allow-origin", origin.value);
                 response.headers.set("vary", "Origin");
             }
 

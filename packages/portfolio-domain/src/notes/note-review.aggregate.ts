@@ -12,9 +12,15 @@ import { NoteDeleted, RecordNoteDeletion } from "./record-note-deletion.command.
 import { ImportNoteDecision, LegacyNoteDecisionImported } from "./import-note-decision.command.ts";
 import { NoteApprovalPending } from "./note-approval-pending.rejection.ts";
 
+/** `claimed` reserves the note while `ApproveNote` runs; settling ends it either way. */
+export const NoteApproval = Schema.Literals(["none", "claimed", "approved"]);
+
+export type NoteApproval = typeof NoteApproval.Type;
+
+/** Each final decision (`rejected`, `deleted`) is recorded by the flag of the same name. */
 export const NoteReviewState = Schema.Struct({
     queued: Schema.Boolean,
-    approval: Schema.Literals(["none", "claimed", "approved"]),
+    approval: NoteApproval,
     rejected: Schema.Boolean,
     deleted: Schema.Boolean,
 });
@@ -86,9 +92,10 @@ export class NoteReview extends Domain.Aggregate("NoteReview", {
         }),
         ImportNoteDecision: Effect.fn("Portfolio.ImportNoteDecision")(function* (state, command) {
             yield* requirePortfolioActor("migration");
-            const recorded = command.decision === "rejected" ? state.rejected : state.deleted;
 
-            return recorded ? [] : [new LegacyNoteDecisionImported({ decision: command.decision })];
+            return state[command.decision]
+                ? []
+                : [new LegacyNoteDecisionImported({ decision: command.decision })];
         }),
     },
     evolve: {
@@ -100,9 +107,9 @@ export class NoteReview extends Domain.Aggregate("NoteReview", {
         }),
         NoteRejected: (state) => ({ ...state, rejected: true }),
         NoteDeleted: (state) => ({ ...state, deleted: true }),
-        LegacyNoteDecisionImported: (state, event) =>
-            event.decision === "rejected"
-                ? { ...state, rejected: true }
-                : { ...state, deleted: true },
+        LegacyNoteDecisionImported: (state, event): NoteReviewState => ({
+            ...state,
+            [event.decision]: true,
+        }),
     },
 }) {}

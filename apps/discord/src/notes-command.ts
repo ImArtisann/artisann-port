@@ -1,3 +1,4 @@
+import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -9,19 +10,33 @@ import { NoteId } from "@artisann-port/presence/content-writer";
 import { escapeNoteText } from "@artisann-port/presence/notes";
 import { BotConfig } from "./config.ts";
 import { BotContentClient } from "./content-client.ts";
+import type { BotContentClientService } from "./content-client.ts";
 import {
-    asJob,
     authorizeOwner,
     deferredComponentAck,
     deferredEphemeralAck,
     ephemeralResponse,
     PRIVATE_BOT_MESSAGE,
-    queueJob,
+    queueReportedJob,
 } from "./interaction-jobs.ts";
 
 const isNoteId = Schema.is(NoteId);
 
-type NotesAction = "list" | "prev" | "next" | "delete";
+/** What one browser interaction asks to see. */
+type NotesRequest = Data.TaggedEnum<{
+    List: {};
+    Step: { readonly from: NoteId; readonly offset: -1 | 1 };
+    Delete: { readonly id: NoteId };
+}>;
+
+const NotesRequest = Data.taggedEnum<NotesRequest>();
+
+/** The approved notes, the one to show, and an optional notice above it. */
+interface NotesView {
+    readonly notes: readonly VisitorNote[];
+    readonly index: number;
+    readonly notice: string;
+}
 
 /** Stable note ids keep an old browser from deleting a different note after a refresh. */
 const renderNotes = (
@@ -85,76 +100,107 @@ const renderNotes = (
     };
 };
 
+const indexOfNote = (notes: readonly VisitorNote[], id: NoteId): number =>
+    notes.findIndex((note) => note.id === id);
+
+/**
+ * Read the approved notes and apply the request to them: a step moves from the
+ * shown note, and a delete writes first and then reads the notes again.
+ */
+const applyRequestAndLoadView = (client: BotContentClientService, request: NotesRequest) =>
+    Effect.gen(function* () {
+        const notes = (yield* client.loadContent).notes;
+
+        return yield* NotesRequest.$match(request, {
+            List: () => Effect.succeed<NotesView>({ notes, index: 0, notice: "" }),
+            Step: ({ from, offset }) => {
+                const index = indexOfNote(notes, from);
+
+                return Effect.succeed<NotesView>(
+                    index === -1
+                        ? {
+                              notes,
+                              index,
+                              notice: "The notes changed — showing the first approved note.",
+                          }
+                        : { notes, index: index + offset, notice: "" },
+                );
+            },
+            Delete: ({ id }) =>
+                Effect.gen(function* () {
+                    const index = indexOfNote(notes, id);
+                    const outcome = yield* client.deleteNote(id);
+
+                    return {
+                        notes: (yield* client.loadContent).notes,
+                        index,
+                        notice:
+                            outcome === "deleted"
+                                ? `Deleted note ${id}.`
+                                : "That note no longer exists.",
+                    } satisfies NotesView;
+                }),
+        });
+    });
+
+/** Queue the browser update after `ack`, the deferred response this interaction answers with. */
 const notesFlow = Effect.fn("Notes.browserFlow")(function* (
     interaction: Discord.APIInteraction,
-    action: NotesAction,
-    id: Option.Option<string>,
-    component: boolean,
+    request: NotesRequest,
+    ack: Discord.CreateInteractionResponseRequest,
 ) {
     const config = yield* BotConfig;
     const client = yield* BotContentClient;
     const rest = yield* DiscordREST;
-    const reporter = { rest, clientId: config.clientId };
-    yield* queueJob(
-        asJob(
-            reporter,
-            interaction,
-            Effect.gen(function* () {
-                let notes = (yield* client.loadContent).notes;
 
-                let index = Option.match(id, {
-                    onNone: () => 0,
-                    onSome: (selected) => notes.findIndex((note) => note.id === selected),
-                });
+    yield* queueReportedJob(
+        interaction,
+        Effect.gen(function* () {
+            const view = yield* applyRequestAndLoadView(client, request);
 
-                let notice = "";
-
-                if (action === "delete" && Option.isSome(id)) {
-                    const outcome = yield* client.deleteNote(id.value);
-                    notice =
-                        outcome === "deleted"
-                            ? `Deleted note ${id.value}.`
-                            : "That note no longer exists.";
-                    notes = (yield* client.loadContent).notes;
-                } else if (index === -1) {
-                    notice = "The notes changed — showing the first approved note.";
-                } else if (action === "prev" || action === "next") {
-                    index += action === "prev" ? -1 : 1;
-                }
-
-                yield* rest.updateOriginalWebhookMessage(config.clientId, interaction.token, {
-                    payload: renderNotes(notes, index, notice),
-                });
-            }),
-        ),
+            yield* rest.updateOriginalWebhookMessage(config.clientId, interaction.token, {
+                payload: renderNotes(view.notes, view.index, view.notice),
+            });
+        }),
     );
 
-    return component ? deferredComponentAck : deferredEphemeralAck;
+    return ack;
 });
 
 export const browseNotesFlow = (interaction: Discord.APIInteraction) =>
-    notesFlow(interaction, "list", Option.none(), false);
+    notesFlow(interaction, NotesRequest.List(), deferredEphemeralAck);
 
 export const deleteNoteFlow = (interaction: Discord.APIInteraction, id: string) =>
     isNoteId(id)
-        ? notesFlow(interaction, "delete", Option.some(id), false)
+        ? notesFlow(interaction, NotesRequest.Delete({ id }), deferredEphemeralAck)
         : Effect.succeed(ephemeralResponse("That note id is invalid."));
+
+/** The request each `notes:<action>:<id>` button stands for. */
+const COMPONENT_REQUESTS = {
+    prev: (from: NoteId) => NotesRequest.Step({ from, offset: -1 }),
+    next: (from: NoteId) => NotesRequest.Step({ from, offset: 1 }),
+    delete: (id: NoteId) => NotesRequest.Delete({ id }),
+};
+
+const decodeComponentAction = Schema.decodeUnknownOption(
+    Schema.Literals(["prev", "next", "delete"]),
+);
+
+const decodeNoteId = Schema.decodeUnknownOption(NoteId);
 
 export const handleNotesComponent = Effect.gen(function* () {
     if (!(yield* authorizeOwner)) return ephemeralResponse(PRIVATE_BOT_MESSAGE);
     const interaction = yield* Ix.Interaction;
     const data = yield* MessageComponentData;
     const match = /^notes:(prev|next|delete):([a-z0-9-]{1,32})$/u.exec(data.custom_id);
-    const action = match?.[1];
-    const id = match?.[2];
 
-    if (
-        (action !== "prev" && action !== "next" && action !== "delete") ||
-        id === undefined ||
-        !isNoteId(id)
-    ) {
-        return ephemeralResponse("Unknown notes action.");
-    }
+    const request = Option.all({
+        action: decodeComponentAction(match?.[1]),
+        id: decodeNoteId(match?.[2]),
+    });
 
-    return yield* notesFlow(interaction, action, Option.some(id), true);
+    if (Option.isNone(request)) return ephemeralResponse("Unknown notes action.");
+    const { action, id } = request.value;
+
+    return yield* notesFlow(interaction, COMPONENT_REQUESTS[action](id), deferredComponentAck);
 });

@@ -9,14 +9,20 @@ import {
 } from "@artisann-port/assets/urls";
 import type { Html } from "@effect/ui/html";
 
+export interface AssetImageOptions {
+    readonly asset: AssetPath;
+    readonly alt: string;
+    /** The rendered width in CSS pixels; the height follows the asset's aspect ratio. */
+    readonly width: number;
+    readonly className: string;
+    /** The `loading` attribute: `eager` for an image above the fold. */
+    readonly loading: "eager" | "lazy";
+}
+
 /** An image from the assets bucket, resized by Cloudflare when `PUBLIC_ASSETS_TRANSFORM` is on. */
 export const AssetImage = <M>(
     h: Html.H<M>,
-    asset: AssetPath,
-    alt: string,
-    width: number,
-    className: string,
-    eager = false,
+    { asset, alt, width, className, loading }: AssetImageOptions,
 ) => {
     const dimensions = assetDimensions(asset);
     const host = assetHost(import.meta.env.PUBLIC_ASSETS_HOST ?? "") || DEFAULT_ASSETS_HOST;
@@ -30,7 +36,7 @@ export const AssetImage = <M>(
         alt,
         width: String(width),
         height: String(Math.round((width * dimensions.height) / dimensions.width)),
-        loading: eager ? "eager" : "lazy",
+        loading,
         decoding: "async",
         class: className,
         srcset: transform

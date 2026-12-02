@@ -12,7 +12,7 @@ import type * as HttpServerError from "effect/http/HttpServerError";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { document } from "virtual:@effect/ui/document";
-import { classifyDocumentRequest } from "./document-request.ts";
+import { classifyDocumentRequest, type DocumentVary } from "./document-request.ts";
 import type { ApiError } from "./lib/api-client.ts";
 import { NOTES_SETTINGS } from "./lib/notes-settings.ts";
 import { loadSiteContent } from "./lib/site-content.ts";
@@ -47,10 +47,10 @@ const renderPage = Effect.fn("renderPage")(function* (initialContent: SiteConten
     });
 });
 
-const varyHeaders = (vary: Option.Option<string>): Readonly<Record<string, string>> =>
+const varyHeaders = (vary: Option.Option<DocumentVary>): Readonly<Record<string, string>> =>
     Option.match(vary, { onNone: () => ({}), onSome: (value) => ({ vary: value }) });
 
-const notFound = (vary: Option.Option<string>) =>
+const notFound = (vary: Option.Option<DocumentVary>) =>
     HttpServerResponse.text("Not found", {
         status: 404,
         contentType: "text/plain;charset=UTF-8",
@@ -64,11 +64,11 @@ const notFound = (vary: Option.Option<string>) =>
  */
 const respond = (initialContent: Effect.Effect<SiteContent, ApiError>) =>
     Effect.flatMap(HttpServerRequest.HttpServerRequest, (request) => {
-        const { pathname } = new URL(request.originalUrl, "http://localhost");
+        const url = new URL(request.originalUrl, "http://localhost");
 
         if (request.method !== "GET" && request.method !== "HEAD")
             return Effect.succeed(
-                pathname === "/"
+                url.pathname === "/"
                     ? HttpServerResponse.text("Method not allowed", {
                           status: 405,
                           contentType: "text/plain;charset=UTF-8",
@@ -77,17 +77,17 @@ const respond = (initialContent: Effect.Effect<SiteContent, ApiError>) =>
                     : notFound(Option.none()),
             );
 
-        const negotiated = classifyDocumentRequest(pathname, {
+        const negotiated = classifyDocumentRequest(url, {
             accept: Option.fromNullishOr(request.headers.accept),
             destination: Option.fromNullishOr(request.headers["sec-fetch-dest"]),
         });
 
-        if (!negotiated.page)
+        if (negotiated.kind === "resource")
             return Effect.succeed(
                 HttpServerResponse.empty({ status: 404, headers: varyHeaders(negotiated.vary) }),
             );
 
-        return pathname === "/"
+        return url.pathname === "/"
             ? Effect.flatMap(initialContent, renderPage)
             : Effect.succeed(notFound(negotiated.vary));
     });

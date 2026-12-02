@@ -35,14 +35,7 @@ function DialogOverlay({ className, ...props }: DialogPrimitive.Backdrop.Props) 
     );
 }
 
-function DialogContent({
-    className,
-    children,
-    showCloseButton = true,
-    ...props
-}: DialogPrimitive.Popup.Props & {
-    showCloseButton?: boolean;
-}) {
+function DialogContent({ className, children, ...props }: DialogPrimitive.Popup.Props) {
     return (
         <DialogPortal>
             <DialogOverlay />
@@ -55,21 +48,15 @@ function DialogContent({
                 {...props}
             >
                 {children}
-                {showCloseButton && (
-                    <DialogPrimitive.Close
-                        data-slot="dialog-close"
-                        render={
-                            <Button
-                                variant="ghost"
-                                className="absolute top-2 right-2"
-                                size="icon-sm"
-                            />
-                        }
-                    >
-                        <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} />
-                        <span className="sr-only">Close</span>
-                    </DialogPrimitive.Close>
-                )}
+                <DialogPrimitive.Close
+                    data-slot="dialog-close"
+                    render={
+                        <Button variant="ghost" className="absolute top-2 right-2" size="icon-sm" />
+                    }
+                >
+                    <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} />
+                    <span className="sr-only">Close</span>
+                </DialogPrimitive.Close>
             </DialogPrimitive.Popup>
         </DialogPortal>
     );
@@ -85,14 +72,13 @@ function DialogHeader({ className, ...props }: React.ComponentProps<"div">) {
     );
 }
 
+/** `closeLabel` appends an outline button that closes the dialog. */
 function DialogFooter({
     className,
-    showCloseButton = false,
+    closeLabel,
     children,
     ...props
-}: React.ComponentProps<"div"> & {
-    showCloseButton?: boolean;
-}) {
+}: React.ComponentProps<"div"> & { closeLabel?: React.ReactNode }) {
     return (
         <div
             data-slot="dialog-footer"
@@ -100,9 +86,9 @@ function DialogFooter({
             {...props}
         >
             {children}
-            {showCloseButton && (
+            {closeLabel !== undefined && (
                 <DialogPrimitive.Close render={<Button variant="outline" />}>
-                    Close
+                    {closeLabel}
                 </DialogPrimitive.Close>
             )}
         </div>

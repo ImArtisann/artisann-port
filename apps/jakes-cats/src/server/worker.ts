@@ -5,6 +5,7 @@ import { PhotoIndex } from "@artisann-port/cats-domain/photo-index.projection";
 import { Cats } from "@artisann-port/cats-domain/cats.model";
 import { CatsApi } from "@artisann-port/cats-domain/cats.api";
 import { DEFAULT_ASSETS_HOST } from "@artisann-port/assets/config";
+import * as Cause from "effect/Cause";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -19,7 +20,7 @@ import { handleCatsRequest, jsonResponse } from "./http.ts";
 import { authorityMode } from "./hearts-service.ts";
 import { CatsServerLive } from "./layer.ts";
 import { PhotoIndexLive } from "./photo-index.ts";
-import { resolveVisitor } from "./visitor.ts";
+import { readOrMintVisitor } from "./visitor.ts";
 
 const CatsLive = Cats.layer(PhotoIndexLive).pipe(
     Layer.provide(DomainCloudflare.layerDurableObjects()),
@@ -72,7 +73,7 @@ export default class CatsBackend extends Cloudflare.Worker<CatsBackend>()(
                                   jsonResponse({ message: "Hearts unavailable" }, 503),
                               );
 
-                    const visitor = resolveVisitor(request);
+                    const visitor = readOrMintVisitor(request);
 
                     return Option.match(visitor.cookie, {
                         onNone: () => response,
@@ -89,10 +90,17 @@ export default class CatsBackend extends Cloudflare.Worker<CatsBackend>()(
                 return HttpServerResponse.fromWeb(response);
             }).pipe(
                 Effect.provideContext(domain),
-                Effect.catchCause(() =>
-                    Effect.succeed(
-                        HttpServerResponse.fromWeb(
-                            jsonResponse({ message: "Deck unavailable" }, 503),
+                // The cause is logged by tag only: its values could carry a visitor or a payload.
+                Effect.catchCause((cause) =>
+                    Effect.logError("A Cats backend request failed", {
+                        reasons: cause.reasons.map((reason) =>
+                            Cause.isFailReason(reason) ? reason.error._tag : reason._tag,
+                        ),
+                    }).pipe(
+                        Effect.as(
+                            HttpServerResponse.fromWeb(
+                                jsonResponse({ message: "Deck unavailable" }, 503),
+                            ),
                         ),
                     ),
                 ),

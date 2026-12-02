@@ -91,28 +91,40 @@ export function findSongCandidate(presence: DiscordPresence): Option.Option<Song
     return Option.none();
 }
 
+/** Title and artist as Discord sends them, trimmed; a blank value is not a song. */
+const SongText = Schema.Trim.check(Schema.isNonEmpty());
+
+/** A genuine YouTube Music "Listening to" activity that names a title and an artist. */
+const decodeListeningActivity = Schema.decodeUnknownOption(
+    Schema.Struct({
+        name: Schema.Literal(YOUTUBE_MUSIC_ACTIVITY_NAME),
+        type: Schema.Literal(DISCORD_LISTENING_ACTIVITY_TYPE),
+        details: SongText,
+        state: SongText,
+    }),
+);
+
+const decodePlaybackLabel = Schema.decodeUnknownOption(Schema.Literals(["playing", "paused"]));
+
 function songFromActivity(activity: DiscordActivity): Option.Option<SongCandidate> {
-    if (activity.name !== YOUTUBE_MUSIC_ACTIVITY_NAME) return Option.none();
-
-    if (activity.type !== DISCORD_LISTENING_ACTIVITY_TYPE) return Option.none();
-
-    const title = activity.details?.trim() ?? "";
-    const artist = activity.state?.trim() ?? "";
-
-    if (title === "" || artist === "") return Option.none();
-
-    const url = Option.flatMap(Option.fromNullishOr(activity.details_url), (value) =>
-        safeUrl(value, SONG_URL_HOSTS),
+    return Option.all({
+        listening: decodeListeningActivity(activity),
+        url: Option.flatMap(Option.fromNullishOr(activity.details_url), (value) =>
+            safeUrl(value, SONG_URL_HOSTS),
+        ),
+    }).pipe(
+        Option.map(({ listening, url }) => ({
+            song: {
+                title: listening.details,
+                artist: listening.state,
+                url,
+                artworkUrl: Option.getOrNull(
+                    artworkUrl(Option.fromNullishOr(activity.assets?.large_image)),
+                ),
+            },
+            playback: playbackOf(activity),
+        })),
     );
-
-    if (Option.isNone(url)) return Option.none();
-
-    const artwork = artworkUrl(Option.fromNullishOr(activity.assets?.large_image));
-
-    return Option.some({
-        song: { title, artist, url: url.value, artworkUrl: Option.getOrNull(artwork) },
-        playback: isPaused(activity) ? "paused" : "playing",
-    });
 }
 
 /**
@@ -120,14 +132,14 @@ function songFromActivity(activity: DiscordActivity): Option.Option<SongCandidat
  * asset: the rich-presence client sets `small_text` to "Paused" and swaps the
  * icon, so the text is authoritative and the icon name is the fallback.
  */
-function isPaused(activity: DiscordActivity): boolean {
-    const label = activity.assets?.small_text?.trim().toLowerCase();
-
-    if (label === "paused") return true;
-
-    if (label === "playing") return false;
-
-    return (activity.assets?.small_image ?? "").toLowerCase().includes("pause");
+function playbackOf(activity: DiscordActivity): SongCandidate["playback"] {
+    return Option.getOrElse(
+        decodePlaybackLabel(activity.assets?.small_text?.trim().toLowerCase()),
+        () =>
+            (activity.assets?.small_image ?? "").toLowerCase().includes("pause")
+                ? "paused"
+                : "playing",
+    );
 }
 
 /**

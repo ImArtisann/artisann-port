@@ -9,6 +9,7 @@ import { SITE_CONTENT_ID } from "@artisann-port/portfolio-domain/content/site-co
 import {
     ContentState,
     type ContentDecision,
+    type SourcePosition,
 } from "@artisann-port/portfolio-domain/content/content-state";
 import { ImportContent } from "@artisann-port/portfolio-domain/content/import-content.command";
 import { RecordDecisionImport } from "@artisann-port/portfolio-domain/content/import-decisions.command";
@@ -24,6 +25,7 @@ import {
     ContentMigrationRecord,
     ContentMigrationStatus,
     contentMigrationResult,
+    MigrationPageSize,
     sourceSnapshotMatches,
     type ContentMigrationResult,
 } from "./content-migration-source.ts";
@@ -61,15 +63,15 @@ export class PortfolioMigration extends Context.Service<
     PortfolioMigration,
     {
         readonly prepare: (
-            epoch: string,
+            epoch: SourcePosition["epoch"],
         ) => Effect.Effect<PortfolioMigrationStatus, ContentMigrationFailure>;
         readonly importPage: (
-            take: number,
+            take: MigrationPageSize,
         ) => Effect.Effect<PortfolioMigrationStatus, ContentMigrationFailure>;
         readonly status: Effect.Effect<PortfolioMigrationStatus, ContentMigrationFailure>;
         readonly exportPage: (
-            after: number,
-            take: number,
+            after: SourcePosition["sequence"],
+            take: MigrationPageSize,
         ) => Effect.Effect<ContentMigrationPage, ContentMigrationFailure>;
         readonly handoff: Effect.Effect<PortfolioMigrationStatus, ContentMigrationFailure>;
     }
@@ -98,7 +100,7 @@ export class PortfolioMigration extends Context.Service<
         );
 
         const importDecision = Effect.fn("PortfolioMigration.importDecision")(function* (
-            epoch: string,
+            epoch: SourcePosition["epoch"],
             { id, decision }: ContentDecision,
         ) {
             yield* reviews
@@ -114,15 +116,16 @@ export class PortfolioMigration extends Context.Service<
                 );
             const review = yield* reviews.state(id);
 
-            if (!(decision === "rejected" ? review.rejected : review.deleted))
+            // NoteReview records each final decision under a flag of the same name.
+            if (!review[decision])
                 return yield* new ContentMigrationFailure({ reason: "conflict" });
         });
 
         /** One bounded page of the decisions present before capture began. */
         const importDecisionPage = Effect.fn("PortfolioMigration.importDecisionPage")(function* (
-            epoch: string,
+            epoch: SourcePosition["epoch"],
             cursor: Option.Option<string>,
-            take: number,
+            take: MigrationPageSize,
         ) {
             const page = yield* native(ContentDecisionPage, () =>
                 writer.migrationDecisions(Option.getOrNull(cursor), take),
@@ -190,7 +193,7 @@ export class PortfolioMigration extends Context.Service<
         });
 
         const prepare = Effect.fn("PortfolioMigration.prepare")(
-            function* (epoch: string) {
+            function* (epoch: SourcePosition["epoch"]) {
                 const baseline = yield* native(ContentMigrationRecord, () =>
                     writer.migrationPrepare(epoch),
                 );
@@ -216,9 +219,13 @@ export class PortfolioMigration extends Context.Service<
         );
 
         const importPage = Effect.fn("PortfolioMigration.importPage")(
-            function* (take: number) {
-                if (!Number.isSafeInteger(take) || take < 1 || take > 100)
-                    return yield* new ContentMigrationFailure({ reason: "invalid" });
+            function* (take: MigrationPageSize) {
+                yield* Schema.decodeEffect(MigrationPageSize)(take).pipe(
+                    Effect.tapError((error) =>
+                        Effect.logWarning("PortfolioMigration.importPage failed", error._tag),
+                    ),
+                    Effect.mapError(() => new ContentMigrationFailure({ reason: "invalid" })),
+                );
                 const current = yield* status;
 
                 if (current.source.control === null)
@@ -259,8 +266,8 @@ export class PortfolioMigration extends Context.Service<
         );
 
         const exportPage = Effect.fn("PortfolioMigration.exportPage")(function* (
-            after: number,
-            take: number,
+            after: SourcePosition["sequence"],
+            take: MigrationPageSize,
         ) {
             return yield* native(ContentMigrationPage, () => writer.migrationEntries(after, take));
         });

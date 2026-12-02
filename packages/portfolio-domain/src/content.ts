@@ -11,6 +11,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as SchemaTransformation from "effect/SchemaTransformation";
 import { isPublicDnsHostname } from "./project-hosts.ts";
 
 /** Cap for editable list sections; matches Discord's select-menu option limit. */
@@ -65,13 +66,6 @@ function parsesAsHttps(value: string): boolean {
     );
 }
 
-function parsesAsMailto(value: string): boolean {
-    if (!value.startsWith("mailto:")) return false;
-    const address = value.slice("mailto:".length);
-
-    return address !== "" && !/\s/u.test(address);
-}
-
 /**
  * A fully normalized URL: trimmed, at most 200 characters, `https:`, no
  * embedded credentials and no port. The trim is part of the contract — callers
@@ -87,17 +81,14 @@ export const HttpsUrl = Schema.String.check(
 
 export type HttpsUrl = Schema.Schema.Type<typeof HttpsUrl>;
 
-/** {@link HttpsUrl} plus `mailto:` with a non-empty address — social links only. */
-export const LinkUrl = Schema.String.check(
+/** A `mailto:` link whose address is non-empty and has no whitespace. */
+const MailtoUrl = Schema.String.check(
     Schema.isMaxLength(MAX_URL_LENGTH),
-    Schema.makeFilter<string>(
-        (value) =>
-            value === value.trim() && (parsesAsHttps(value) || parsesAsMailto(value))
-                ? undefined
-                : false,
-        { identifier: "Presence.LinkUrl" },
-    ),
+    Schema.isPattern(/^mailto:\S+$/u),
 );
+
+/** {@link HttpsUrl} or a {@link MailtoUrl} — social links only. */
+export const LinkUrl = Schema.Union([HttpsUrl, MailtoUrl]);
 
 export type LinkUrl = Schema.Schema.Type<typeof LinkUrl>;
 
@@ -483,27 +474,26 @@ export const DEFAULT_SITE_CONTENT: SiteContent = {
 };
 
 /**
- * Parse the modal's multi-line "What I use" text into entries. Each non-blank
- * line is one label. Returns `Option.none()` — never a partial list — when the
- * input exceeds the section cap or any label exceeds 60 characters.
+ * The modal's multi-line "What I use" text: each non-blank line, trimmed, is
+ * one label. Decoding fails, never yields a partial list, when the input has
+ * no lines, more than the section cap, or a label over 60 characters.
  */
-export function parseUseLines(text: string): Option.Option<UseItem[]> {
-    const lines = text
-        .split("\n")
-        .map((line) => line.trim())
-        .filter((line) => line !== "");
+const UseLinesFromText = Schema.String.pipe(
+    Schema.decodeTo(
+        Schema.Array(UseItem).check(Schema.isMinLength(1), Schema.isMaxLength(MAX_USE_ITEMS)),
+        SchemaTransformation.transform<ReadonlyArray<UseItem>, string>({
+            decode: (text) =>
+                text
+                    .split("\n")
+                    .map((line) => line.trim())
+                    .filter((line) => line !== "")
+                    .map((label) => ({ label })),
+            encode: formatUseLines,
+        }),
+    ),
+);
 
-    if (lines.length === 0 || lines.length > MAX_USE_ITEMS) return Option.none();
-
-    const items: UseItem[] = [];
-
-    for (const line of lines) {
-        if (line.length > 60) return Option.none();
-        items.push({ label: line });
-    }
-
-    return Option.some(items);
-}
+export const parseUseLines = Schema.decodeOption(UseLinesFromText);
 
 /** The inverse of {@link parseUseLines}: the modal text representation. */
 export function formatUseLines(items: readonly UseItem[]): string {

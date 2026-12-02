@@ -1,5 +1,5 @@
 import { VisitorNote } from "@artisann-port/portfolio-domain/content";
-import type { NoteSubmission } from "@artisann-port/presence/notes";
+import { NoteSubmission } from "@artisann-port/presence/notes";
 import { Command, Component, UiSchema } from "@effect/ui";
 import { Html, HtmlServer } from "@effect/ui/html";
 import { HtmlLocator, HtmlPlay, TestMediaQueries } from "@effect/ui/html/testing";
@@ -7,14 +7,23 @@ import { Locator, Story, TestHost } from "@effect/ui/testing";
 import { Deferred, Effect, Layer, Predicate, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
-import { ApiError, PortfolioHttp } from "../src/lib/api-client.ts";
-import { Notes, PresentComposer, RenderChallenge } from "../src/notes/components/Notes.ts";
+import { requestJson, scriptedHttp, unavailable } from "./scripted-http.ts";
+import {
+    Notes,
+    NotesMessage,
+    PresentComposer,
+    RenderChallenge,
+} from "../src/notes/components/Notes.ts";
 import {
     NotesProvider,
     NotesProviderMessage,
     NotesProviderProps,
     SubmitNote,
 } from "../src/notes/components/NotesProvider.ts";
+
+/** What the challenge mount reports once Turnstile solves `generation`'s challenge. */
+const solved = (generation: number, token: string) =>
+    NotesMessage.ReceivedToken({ generation, token });
 
 const LOCAL_NOTES_KEY = "artisann:visitor-notes";
 
@@ -58,40 +67,32 @@ const withPending = { [LOCAL_NOTES_KEY]: JSON.stringify([pending]) };
 
 type Outcome = "fail" | "accept";
 
-const fakeHttp = (outcomes: Array<Outcome>, submitted: Array<NoteSubmission>) =>
-    Layer.succeed(PortfolioHttp, {
-        content: Effect.die("content is not part of the notes tests"),
-        photos: () => Effect.die("photos are not part of the notes tests"),
-        github: Effect.die("github is not part of the notes tests"),
-        weather: Effect.die("weather is not part of the notes tests"),
-        submitNote: (submission) =>
-            Effect.suspend(() => {
-                submitted.push(submission);
+/** The notes API: each submission is recorded, then answered once `answer` settles. */
+const notesApi = (
+    submitted: Array<NoteSubmission>,
+    answer: (submission: NoteSubmission) => Effect.Effect<Response>,
+) =>
+    scriptedHttp((request) =>
+        request.url === "/api/notes"
+            ? Effect.flatMap(requestJson(NoteSubmission, request), (submission) => {
+                  submitted.push(submission);
 
-                return outcomes.shift() === "accept"
-                    ? Effect.succeed({ status: "pending" as const, id: submission.id })
-                    : Effect.fail(
-                          new ApiError({ operation: "notes", cause: "the scripted note failed" }),
-                      );
-            }),
-    });
+                  return answer(submission);
+              })
+            : Effect.die(`${request.url} is not part of the notes tests`),
+    );
+
+const accepted = (submission: NoteSubmission) =>
+    Response.json({ status: "pending", id: submission.id });
+
+const fakeHttp = (outcomes: Array<Outcome>, submitted: Array<NoteSubmission>) =>
+    notesApi(submitted, (submission) =>
+        Effect.sync(() => (outcomes.shift() === "accept" ? accepted(submission) : unavailable())),
+    );
 
 /** Answers every submission once `gate` is opened, so a submission can be held in flight. */
 const gatedHttp = (gate: Deferred.Deferred<void>, submitted: Array<NoteSubmission>) =>
-    Layer.succeed(PortfolioHttp, {
-        content: Effect.die("content is not part of the notes tests"),
-        photos: () => Effect.die("photos are not part of the notes tests"),
-        github: Effect.die("github is not part of the notes tests"),
-        weather: Effect.die("weather is not part of the notes tests"),
-        submitNote: (submission) =>
-            Effect.suspend(() => {
-                submitted.push(submission);
-
-                return Deferred.await(gate).pipe(
-                    Effect.as({ status: "pending" as const, id: submission.id }),
-                );
-            }),
-    });
+    notesApi(submitted, (submission) => Effect.as(Deferred.await(gate), accepted(submission)));
 
 /** Stands in for the shell: one provider around both placements. */
 const Page = Html.component({
@@ -481,7 +482,7 @@ describe("Notes", () => {
                 const play = yield* HtmlPlay.make(pageWith(["accept"], submitted), props([]));
                 yield* play.click(trigger("desktop"));
                 yield* play.type(HtmlLocator.label("Your note"), "Hello there");
-                yield* play.mounted(challenge, RenderChallenge, { generation: 0, token: "stale" });
+                yield* play.mounted(challenge, RenderChallenge, solved(0, "stale"));
                 yield* play.expect(post).toHaveAttribute("disabled");
                 yield* play.submit(HtmlLocator.label("Your note"));
                 yield* play
@@ -489,7 +490,7 @@ describe("Notes", () => {
                     .toHaveText("Finish the verification first, then send your note.");
                 expect(submitted).toEqual([]);
 
-                yield* play.mounted(challenge, RenderChallenge, { generation: 1, token: "fresh" });
+                yield* play.mounted(challenge, RenderChallenge, solved(1, "fresh"));
                 yield* play.expect(post).toHaveAttribute("disabled", false);
                 yield* play.click(post);
                 expect(submitted.map((submission) => submission.turnstileToken)).toEqual(["fresh"]);
@@ -513,14 +514,14 @@ describe("Notes", () => {
                 yield* play.type(HtmlLocator.label("Name (optional)"), "  Al ");
                 yield* play.type(HtmlLocator.label("Your note"), "Hello there");
                 yield* play.expect(Locator.text("11 / 120")).toExist();
-                yield* play.mounted(challenge, RenderChallenge, { generation: 1, token: "t1" });
+                yield* play.mounted(challenge, RenderChallenge, solved(1, "t1"));
                 yield* play.click(post);
                 yield* play
                     .expect(status)
                     .toHaveText("Sending failed. Your note is still here — please try again.");
                 yield* play.expect(HtmlLocator.label("Your note")).toHaveCount(1);
 
-                yield* play.mounted(challenge, RenderChallenge, { generation: 2, token: "t2" });
+                yield* play.mounted(challenge, RenderChallenge, solved(2, "t2"));
                 yield* play.click(post);
                 yield* play
                     .expect(status)
@@ -556,10 +557,10 @@ describe("Notes", () => {
                 const play = yield* HtmlPlay.make(pageWith(["fail", "fail"], submitted), props([]));
                 yield* play.click(trigger("desktop"));
                 yield* play.type(HtmlLocator.label("Your note"), "Hello there");
-                yield* play.mounted(challenge, RenderChallenge, { generation: 1, token: "t1" });
+                yield* play.mounted(challenge, RenderChallenge, solved(1, "t1"));
                 yield* play.click(post);
                 yield* play.type(HtmlLocator.label("Your note"), "Hello again");
-                yield* play.mounted(challenge, RenderChallenge, { generation: 2, token: "t2" });
+                yield* play.mounted(challenge, RenderChallenge, solved(2, "t2"));
                 yield* play.click(post);
                 const [first, edited] = submitted;
                 expect(edited?.body).toBe("Hello again");
@@ -588,7 +589,7 @@ describe("Notes", () => {
                 const body = HtmlLocator.label("Your note");
                 yield* play.click(trigger("desktop"));
                 yield* play.type(body, "Hello there");
-                yield* play.mounted(challenge, RenderChallenge, { generation: 1, token: "t1" });
+                yield* play.mounted(challenge, RenderChallenge, solved(1, "t1"));
                 yield* play.click(post);
                 yield* play.expect(post).toHaveText("Sending…");
                 yield* play.submit(body);
@@ -596,12 +597,12 @@ describe("Notes", () => {
                 yield* play.click(Locator.attr("aria-label", "Close note dialog"));
                 yield* play.click(trigger("desktop"));
                 yield* play.expect(post).toHaveText("Sending…");
-                yield* play.mounted(challenge, RenderChallenge, { generation: 3, token: "t2" });
+                yield* play.mounted(challenge, RenderChallenge, solved(3, "t2"));
                 yield* play.submit(body);
 
                 yield* TestMediaQueries.set("(min-width: 64rem)", false);
                 yield* play.expectMount(PresentComposer({ placement: "mobile", handover: null }));
-                yield* play.mounted(challenge, RenderChallenge, { generation: 4, token: "t3" });
+                yield* play.mounted(challenge, RenderChallenge, solved(4, "t3"));
                 yield* play.submit(body);
                 expect(submitted).toHaveLength(1);
                 expect(storage.values.get(LOCAL_NOTES_KEY)).toBe("[]");

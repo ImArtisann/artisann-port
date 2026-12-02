@@ -75,14 +75,13 @@ function DrawerHeader({ className, ...props }: React.ComponentProps<"div">) {
     );
 }
 
+/** `closeLabel` appends an outline button that closes the drawer. */
 function DrawerFooter({
     className,
-    showCloseButton = false,
+    closeLabel,
     children,
     ...props
-}: React.ComponentProps<"div"> & {
-    showCloseButton?: boolean;
-}) {
+}: React.ComponentProps<"div"> & { closeLabel?: React.ReactNode }) {
     return (
         <div
             data-slot="drawer-footer"
@@ -90,9 +89,9 @@ function DrawerFooter({
             {...props}
         >
             {children}
-            {showCloseButton && (
+            {closeLabel !== undefined && (
                 <DrawerPrimitive.Close render={<Button variant="outline" />}>
-                    Close
+                    {closeLabel}
                 </DrawerPrimitive.Close>
             )}
         </div>

@@ -22,7 +22,7 @@ import {
 import { PhotoPage, type PhotoTag, type PhotosError } from "@artisann-port/presence/photos";
 import { PresenceSnapshot } from "@artisann-port/presence/schema";
 import { PhotoMutationError } from "@artisann-port/presence/photo-owner-client";
-import { BotConfig } from "./config.ts";
+import { BotConfig, contentWriterToken } from "./config.ts";
 
 export class BotStorageError extends Schema.TaggedError<
     BotStorageError,
@@ -79,73 +79,79 @@ const UploadedPhoto = Schema.Struct({ key: ManagedPhotoKey });
 
 const DeletedPhoto = Schema.Struct({ key: Schema.String, operationId: Schema.String });
 
+/**
+ * Reads a route's own typed refusal from a non-2xx response. `Option.none()`
+ * falls back to the generic unavailable failure.
+ */
+type RefusalReader = (
+    response: HttpClientResponse.HttpClientResponse,
+) => Effect.Effect<Option.Option<ContentWriteError | PhotoWriteError>>;
+
+const contentRefusal: RefusalReader = HttpClientResponse.matchStatus({
+    413: () => Effect.succeedSome(new ContentWriteError({ kind: "capacity" })),
+    orElse: (response) =>
+        HttpClientResponse.schemaBodyJson(ContentWriteError)(response).pipe(Effect.option),
+});
+
+const isPhotoWriteReason = Schema.is(PhotoWriteError.fields.reason);
+
+const photoRefusal: RefusalReader = HttpClientResponse.matchStatus({
+    413: () => Effect.succeedSome(new PhotoWriteError({ reason: "TooLarge" })),
+    orElse: (response) =>
+        HttpClientResponse.schemaBodyJson(PhotoMutationError)(response).pipe(
+            Effect.option,
+            Effect.map(
+                Option.flatMap((failure) =>
+                    isPhotoWriteReason(failure.reason)
+                        ? Option.some(new PhotoWriteError({ reason: failure.reason }))
+                        : Option.none(),
+                ),
+            ),
+        ),
+});
+
+/** Presence routes define no typed refusal of their own. */
+const noRefusal: RefusalReader = () => Effect.succeedNone;
+
 export class BotPortfolioClient extends Context.Service<
     BotPortfolioClient,
     BotPortfolioClientService
 >()("Discord.PortfolioClient") {
     static readonly make = Effect.gen(function* () {
         const config = yield* BotConfig;
+        const writerToken = yield* contentWriterToken;
         const client = yield* HttpClient.HttpClient;
         const base = new URL(config.portfolioApiUrl);
         const endpoint = (path: string) => new URL(path, base).href;
         const unavailable = () => new ApiUnavailable({ operation: "portfolio.request" });
 
         const auth = (request: HttpClientRequest.HttpClientRequest) =>
-            request.pipe(
-                HttpClientRequest.bearerToken(config.contentWriterToken),
-                HttpClientRequest.acceptJson,
-            );
+            request.pipe(HttpClientRequest.bearerToken(writerToken), HttpClientRequest.acceptJson);
 
         const execute = Effect.fn("BotPortfolio.request")(function* (
             request: HttpClientRequest.HttpClientRequest,
-            scope: "content" | "photo" | "presence",
+            readRefusal: RefusalReader,
         ) {
             const response = yield* client.execute(request).pipe(Effect.mapError(unavailable));
+            const unauthorized = () => Effect.fail(new WriterUnauthorized());
 
-            if (response.status === 401 || response.status === 403)
-                return yield* new WriterUnauthorized();
-
-            if (response.status < 200 || response.status >= 300) {
-                if (scope === "content") {
-                    if (response.status === 413)
-                        return yield* new ContentWriteError({ kind: "capacity" });
-
-                    const failure = yield* HttpClientResponse.schemaBodyJson(ContentWriteError)(
-                        response,
-                    ).pipe(Effect.option);
-
-                    if (Option.isSome(failure)) return yield* failure.value;
-                }
-
-                if (scope === "photo") {
-                    if (response.status === 413)
-                        return yield* new PhotoWriteError({ reason: "TooLarge" });
-
-                    const failure = yield* HttpClientResponse.schemaBodyJson(PhotoMutationError)(
-                        response,
-                    ).pipe(Effect.option);
-
-                    if (
-                        Option.isSome(failure) &&
-                        (failure.value.reason === "InvalidKey" ||
-                            failure.value.reason === "InvalidImage" ||
-                            failure.value.reason === "TooLarge")
-                    )
-                        return yield* new PhotoWriteError({ reason: failure.value.reason });
-                }
-
-                return yield* unavailable();
-            }
-
-            return response;
+            return yield* HttpClientResponse.matchStatus(response, {
+                "2xx": (ok) => Effect.succeed(ok),
+                401: unauthorized,
+                403: unauthorized,
+                orElse: (refused) =>
+                    Effect.flatMap(readRefusal(refused), (refusal) =>
+                        Effect.fail(Option.getOrElse(refusal, unavailable)),
+                    ),
+            });
         });
 
         const decode = <A, I>(
             request: HttpClientRequest.HttpClientRequest,
             schema: Schema.Codec<A, I>,
-            scope: "content" | "photo" | "presence",
+            readRefusal: RefusalReader,
         ) =>
-            execute(request, scope).pipe(
+            execute(request, readRefusal).pipe(
                 Effect.flatMap(HttpClientResponse.schemaBodyJson(schema)),
                 Effect.mapError((error) =>
                     Schema.is(ContentWriteError)(error) ||
@@ -163,7 +169,7 @@ export class BotPortfolioClient extends Context.Service<
         const contentState = decode(
             auth(HttpClientRequest.get(contentUrl)),
             ContentWriterState,
-            "content",
+            contentRefusal,
         );
 
         const applyContent = Effect.fn("BotPortfolio.applyContent")(function* (
@@ -178,7 +184,7 @@ export class BotPortfolioClient extends Context.Service<
                 action,
             ).pipe(Effect.mapError(unavailable));
 
-            return yield* decode(request, ContentWriterResult, "content");
+            return yield* decode(request, ContentWriterResult, contentRefusal);
         });
 
         const photoPage = Effect.fn("BotPortfolio.photoPage")(function* (
@@ -195,7 +201,7 @@ export class BotPortfolioClient extends Context.Service<
                     ? request
                     : HttpClientRequest.setUrlParam(request, "cursor", cursor),
                 PhotoPage,
-                "photo",
+                photoRefusal,
             );
         });
 
@@ -214,7 +220,7 @@ export class BotPortfolioClient extends Context.Service<
                 HttpClientRequest.bodyUint8Array(bytes, "image/webp"),
             );
 
-            return (yield* decode(request, UploadedPhoto, "photo")).key;
+            return (yield* decode(request, UploadedPhoto, photoRefusal)).key;
         });
 
         const deletePhoto = Effect.fn("BotPortfolio.deletePhoto")(function* (
@@ -231,13 +237,13 @@ export class BotPortfolioClient extends Context.Service<
                 HttpClientRequest.setHeader("if-match", etag),
             );
 
-            yield* decode(request, DeletedPhoto, "photo");
+            yield* decode(request, DeletedPhoto, photoRefusal);
         });
 
         const presence = decode(
             auth(HttpClientRequest.get(presenceUrl)),
             PresenceSnapshot,
-            "presence",
+            noRefusal,
         );
 
         const publishPresence = Effect.fn("BotPortfolio.publishPresence")(function* (
@@ -248,7 +254,7 @@ export class BotPortfolioClient extends Context.Service<
                 snapshot,
             ).pipe(Effect.mapError(unavailable));
 
-            return yield* decode(request, PresenceSnapshot, "presence");
+            return yield* decode(request, PresenceSnapshot, noRefusal);
         });
 
         return BotPortfolioClient.of({

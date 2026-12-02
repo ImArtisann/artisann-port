@@ -28,7 +28,7 @@ import {
     PendingInteractionJob,
     queueJob,
 } from "../src/interaction-jobs.ts";
-import { BotConfig } from "../src/config.ts";
+import { AssetsHost, BotConfig, PortfolioApiOrigin } from "../src/config.ts";
 import type { BotConfigService } from "../src/config.ts";
 import { BotPhotoClient } from "../src/photo-client.ts";
 import type { BotPhotoClientService } from "../src/photo-client.ts";
@@ -42,6 +42,7 @@ import {
     renderGallery,
 } from "../src/photos.ts";
 import type { Photo } from "@artisann-port/presence/photos";
+import { ApplicationId, ChannelId, GuildId, UserId, WebhookId } from "../src/discord-schema.ts";
 
 class AckRefused extends Schema.TaggedError<AckRefused, { readonly brand: unique symbol }>()(
     "Test.AckRefused",
@@ -302,13 +303,13 @@ describe("stateless gallery identity", () => {
     });
 });
 
-const PHOTO_CLIENT_ID = "111111111111111111";
+const PHOTO_CLIENT_ID = ApplicationId.make("111111111111111111");
 
-const PHOTO_SERVER_ID = "222222222222222222";
+const PHOTO_SERVER_ID = GuildId.make("222222222222222222");
 
-const PHOTO_OWNER_ID = "333333333333333333";
+const PHOTO_OWNER_ID = UserId.make("333333333333333333");
 
-const PHOTO_CHANNEL_ID = "444444444444444444";
+const PHOTO_CHANNEL_ID = ChannelId.make("444444444444444444");
 
 const PHOTO_INTERACTION_ID = "999999999999999999";
 
@@ -400,16 +401,13 @@ const makePhotoStorage = (state: PhotoStorageState): BotPhotoClientService => ({
 });
 
 const photoConfig = (): BotConfigService => ({
-    token: Redacted.make("bot-token"),
     clientId: PHOTO_CLIENT_ID,
     serverId: PHOTO_SERVER_ID,
     userId: PHOTO_OWNER_ID,
     notesChannelId: PHOTO_CHANNEL_ID,
-    notesWebhookId: "555555555555555555",
-    notesWebhookUrl: Redacted.make("https://discord.com/api/webhooks/555555555555555555/test"),
-    portfolioApiUrl: "https://presence.artisann.dev",
-    contentWriterToken: Redacted.make("writer-token"),
-    assetsHost: "assets.example.com",
+    notesWebhookId: WebhookId.make("555555555555555555"),
+    portfolioApiUrl: PortfolioApiOrigin.make("https://presence.artisann.dev"),
+    assetsHost: AssetsHost.make("assets.example.com"),
 });
 
 /**

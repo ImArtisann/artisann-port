@@ -31,14 +31,13 @@ import { BotConfig } from "./config.ts";
 import { BotPhotoClient, type BotPhotoClientService } from "./photo-client.ts";
 import type { BotStorageError } from "./portfolio-client.ts";
 import {
-    asJob,
     authorizeOwner,
     deferredComponentAck,
     deferredEphemeralAck,
     describeError,
     ephemeralResponse,
     PRIVATE_BOT_MESSAGE,
-    queueJob,
+    queueReportedJob,
 } from "./interaction-jobs.ts";
 
 /** Hard upload cap, enforced on the declared size and the actual bytes. */
@@ -176,6 +175,21 @@ export interface NormalizedImage {
     readonly height: number;
 }
 
+/**
+ * Whether decoder metadata names an accepted upload format: JPEG, PNG, WebP,
+ * or AVIF, which sharp reports as HEIF with AV1 compression.
+ */
+const isAcceptedFormat = Schema.is(
+    Schema.Union([
+        Schema.Struct({ format: Schema.Literals(["jpeg", "png", "webp"]) }),
+        Schema.Struct({
+            format: Schema.Literal("heif"),
+            compression: Schema.Literal("av1"),
+            mediaType: Schema.Literal("image/avif"),
+        }),
+    ]),
+);
+
 const decodeStillImage = (input: Buffer): Promise<NormalizedImage> =>
     sharp(input, {
         failOn: "warning",
@@ -183,15 +197,7 @@ const decodeStillImage = (input: Buffer): Promise<NormalizedImage> =>
     })
         .metadata()
         .then((metadata) => {
-            const formatAllowed =
-                metadata.format === "jpeg" ||
-                metadata.format === "png" ||
-                metadata.format === "webp" ||
-                (metadata.format === "heif" &&
-                    metadata.compression === "av1" &&
-                    metadata.mediaType === "image/avif");
-
-            if (!formatAllowed) {
+            if (!isAcceptedFormat(metadata)) {
                 throw new Error("only JPEG, PNG, WebP and AVIF images are accepted");
             }
 
@@ -546,32 +552,29 @@ export const uploadPhotoFlow = Effect.fn("Photos.uploadFlow")(function* (
     }
 
     const interactionId = interaction.id;
-    yield* queueJob(
-        asJob(
-            reporter,
-            interaction,
-            Effect.gen(function* () {
-                const bytes = yield* downloadAttachment(client, url.value);
-                const normalized = yield* normalizer.normalize(bytes);
-                const key = yield* photoClient.putPhoto(tag, interactionId, normalized.bytes);
-                const publicUrlOption = photoUrl(key, config.assetsHost);
+    yield* queueReportedJob(
+        interaction,
+        Effect.gen(function* () {
+            const bytes = yield* downloadAttachment(client, url.value);
+            const normalized = yield* normalizer.normalize(bytes);
+            const key = yield* photoClient.putPhoto(tag, interactionId, normalized.bytes);
+            const publicUrlOption = photoUrl(key, config.assetsHost);
 
-                if (Option.isNone(publicUrlOption)) {
-                    return yield* new AttachmentError({
-                        message: "The configured assets host is invalid.",
-                        cause: undefined,
-                    });
-                }
-
-                const publicUrl = publicUrlOption.value;
-
-                yield* patchGallery(reporter, interaction, {
-                    content: Option.some(`Uploaded a ${tag} photo: ${publicUrl}`),
-                    embeds: [{ image: { url: publicUrl } }],
-                    components: [],
+            if (Option.isNone(publicUrlOption)) {
+                return yield* new AttachmentError({
+                    message: "The configured assets host is invalid.",
+                    cause: undefined,
                 });
-            }),
-        ),
+            }
+
+            const publicUrl = publicUrlOption.value;
+
+            yield* patchGallery(reporter, interaction, {
+                content: Option.some(`Uploaded a ${tag} photo: ${publicUrl}`),
+                embeds: [{ image: { url: publicUrl } }],
+                components: [],
+            });
+        }),
     );
 
     return deferredEphemeralAck;
@@ -590,19 +593,16 @@ export const browsePhotosFlow = Effect.fn("Photos.browseFlow")(function* (
     const rest = yield* DiscordREST;
     const reporter: Reporter = { rest, clientId: config.clientId };
 
-    yield* queueJob(
-        asJob(
-            reporter,
-            interaction,
-            Effect.gen(function* () {
-                const photos = yield* photoClient.listPhotos(tag);
-                yield* patchGallery(
-                    reporter,
-                    interaction,
-                    renderGallery(tag, photos, Option.none(), Option.none()),
-                );
-            }),
-        ),
+    yield* queueReportedJob(
+        interaction,
+        Effect.gen(function* () {
+            const photos = yield* photoClient.listPhotos(tag);
+            yield* patchGallery(
+                reporter,
+                interaction,
+                renderGallery(tag, photos, Option.none(), Option.none()),
+            );
+        }),
     );
 
     return deferredEphemeralAck;
@@ -774,9 +774,9 @@ export const handlePhotosComponent = Effect.gen(function* () {
         yield* patchGallery(reporter, interaction, payload);
     });
 
-    // Failures fall through to `asJob`, which reports them by editing the
+    // Failures fall through to `queueReportedJob`, which reports them by editing the
     // deferred response — a silent gallery is never left behind.
-    yield* queueJob(asJob(reporter, interaction, job));
+    yield* queueReportedJob(interaction, job);
 
     return deferredComponentAck;
 });

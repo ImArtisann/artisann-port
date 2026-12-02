@@ -4,7 +4,7 @@ import { Mount } from "@effect/ui";
 import type { Html } from "@effect/ui/html";
 import * as Option from "effect/Option";
 import { TrackSwipes } from "../gestures.ts";
-import { STAMP_ROTATE_DEG, type SwipeDirection } from "../swipe.ts";
+import { STAMP_ROTATE_DEG, SWIPES, type SwipeDirection } from "../swipe.ts";
 
 /** What the deck reports: a photo that failed to load, and a swipe from a drag or a key. */
 export interface DeckMessages<M> {
@@ -12,14 +12,15 @@ export interface DeckMessages<M> {
     readonly swiped: (direction: SwipeDirection) => M;
 }
 
+/** A card's photo, loaded `eager` on top and `lazy` behind; a photo that failed says so. */
 const CardFace = <M>(
     h: Html.H<M>,
     photo: DeckPhoto,
-    failed: boolean,
-    eager: boolean,
+    loading: "eager" | "lazy",
+    failedImages: ReadonlyArray<string>,
     messages: DeckMessages<M>,
 ) =>
-    failed
+    failedImages.includes(photo.key)
         ? h.div
               .class("bg-card text-pass flex size-full items-center justify-center")
               .children(h.p.class("text-sm").children("Photo unavailable"))
@@ -27,25 +28,28 @@ const CardFace = <M>(
               .attrs({
                   src: photo.url,
                   alt: "A cat",
-                  loading: eager ? "eager" : "lazy",
+                  loading,
                   decoding: "async",
                   draggable: "false",
                   class: "size-full object-cover select-none",
               })
               .on("error", messages.failedImage(photo.key));
 
-const Stamp = <M>(h: Html.H<M>, stamp: "like" | "skip") =>
+const STAMP_LOOKS = {
+    right: "border-heart text-heart pointer-events-none absolute top-5 left-4 rounded-lg border-4 px-3 py-1 text-4xl font-black tracking-widest uppercase",
+    left: "border-pass text-pass pointer-events-none absolute top-5 right-4 rounded-lg border-4 px-3 py-1 text-4xl font-black tracking-widest uppercase",
+} satisfies Record<SwipeDirection, string>;
+
+/** The stamp a drag toward `direction` fades in; hidden until then. */
+const Stamp = <M>(h: Html.H<M>, direction: SwipeDirection) =>
     h.span
         .attrs({
-            "data-stamp": stamp,
+            "data-stamp": SWIPES[direction].stamp,
             "aria-hidden": "true",
-            style: `opacity: 0; transform: rotate(${stamp === "like" ? STAMP_ROTATE_DEG : -STAMP_ROTATE_DEG}deg)`,
-            class:
-                stamp === "like"
-                    ? "border-heart text-heart pointer-events-none absolute top-5 left-4 rounded-lg border-4 px-3 py-1 text-4xl font-black tracking-widest uppercase"
-                    : "border-pass text-pass pointer-events-none absolute top-5 right-4 rounded-lg border-4 px-3 py-1 text-4xl font-black tracking-widest uppercase",
+            style: `opacity: 0; transform: rotate(${SWIPES[direction].sign * STAMP_ROTATE_DEG}deg)`,
+            class: STAMP_LOOKS[direction],
         })
-        .children(stamp === "like" ? "LIKE" : "SKIP");
+        .children(SWIPES[direction].stamp.toUpperCase());
 
 /**
  * The card on top of the deck, which tracks drags and arrow keys, and the next card behind it.
@@ -78,15 +82,7 @@ export const Deck = <M>(
                             "aria-hidden": "true",
                             class: "border-line bg-card absolute inset-0 scale-95 overflow-hidden rounded-3xl border",
                         })
-                        .children(
-                            CardFace(
-                                h,
-                                next,
-                                deck.failedImages.includes(next.key),
-                                false,
-                                messages,
-                            ),
-                        ),
+                        .children(CardFace(h, next, "lazy", deck.failedImages, messages)),
             }),
             h.div
                 .key(`current-${deck.photo.key}-${deck.turn}`)
@@ -97,13 +93,7 @@ export const Deck = <M>(
                 })
                 .onMount(TrackSwipes().pipe(Mount.map(messages.swiped)))
                 .children(
-                    CardFace(
-                        h,
-                        deck.photo,
-                        deck.failedImages.includes(deck.photo.key),
-                        true,
-                        messages,
-                    ),
+                    CardFace(h, deck.photo, "eager", deck.failedImages, messages),
                     h.div.class(
                         "pointer-events-none absolute inset-x-0 bottom-0 h-32 bg-linear-to-t from-black/60 to-transparent",
                     ),
@@ -120,7 +110,7 @@ export const Deck = <M>(
                                 })
                                 .children("Comments"),
                     }),
-                    Stamp(h, "like"),
-                    Stamp(h, "skip"),
+                    Stamp(h, "right"),
+                    Stamp(h, "left"),
                 ),
         );

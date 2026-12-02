@@ -26,5 +26,5 @@ export const presenceOf = (result: AsyncResult.AsyncResult<PresenceState>): Pres
     if (!AsyncResult.isFailure(result)) return INITIAL_PRESENCE;
     const snapshot = Option.flatMapNullishOr(latestValue(result), (state) => state.snapshot);
 
-    return { snapshot: Option.getOrNull(snapshot), settled: true, failed: true };
+    return { snapshot: Option.getOrNull(snapshot), connection: "failed" };
 };

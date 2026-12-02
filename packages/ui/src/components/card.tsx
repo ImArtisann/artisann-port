@@ -1,24 +1,54 @@
 import * as React from "react";
+import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "@artisann-port/ui/lib/utils";
+
+const cardVariants = cva(
+    "group/card flex min-w-0 flex-col gap-(--card-spacing) rounded-xl py-(--card-spacing) text-sm [--card-spacing:--spacing(6)] has-[>img:first-child]:pt-0 data-[size=sm]:[--card-spacing:--spacing(4)] *:[img:first-child]:rounded-t-xl *:[img:last-child]:rounded-b-xl",
+    {
+        variants: {
+            variant: {
+                default: "bg-card text-card-foreground inset-ring inset-ring-border",
+                note: "bg-note text-note-foreground [--card-spacing:--spacing(5)]",
+            },
+        },
+        defaultVariants: {
+            variant: "default",
+        },
+    },
+);
+
+const cardTitleVariants = cva(
+    "font-heading group-data-[variant=note]/card:text-xl group-data-[variant=note]/card:leading-[1.3]",
+    {
+        variants: {
+            tone: {
+                title: "text-title font-semibold tracking-[-0.02em]",
+                heading: "text-heading font-semibold",
+                label: "text-caption text-muted-foreground",
+            },
+        },
+        defaultVariants: {
+            tone: "title",
+        },
+    },
+);
 
 function Card({
     className,
     size = "default",
     variant = "default",
     ...props
-}: React.ComponentProps<"div"> & { size?: "default" | "sm"; variant?: "default" | "note" }) {
+}: React.ComponentProps<"div"> &
+    VariantProps<typeof cardVariants> & {
+        /** `sm` tightens the card's spacing through its `data-size` attribute. */
+        size?: "default" | "sm";
+    }) {
     return (
         <div
             data-slot="card"
             data-size={size}
             data-variant={variant}
-            className={cn(
-                "group/card flex min-w-0 flex-col gap-(--card-spacing) rounded-xl py-(--card-spacing) text-sm [--card-spacing:--spacing(6)] has-[>img:first-child]:pt-0 data-[size=sm]:[--card-spacing:--spacing(4)] *:[img:first-child]:rounded-t-xl *:[img:last-child]:rounded-b-xl",
-                variant === "note"
-                    ? "bg-note text-note-foreground [--card-spacing:--spacing(5)]"
-                    : "bg-card text-card-foreground inset-ring inset-ring-border",
-                className,
-            )}
+            className={cn(cardVariants({ variant, className }))}
             {...props}
         />
     );
@@ -41,18 +71,11 @@ function CardTitle({
     className,
     tone = "title",
     ...props
-}: React.ComponentProps<"div"> & { tone?: "title" | "heading" | "label" }) {
+}: React.ComponentProps<"div"> & VariantProps<typeof cardTitleVariants>) {
     return (
         <div
             data-slot="card-title"
-            className={cn(
-                "font-heading",
-                tone === "title" && "text-title font-semibold tracking-[-0.02em]",
-                tone === "heading" && "text-heading font-semibold",
-                tone === "label" && "text-caption text-muted-foreground",
-                "group-data-[variant=note]/card:text-xl group-data-[variant=note]/card:leading-[1.3]",
-                className,
-            )}
+            className={cn(cardTitleVariants({ tone, className }))}
             {...props}
         />
     );

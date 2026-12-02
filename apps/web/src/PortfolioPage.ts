@@ -34,7 +34,6 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { PublishedContentFeed } from "./content/services/PublishedContentFeed.ts";
 import { Gallery } from "./gallery/components/Gallery.ts";
-import { PortfolioHttp } from "./lib/api-client.ts";
 import { Notes } from "./notes/components/Notes.ts";
 import { NotesProvider, SubmitNote } from "./notes/components/NotesProvider.ts";
 import { GithubWidget } from "./widgets/components/GithubWidget.ts";
@@ -84,6 +83,9 @@ export const Theme = Schema.Literals(["dark", "light"]);
 
 export type Theme = typeof Theme.Type;
 
+/** The browser chrome colour behind each theme, for `<meta name="theme-color">`. */
+const THEME_COLORS: Record<Theme, string> = { dark: "#111214", light: "#F5F6F7" };
+
 export const PortfolioPageProps = Schema.Struct({
     /** The content the page was rendered with, shown until a newer reading arrives. */
     initialContent: SiteContent,
@@ -121,16 +123,15 @@ export const ApplyTheme = Command.make("ApplyTheme", { args: { theme: Theme } },
         document.documentElement.classList.toggle("dark", theme === "dark");
         document
             .querySelector('meta[name="theme-color"]')
-            ?.setAttribute("content", theme === "dark" ? "#111214" : "#F5F6F7");
-
-        try {
-            localStorage.setItem("theme", theme);
-        } catch {
-            // The applied theme still works without persistence.
-        }
-
-        return PortfolioPageMessage.CompletedApplyTheme({ theme });
-    }),
+            ?.setAttribute("content", THEME_COLORS[theme]);
+    }).pipe(
+        Effect.andThen(Effect.try(() => localStorage.setItem("theme", theme))),
+        // The applied theme still works without persistence.
+        Effect.catch((error) =>
+            Effect.logWarning("The theme preference was not stored", { error: error._tag }),
+        ),
+        Effect.as(PortfolioPageMessage.CompletedApplyTheme({ theme })),
+    ),
 );
 
 const PortfolioPageDef = Html.component({
@@ -233,14 +234,13 @@ const portfolioPageView = PortfolioPageDef.view((h, model) => {
                                 .attr("data-design-node", "HBGRh")
                                 .class("size-19 shrink-0 overflow-hidden rounded-xl bg-muted")
                                 .children(
-                                    AssetImage(
-                                        h,
-                                        PROFILE,
-                                        "Artisann's profile picture",
-                                        76,
-                                        "size-full object-cover",
-                                        true,
-                                    ),
+                                    AssetImage(h, {
+                                        asset: PROFILE,
+                                        alt: "Artisann's profile picture",
+                                        width: 76,
+                                        className: "size-full object-cover",
+                                        loading: "eager",
+                                    }),
                                 ),
                             h.div
                                 .attr("data-design-node", "FIClU")
@@ -563,13 +563,13 @@ const portfolioPageView = PortfolioPageDef.view((h, model) => {
                             "flex flex-col gap-5 pt-6 lg:col-start-1 lg:row-start-5 lg:gap-8 lg:self-end lg:pt-0 lg:pr-8",
                         )
                         .children(
-                            AssetImage(
-                                h,
-                                PIXEL_CATS,
-                                "Two pixel-art cats sitting together",
-                                124,
-                                "h-26.5 w-31 object-contain",
-                            ),
+                            AssetImage(h, {
+                                asset: PIXEL_CATS,
+                                alt: "Two pixel-art cats sitting together",
+                                width: 124,
+                                className: "h-26.5 w-31 object-contain",
+                                loading: "lazy",
+                            }),
                             h.section
                                 .attrs({
                                     "aria-labelledby": "contact-heading",
@@ -636,7 +636,7 @@ export const PortfolioPageNoDeps = PortfolioPageDef.make({
 export const PortfolioPage = PortfolioPageNoDeps.pipe(
     Component.provide(
         Layer.mergeAll(GetSiteContent.layer, WatchPublishedContent.layer, SubmitNote.layer).pipe(
-            Layer.provideMerge(Layer.mergeAll(PortfolioHttp.layer(""), PublishedContentFeed.layer)),
+            Layer.provideMerge(PublishedContentFeed.layer),
         ),
     ),
 );

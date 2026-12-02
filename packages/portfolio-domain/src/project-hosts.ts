@@ -1,61 +1,45 @@
-import * as Option from "effect/Option";
+import * as Arr from "effect/Array";
+import * as Schema from "effect/Schema";
+import * as SchemaTransformation from "effect/SchemaTransformation";
 
-/** Canonical public DNS hostname, never an address literal or local/internal name. */
-export function isPublicDnsHostname(host: string): boolean {
-    if (host.length > 253 || host !== host.toLowerCase() || host !== host.trim()) return false;
+/**
+ * Canonical public DNS hostname, never an address literal or local/internal
+ * name: lowercase labels whose last one starts with a letter and is not a
+ * reserved or special-use suffix.
+ */
+export const PublicDnsHostname = Schema.String.check(
+    Schema.isMaxLength(253),
+    Schema.isPattern(
+        /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?!(?:localhost|local|localdomain|internal|lan|home|corp|onion|test|invalid|example|arpa)$)[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/u,
+    ),
+    // The URL parser is the authority on what a browser will treat as this exact host.
+    Schema.makeFilter<string>((host) => URL.parse(`https://${host}`)?.hostname === host, {
+        identifier: "Presence.PublicDnsHostname",
+    }),
+).pipe(Schema.brand("PublicDnsHostname"));
 
-    if (
-        !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(
-            host,
-        )
-    )
-        return false;
-    const suffix = host.slice(host.lastIndexOf(".") + 1);
+export type PublicDnsHostname = typeof PublicDnsHostname.Type;
 
-    if (
-        [
-            "localhost",
-            "local",
-            "localdomain",
-            "internal",
-            "lan",
-            "home",
-            "corp",
-            "onion",
-            "test",
-            "invalid",
-            "example",
-            "arpa",
-        ].includes(suffix)
-    )
-        return false;
+export const isPublicDnsHostname = Schema.is(PublicDnsHostname);
 
-    try {
-        const url = new URL(`https://${host}`);
+/**
+ * Discord's optional multiline field: one host per line, trimmed, lowercased
+ * and deduplicated. Blank input explicitly clears approval.
+ */
+const OgImageHostsFromText = Schema.String.pipe(
+    Schema.decodeTo(
+        Schema.Array(PublicDnsHostname).check(Schema.isMaxLength(8)),
+        SchemaTransformation.transform<ReadonlyArray<string>, string>({
+            decode: (text) =>
+                Arr.dedupe(
+                    text
+                        .split(/\r?\n/u)
+                        .map((line) => line.trim().toLowerCase())
+                        .filter((host) => host !== ""),
+                ),
+            encode: (hosts) => hosts.join("\n"),
+        }),
+    ),
+);
 
-        return (
-            url.hostname === host && url.port === "" && url.username === "" && url.password === ""
-        );
-    } catch {
-        return false;
-    }
-}
-
-/** Discord's optional multiline field; blank input explicitly clears approval. */
-export function parseOgImageHosts(input: string): Option.Option<string[]> {
-    const hosts: string[] = [];
-
-    for (const line of input.split(/\r?\n/u)) {
-        const host = line.trim().toLowerCase();
-
-        if (host === "") continue;
-
-        if (!isPublicDnsHostname(host)) return Option.none();
-
-        if (!hosts.includes(host)) hosts.push(host);
-
-        if (hosts.length > 8) return Option.none();
-    }
-
-    return Option.some(hosts);
-}
+export const parseOgImageHosts = Schema.decodeOption(OgImageHostsFromText);

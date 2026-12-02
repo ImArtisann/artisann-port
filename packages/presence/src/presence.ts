@@ -7,11 +7,28 @@
  * the bot leaves the stored snapshot untouched, so a Gateway outage or a
  * Discord client going offline can never erase the last song.
  */
+import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Option from "effect/Option";
 import { PRESENCE_STALE_AFTER_MS } from "./config.ts";
 import { findSongCandidate, presenceStatus } from "./activity.ts";
 import type { DiscordPresence } from "./activity.ts";
-import type { PresencePlayback, PresenceSnapshot } from "./schema.ts";
+import type { PresenceSnapshot, PresenceSong } from "./schema.ts";
+
+const STALE_AFTER = Duration.millis(PRESENCE_STALE_AFTER_MS);
+
+/**
+ * A song kept from an earlier observation is `last-played`; a store that has
+ * never held a song is `none`.
+ */
+function retainedSong(
+    song: Option.Option<PresenceSong>,
+): Pick<PresenceSnapshot, "song" | "playback"> {
+    return Option.match(song, {
+        onNone: () => ({ song: null, playback: "none" }),
+        onSome: (kept) => ({ song: kept, playback: "last-played" }),
+    });
+}
 
 /**
  * Merge a freshly observed presence with the snapshot already stored.
@@ -27,21 +44,14 @@ export function mergePresence(
     presence: DiscordPresence,
     observedAt: Date,
 ): PresenceSnapshot {
-    const candidate = findSongCandidate(presence);
-    const retained = Option.flatMap(previous, (snapshot) => Option.fromNullOr(snapshot.song));
+    const current = Option.getOrElse(findSongCandidate(presence), () =>
+        retainedSong(Option.flatMapNullishOr(previous, (snapshot) => snapshot.song)),
+    );
 
     return {
         status: presenceStatus(presence),
-        song: Option.getOrNull(
-            Option.orElse(
-                Option.map(candidate, ({ song }) => song),
-                () => retained,
-            ),
-        ),
-        playback: Option.match(candidate, {
-            onSome: ({ playback }): PresencePlayback => playback,
-            onNone: () => (Option.isNone(retained) ? "none" : "last-played"),
-        }),
+        song: current.song,
+        playback: current.playback,
         updatedAt: observedAt.toISOString(),
         stale: false,
     };
@@ -55,19 +65,21 @@ export function mergePresence(
  * present a status the bot stopped confirming as if it were live.
  */
 export function withFreshness(snapshot: PresenceSnapshot, now: Date): PresenceSnapshot {
-    const updatedAt = snapshot.updatedAt === null ? null : Date.parse(snapshot.updatedAt);
-
-    const fresh =
-        updatedAt !== null &&
-        !Number.isNaN(updatedAt) &&
-        now.getTime() - updatedAt <= PRESENCE_STALE_AFTER_MS;
+    const fresh = Option.fromNullOr(snapshot.updatedAt).pipe(
+        Option.flatMap((updatedAt) => DateTime.make(updatedAt)),
+        Option.exists((updatedAt) =>
+            Duration.isLessThanOrEqualTo(
+                Duration.millis(now.getTime() - DateTime.toEpochMillis(updatedAt)),
+                STALE_AFTER,
+            ),
+        ),
+    );
 
     if (fresh) return { ...snapshot, stale: false };
 
     return {
         status: null,
-        song: snapshot.song,
-        playback: snapshot.song === null ? "none" : "last-played",
+        ...retainedSong(Option.fromNullOr(snapshot.song)),
         updatedAt: snapshot.updatedAt,
         stale: true,
     };

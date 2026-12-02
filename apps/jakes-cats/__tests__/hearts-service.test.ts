@@ -9,7 +9,7 @@ import { PhotoCountChanged } from "@artisann-port/cats-domain/photo-counts.view"
 import { HeartService } from "../src/server/heart-service.ts";
 import { DeckError, DeckService } from "../src/server/deck-service.ts";
 import { MigrationService } from "../src/server/migration-service.ts";
-import { PHOTO_A, VISITOR_A, VISITOR_B, catsWorld } from "./cats-world.ts";
+import { PHOTO_A, VISITOR_A, VISITOR_B, catsWorld, requester } from "./cats-world.ts";
 
 describe("Cats authoritative model and trusted API", () => {
     it("has a valid model declaration", () => expect(Domain.verify(Cats)).toEqual([]));
@@ -52,27 +52,31 @@ describe("Cats authoritative model and trusted API", () => {
                     yield* migration.fence;
                     yield* migration.handoff;
                     const heart = yield* HeartService;
-                    expect(yield* heart.heart(PHOTO_A, VISITOR_A, "ip-a")).toEqual({
+                    expect(
+                        yield* heart.heart({ key: PHOTO_A }, requester(VISITOR_A, "ip-a")),
+                    ).toEqual({
                         key: PHOTO_A,
                         likes: 1,
                         hearted: true,
                     });
-                    expect(yield* heart.heart(PHOTO_A, VISITOR_A, "ip-a")).toEqual({
+                    expect(
+                        yield* heart.heart({ key: PHOTO_A }, requester(VISITOR_A, "ip-a")),
+                    ).toEqual({
                         key: PHOTO_A,
                         likes: 1,
                         hearted: true,
                     });
-                    expect(yield* heart.heart(PHOTO_A, VISITOR_B, "ip-b")).toEqual({
+                    expect(
+                        yield* heart.heart({ key: PHOTO_A }, requester(VISITOR_B, "ip-b")),
+                    ).toEqual({
                         key: PHOTO_A,
                         likes: 2,
                         hearted: true,
                     });
 
                     const accepted = yield* heart.comment(
-                        PHOTO_A,
-                        VISITOR_A,
-                        "ip-a",
-                        `  ${boundedComment}  `,
+                        { key: PHOTO_A, body: `  ${boundedComment}  ` },
+                        requester(VISITOR_A, "ip-a"),
                     );
 
                     expect(accepted.comment).toMatchObject({
@@ -83,26 +87,31 @@ describe("Cats authoritative model and trusted API", () => {
                     expect(accepted.comment.createdAt).toMatch(/^\d{4}-\d{2}-\d{2}T/u);
                     expect(
                         (yield* heart
-                            .comment(PHOTO_A, VISITOR_A, "ip-a", "b".repeat(281))
+                            .comment(
+                                { key: PHOTO_A, body: "b".repeat(281) },
+                                requester(VISITOR_A, "ip-a"),
+                            )
                             .pipe(Effect.flip)).reason,
                     ).toBe("CommentTooLong");
                     expect(
-                        (yield* heart.comment(PHOTO_A, VISITOR_A, "ip-a", "  ").pipe(Effect.flip))
-                            .reason,
+                        (yield* heart
+                            .comment({ key: PHOTO_A, body: "  " }, requester(VISITOR_A, "ip-a"))
+                            .pipe(Effect.flip)).reason,
                     ).toBe("EmptyComment");
                     expect(
                         (yield* heart
-                            .comment(PHOTO_A, VISITOR_A, "ip-a", "a".repeat(280))
+                            .comment(
+                                { key: PHOTO_A, body: "a".repeat(280) },
+                                requester(VISITOR_A, "ip-a"),
+                            )
                             .pipe(Effect.flip)).reason,
                     ).toBe("Filtered");
                     world.moderation.unavailable = true;
                     expect(
                         (yield* heart
                             .comment(
-                                PHOTO_A,
-                                VISITOR_B,
-                                "ip-b",
-                                "A provider outage must not publish this",
+                                { key: PHOTO_A, body: "A provider outage must not publish this" },
+                                requester(VISITOR_B, "ip-b"),
                             )
                             .pipe(Effect.flip)).reason,
                     ).toBe("Unavailable");
@@ -110,17 +119,24 @@ describe("Cats authoritative model and trusted API", () => {
                     world.moderation.profane = true;
                     expect(
                         (yield* heart
-                            .comment(PHOTO_A, VISITOR_B, "ip-b", "A refused comment")
+                            .comment(
+                                { key: PHOTO_A, body: "A refused comment" },
+                                requester(VISITOR_B, "ip-b"),
+                            )
                             .pipe(Effect.flip)).reason,
                     ).toBe("Filtered");
                     world.limits.allowed = false;
                     expect(
-                        (yield* heart.heart(PHOTO_A, VISITOR_B, "ip-b").pipe(Effect.flip)).reason,
+                        (yield* heart
+                            .heart({ key: PHOTO_A }, requester(VISITOR_B, "ip-b"))
+                            .pipe(Effect.flip)).reason,
                     ).toBe("RateLimited");
                     world.limits.allowed = true;
                     world.objects.delete(PHOTO_A);
                     expect(
-                        (yield* heart.heart(PHOTO_A, VISITOR_B, "ip-b").pipe(Effect.flip)).reason,
+                        (yield* heart
+                            .heart({ key: PHOTO_A }, requester(VISITOR_B, "ip-b"))
+                            .pipe(Effect.flip)).reason,
                     ).toBe("NotFound");
                     world.objects.set(PHOTO_A, new Date());
                     yield* world.settle;

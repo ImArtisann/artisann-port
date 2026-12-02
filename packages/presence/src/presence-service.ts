@@ -18,7 +18,12 @@ export interface PresenceRpc {
     publishSnapshot(snapshot: PresenceSnapshot): Promise<PresenceSnapshot>;
 }
 
-export class PresenceBinding extends Context.Service<PresenceBinding, PresenceRpc>()(
+/** The presence object as the backend reaches it: its RPC plus the WebSocket upgrade. */
+export interface PresencePort extends PresenceRpc {
+    openSocket(request: Request): Promise<Response>;
+}
+
+export class PresenceBinding extends Context.Service<PresenceBinding, PresencePort>()(
     "Presence.Binding",
 ) {}
 
@@ -29,6 +34,8 @@ export class PresenceService extends Context.Service<
         readonly publish: (
             snapshot: PresenceSnapshot,
         ) => Effect.Effect<PresenceSnapshot, ApiUnavailable>;
+        /** Hands a WebSocket upgrade to the presence object. */
+        readonly openSocket: (request: Request) => Effect.Effect<Response, ApiUnavailable>;
     }
 >()("Presence.Service", {
     make: Effect.gen(function* () {
@@ -58,7 +65,19 @@ export class PresenceService extends Context.Service<
             Effect.mapError(() => new ApiUnavailable({ operation: "presence.publish" })),
         );
 
-        return { get, publish };
+        const openSocket = Effect.fn("Presence.openSocket")(function* (request: Request) {
+            if (request.method !== "GET") return new Response(null, { status: 405 });
+
+            if (request.headers.get("upgrade")?.toLowerCase() !== "websocket")
+                return new Response(null, { status: 426 });
+
+            return yield* Effect.tryPromise({
+                try: () => binding.openSocket(request),
+                catch: () => new ApiUnavailable({ operation: "presence.socket" }),
+            });
+        });
+
+        return { get, publish, openSocket };
     }),
 }) {
     static readonly layer = Layer.effect(this, this.make);

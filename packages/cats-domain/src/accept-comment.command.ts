@@ -2,6 +2,12 @@ import * as Domain from "@alchemy.run/domain";
 import * as Schema from "effect/Schema";
 import { PhotoKey, VisitorId, Timestamp } from "./photo.id.ts";
 
+/** Comment IDs count up from 1 per photo. */
+export const CommentId = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
+
+/** An accepted comment body: non-empty and at most 280 characters. */
+export const CommentBody = Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(280));
+
 export const StoredComment = Schema.Struct({
     id: Schema.Int,
     visitorId: VisitorId,

@@ -1,4 +1,5 @@
 import * as Context from "effect/Context";
+import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Match from "effect/Match";
@@ -38,6 +39,27 @@ export class CmsBindings extends Context.Service<
         readonly writer: ContentMigrationSource;
     }
 >()("Cms.Bindings") {}
+
+/**
+ * A decided action: a published change is answered once the public view has caught up
+ * with its revision; a recorded rejection is never published.
+ */
+type Decided = Data.TaggedEnum<{
+    Published: {
+        readonly outcome: ContentWriterResult["outcome"];
+        readonly revision: number;
+    };
+    Recorded: { readonly outcome: ContentWriterResult["outcome"] };
+}>;
+
+const Decided = Data.taggedEnum<Decided>();
+
+/** The answer for a note whose review decision was already final. */
+const FINAL_DECISION: Readonly<Record<ReviewFinal["decision"], (revision: number) => Decided>> = {
+    approved: (revision) => Decided.Published({ outcome: "already-approved", revision }),
+    rejected: () => Decided.Recorded({ outcome: "already-rejected" }),
+    deleted: (revision) => Decided.Published({ outcome: "not-found", revision }),
+};
 
 const PrivateResult = Schema.Union([
     ContentWriterResult,
@@ -165,34 +187,14 @@ export class CmsContentService extends Context.Service<
                 const owner = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
                     effect.pipe(Effect.provideService(CurrentPortfolioActor, "owner"));
 
-                const decided = (outcome: ContentWriterResult["outcome"], revision: number) => ({
-                    outcome,
-                    revision,
-                });
-
                 const final = (rejection: ReviewFinal) =>
-                    content.state(SITE_CONTENT_ID).pipe(
-                        Effect.map((current) =>
-                            decided(
-                                Match.value(rejection.decision).pipe(
-                                    Match.when(
-                                        "approved",
-                                        (): ContentWriterResult["outcome"] => "already-approved",
-                                    ),
-                                    Match.when(
-                                        "rejected",
-                                        (): ContentWriterResult["outcome"] => "already-rejected",
-                                    ),
-                                    Match.when(
-                                        "deleted",
-                                        (): ContentWriterResult["outcome"] => "not-found",
-                                    ),
-                                    Match.exhaustive,
-                                ),
-                                current.revision,
+                    content
+                        .state(SITE_CONTENT_ID)
+                        .pipe(
+                            Effect.map((current) =>
+                                FINAL_DECISION[rejection.decision](current.revision),
                             ),
-                        ),
-                    );
+                        );
 
                 /** The current revision while the note is not published; none once it is. */
                 const unpublishedRevision = (id: string) =>
@@ -218,7 +220,14 @@ export class CmsContentService extends Context.Service<
                                 }),
                                 { commandId },
                             ),
-                        ).pipe(Effect.map((receipt) => decided("updated", receipt.reply.revision))),
+                        ).pipe(
+                            Effect.map((receipt) =>
+                                Decided.Published({
+                                    outcome: "updated",
+                                    revision: receipt.reply.revision,
+                                }),
+                            ),
+                        ),
                     ),
                     Match.when({ action: "approve" }, (action) =>
                         Effect.gen(function* () {
@@ -234,12 +243,7 @@ export class CmsContentService extends Context.Service<
                                     commandId: `${commandId}:claim`,
                                 }),
                             ).pipe(
-                                Effect.as(
-                                    Option.none<{
-                                        outcome: ContentWriterResult["outcome"];
-                                        revision: number;
-                                    }>(),
-                                ),
+                                Effect.as(Option.none<Decided>()),
                                 Effect.catchTag("ReviewFinal", (rejection) =>
                                     Effect.asSome(final(rejection)),
                                 ),
@@ -260,18 +264,16 @@ export class CmsContentService extends Context.Service<
                                 ),
                             ).pipe(
                                 Effect.map((receipt) =>
-                                    decided("approved", receipt.reply.revision),
+                                    Decided.Published({
+                                        outcome: "approved",
+                                        revision: receipt.reply.revision,
+                                    }),
                                 ),
                                 Effect.catchTag("ReviewFinal", final),
                                 Effect.tap(() => settle(true)),
                                 // A refused approval releases its claim unless the note is published.
-                                Effect.tapError((error) =>
-                                    Match.value(error._tag).pipe(
-                                        Match.when("NoteReviewPayloadChanged", () => settle(true)),
-                                        Match.when("NotesCapacityReached", () => settle(false)),
-                                        Match.orElse(() => Effect.void),
-                                    ),
-                                ),
+                                Effect.tapErrorTag("NoteReviewPayloadChanged", () => settle(true)),
+                                Effect.tapErrorTag("NotesCapacityReached", () => settle(false)),
                             );
                         }),
                     ),
@@ -287,7 +289,7 @@ export class CmsContentService extends Context.Service<
                             return yield* owner(
                                 reviews.send(action.id, new RecordNoteRejection(), { commandId }),
                             ).pipe(
-                                Effect.as(decided("rejected", unpublished.value)),
+                                Effect.as(Decided.Recorded({ outcome: "rejected" })),
                                 Effect.catchTag("ReviewFinal", final),
                             );
                         }),
@@ -310,7 +312,12 @@ export class CmsContentService extends Context.Service<
                                     commandId,
                                 }),
                             ).pipe(
-                                Effect.map((receipt) => decided("deleted", receipt.reply.revision)),
+                                Effect.map((receipt) =>
+                                    Decided.Published({
+                                        outcome: "deleted",
+                                        revision: receipt.reply.revision,
+                                    }),
+                                ),
                                 Effect.catchTag("ReviewFinal", final),
                             );
                         }),
@@ -336,13 +343,15 @@ export class CmsContentService extends Context.Service<
                     ),
                 );
 
-                if (result.outcome === "rejected" || result.outcome === "already-rejected")
-                    return {
-                        outcome: result.outcome,
-                        state: yield* readState,
-                    } satisfies ContentWriterResult;
-
-                return yield* afterPublication(result.outcome, result.revision);
+                return yield* Decided.$match(result, {
+                    Published: ({ outcome, revision }) => afterPublication(outcome, revision),
+                    Recorded: ({ outcome }) =>
+                        readState.pipe(
+                            Effect.map(
+                                (state) => ({ outcome, state }) satisfies ContentWriterResult,
+                            ),
+                        ),
+                });
             },
             Effect.catchDefect(() => Effect.fail(unavailable())),
         );

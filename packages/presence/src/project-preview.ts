@@ -27,9 +27,11 @@ class PreviewError extends Schema.TaggedError<PreviewError, { readonly brand: un
 
 const MAX_REDIRECTS = 3;
 
-function allowedUrl(value: string, base: string, hosts: readonly string[]): URL {
-    const url = new URL(value, base);
-
+/**
+ * `url` without its fragment, when it is HTTPS on the default port, carries no
+ * credentials, and names a public DNS host from `hosts`.
+ */
+function approvedUrl(url: URL, hosts: ReadonlyArray<string>): Option.Option<URL> {
     if (
         url.protocol !== "https:" ||
         url.username ||
@@ -38,22 +40,23 @@ function allowedUrl(value: string, base: string, hosts: readonly string[]): URL 
         !isPublicDnsHostname(url.hostname) ||
         !hosts.includes(url.hostname)
     ) {
-        throw new PreviewError({ message: "Project preview URL is outside its approved hosts" });
+        return Option.none();
     }
 
-    url.hash = "";
+    const approved = new URL(url);
 
-    return url;
+    approved.hash = "";
+
+    return Option.some(approved);
 }
 
-/** The fetch at `url`, after `redirects` approved redirects from `initial`. */
+/** The response at `url`, after `redirects` approved redirects within `hosts`. */
 const fetchHop = (
-    url: string,
-    initial: string,
-    hosts: readonly string[],
+    url: URL,
+    hosts: ReadonlyArray<string>,
     redirects: number,
 ): Effect.Effect<
-    { readonly response: HttpClientResponse; readonly url: string },
+    { readonly response: HttpClientResponse; readonly url: URL },
     PreviewError | HttpClientError,
     HttpClient.HttpClient
 > =>
@@ -62,21 +65,22 @@ const fetchHop = (
             return yield* new PreviewError({ message: "Too many project preview redirects" });
         }
 
-        const checked = yield* Effect.try({
-            try: () => allowedUrl(url, initial, hosts),
-            catch: () => new PreviewError({ message: "Unsafe project preview URL" }),
-        });
+        const checked = approvedUrl(url, hosts);
 
-        const response = yield* HttpClient.get(checked.href);
+        if (Option.isNone(checked)) {
+            return yield* new PreviewError({ message: "Unsafe project preview URL" });
+        }
+
+        const response = yield* HttpClient.get(checked.value.href);
         const location = response.headers.location;
 
         if (response.status >= 300 && response.status < 400 && location) {
             const next = yield* Effect.try({
-                try: () => new URL(location, checked).href,
+                try: () => new URL(location, checked.value),
                 catch: () => new PreviewError({ message: "Unsafe project preview redirect" }),
             });
 
-            return yield* fetchHop(next, initial, hosts, redirects + 1);
+            return yield* fetchHop(next, hosts, redirects + 1);
         }
 
         if (response.status !== 200) {
@@ -85,14 +89,14 @@ const fetchHop = (
             });
         }
 
-        return { response, url: checked.href };
+        return { response, url: checked.value };
     });
 
-const fetchAllowed = Effect.fn("ProjectPreview.fetch")(function* (
-    initial: string,
-    hosts: readonly string[],
+const fetchApproved = Effect.fn("ProjectPreview.fetch")(function* (
+    url: URL,
+    hosts: ReadonlyArray<string>,
 ) {
-    return yield* fetchHop(initial, initial, hosts, 0);
+    return yield* fetchHop(url, hosts, 0);
 });
 
 const readBounded = Effect.fn("ProjectPreview.readBody")(function* (
@@ -174,12 +178,12 @@ const downloadPreview = Effect.fn("ProjectPreview.download")(function* (app: Dep
                 ? [pageUrl.hostname, pageUrl.hostname.slice(4)]
                 : [pageUrl.hostname, `www.${pageUrl.hostname}`];
 
-            return { url: pageUrl.href, hosts: pageHosts };
+            return { url: pageUrl, hosts: pageHosts };
         },
         catch: () => new PreviewError({ message: "Unsafe project page URL" }),
     });
 
-    const pageResponse = yield* fetchAllowed(page.url, page.hosts);
+    const pageResponse = yield* fetchApproved(page.url, page.hosts);
 
     if (!pageResponse.response.headers["content-type"]?.includes("text/html")) {
         return yield* new PreviewError({ message: "Project did not return HTML" });
@@ -189,12 +193,16 @@ const downloadPreview = Effect.fn("ProjectPreview.download")(function* (app: Dep
     const imageReference = yield* extractOpenGraphImage(html);
     const imageHosts = [...new Set([...page.hosts, ...app.ogImageHosts])];
 
-    const imageUrl = yield* Effect.try({
-        try: () => allowedUrl(imageReference, pageResponse.url, imageHosts).href,
-        catch: () => new PreviewError({ message: "Unsafe Open Graph image URL" }),
-    });
+    const imageUrl = Option.flatMap(
+        Option.liftThrowable(() => new URL(imageReference, pageResponse.url))(),
+        (url) => approvedUrl(url, imageHosts),
+    );
 
-    const image = yield* fetchAllowed(imageUrl, imageHosts);
+    if (Option.isNone(imageUrl)) {
+        return yield* new PreviewError({ message: "Unsafe Open Graph image URL" });
+    }
+
+    const image = yield* fetchApproved(imageUrl.value, imageHosts);
     const contentType = image.response.headers["content-type"]?.split(";")[0]?.trim();
 
     if (

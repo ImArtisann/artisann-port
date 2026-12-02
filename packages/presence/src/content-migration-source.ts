@@ -5,14 +5,16 @@ import {
     ContentDecision,
     ContentSnapshot,
     Revision,
+    type SourcePosition,
 } from "@artisann-port/portfolio-domain/content/content-state";
 import { decodeContentDocument } from "@artisann-port/portfolio-domain/content";
-import type {
-    ContentWriterRpc,
-    ContentWriterBinding,
-    DurableObjectIdLike,
-    DurableObjectStorageLike,
-    DurableObjectTransactionLike,
+import {
+    CONTENT_WRITER_OBJECT_NAME,
+    type ContentWriterRpc,
+    type ContentWriterBinding,
+    type DurableObjectIdLike,
+    type DurableObjectStorageLike,
+    type DurableObjectTransactionLike,
 } from "./content-writer.ts";
 
 const CONTROL_KEY = "migration:control";
@@ -25,6 +27,13 @@ const MAX_PAGE_SIZE = 100;
 
 /** Final decision markers, in storage key order: every `deleted:` key sorts first. */
 const DECISION_PREFIXES = ["deleted:", "rejected:"] as const;
+
+/** How many records or decisions one migration page may carry. */
+export const MigrationPageSize = Schema.Int.check(
+    Schema.isBetween({ minimum: 1, maximum: MAX_PAGE_SIZE }),
+);
+
+export type MigrationPageSize = typeof MigrationPageSize.Type;
 
 export const ContentMigrationControl = Schema.Struct({
     epoch: Schema.NonEmptyString,
@@ -95,11 +104,13 @@ export const contentMigrationResult = <A, I>(value: Schema.Codec<A, I>) =>
     ]);
 
 export interface ContentMigrationSource extends ContentWriterRpc {
-    migrationPrepare(epoch: string): Promise<ContentMigrationResult<ContentMigrationRecord>>;
+    migrationPrepare(
+        epoch: SourcePosition["epoch"],
+    ): Promise<ContentMigrationResult<ContentMigrationRecord>>;
     migrationStatus(): Promise<ContentMigrationResult<ContentMigrationStatus>>;
     migrationBaseline(): Promise<ContentMigrationResult<ContentMigrationRecord>>;
     migrationEntries(
-        after: number,
+        after: SourcePosition["sequence"],
         take: number,
     ): Promise<ContentMigrationResult<ContentMigrationPage>>;
     migrationDecisions(
@@ -107,17 +118,37 @@ export interface ContentMigrationSource extends ContentWriterRpc {
         take: number,
     ): Promise<ContentMigrationResult<ContentDecisionPage>>;
     migrationFence(
-        epoch: string,
-        sequence: number,
+        epoch: SourcePosition["epoch"],
+        sequence: SourcePosition["sequence"],
     ): Promise<ContentMigrationResult<ContentMigrationRecord>>;
     migrationComplete(
-        epoch: string,
-        sequence: number,
+        epoch: SourcePosition["epoch"],
+        sequence: SourcePosition["sequence"],
     ): Promise<ContentMigrationResult<ContentMigrationControl>>;
 }
 
 export interface ContentMigrationBinding extends ContentWriterBinding {
     get(id: DurableObjectIdLike): ContentMigrationSource;
+}
+
+/**
+ * One wrap of the native namespace at the composition root. Each call resolves a fresh
+ * stub, because a stub that saw an exception may stay broken.
+ */
+export function contentMigrationSource(namespace: ContentMigrationBinding): ContentMigrationSource {
+    const source = () => namespace.get(namespace.idFromName(CONTENT_WRITER_OBJECT_NAME));
+
+    return {
+        getState: () => source().getState(),
+        apply: (action) => source().apply(action),
+        migrationPrepare: (epoch) => source().migrationPrepare(epoch),
+        migrationStatus: () => source().migrationStatus(),
+        migrationBaseline: () => source().migrationBaseline(),
+        migrationEntries: (after, take) => source().migrationEntries(after, take),
+        migrationDecisions: (after, take) => source().migrationDecisions(after, take),
+        migrationFence: (epoch, sequence) => source().migrationFence(epoch, sequence),
+        migrationComplete: (epoch, sequence) => source().migrationComplete(epoch, sequence),
+    };
 }
 
 function call<A>(evaluate: () => Promise<A>) {

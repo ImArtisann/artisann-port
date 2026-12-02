@@ -23,13 +23,14 @@ import { runMain } from "@effect/platform-bun/BunRuntime";
 import * as DfxDiscordConfig from "dfx/DiscordConfig";
 import { DiscordLive } from "dfx/gateway";
 import { DiscordREST, DiscordRESTLive, MemoryRateLimitStoreLive } from "dfx";
-import { BotConfig, BotConfigError } from "./config.ts";
+import { BotConfig, BotConfigError, discordBotToken } from "./config.ts";
 import { BotPortfolioClient, type BotStorageError } from "./portfolio-client.ts";
 import { BotPresenceClient } from "./presence-client.ts";
 import { BotPhotoClient } from "./photo-client.ts";
 import { BotContentClient } from "./content-client.ts";
 import { PresenceWorkerLive } from "./presence.ts";
 import { CommandsLive, statusSuffix, type CommandsStartupError } from "./commands.ts";
+import { NotInstalledStatus } from "./discord-schema.ts";
 
 /** GUILDS | GUILD_PRESENCES — the only intents this bot needs. */
 const GATEWAY_INTENTS = 257;
@@ -46,15 +47,14 @@ export class BotStartupError extends Schema.TaggedError<
     { readonly brand: unique symbol }
 >()("Discord.BotStartupError", { variable: Schema.String, issue: Schema.String }) {}
 
-/** dfx config built from the strict BotConfig service. */
-export const discordConfigFromBotConfig: Layer.Layer<
+/** dfx config built from the validated bot token, which no other layer reads. */
+export const discordConfigLayer: Layer.Layer<
     DfxDiscordConfig.DiscordConfig,
-    never,
-    BotConfig
+    Config.ConfigError | BotConfigError
 > = Layer.unwrap(
-    Effect.map(BotConfig, (config) =>
+    Effect.map(discordBotToken, (token) =>
         DfxDiscordConfig.layer({
-            token: config.token,
+            token,
             gateway: { intents: GATEWAY_INTENTS, shardCount: SHARD_COUNT },
         }),
     ),
@@ -63,7 +63,10 @@ export const discordConfigFromBotConfig: Layer.Layer<
 /** Injectable pieces of the runtime; every field has a production default. */
 export interface RuntimeLayerOptions {
     /** dfx DiscordConfig layer; the smoke injects a local-REST config here. */
-    readonly discordConfig: Layer.Layer<DfxDiscordConfig.DiscordConfig, never, BotConfig>;
+    readonly discordConfig: Layer.Layer<
+        DfxDiscordConfig.DiscordConfig,
+        Config.ConfigError | BotConfigError
+    >;
     /** Strict bot configuration from the environment. */
     readonly botConfig?: Layer.Layer<BotConfig, Config.ConfigError | BotConfigError>;
     /** Closed domain fakes for isolated runtime scenarios. */
@@ -87,10 +90,12 @@ export const runtimeLayer = (
 > => {
     const botConfig = options.botConfig ?? BotConfig.layer;
     const httpClient = options.httpClient ?? FetchHttpClient.layer;
-    const dfxConfig = options.discordConfig.pipe(Layer.provide(botConfig));
+
     // One DiscordLive value, referenced by both consumers below, so the
     // memoized build gives presence and commands the same Gateway session.
-    const discord = DiscordLive.pipe(Layer.provide(Layer.mergeAll(dfxConfig, httpClient)));
+    const discord = DiscordLive.pipe(
+        Layer.provide(Layer.mergeAll(options.discordConfig, httpClient)),
+    );
 
     const portfolio = BotPortfolioClient.layer.pipe(
         Layer.provide(Layer.mergeAll(botConfig, httpClient)),
@@ -108,6 +113,8 @@ export const runtimeLayer = (
 
     return Layer.mergeAll(PresenceWorkerLive, CommandsLive).pipe(Layer.provide(services));
 };
+
+const isNotInstalledStatus = Schema.is(NotInstalledStatus);
 
 /**
  * Verify the configured identity against Discord before any worker launches:
@@ -130,7 +137,7 @@ export const verifyStartupIdentity: Effect.Effect<void, BotStartupError, BotConf
             ),
         );
 
-        if (application.id !== config.clientId) {
+        if (!Schema.is(Schema.Struct({ id: Schema.Literal(config.clientId) }))(application)) {
             return yield* new BotStartupError({
                 variable: "DISCORD_BOT_CLIENT_ID",
                 issue: "Does not match the application authenticated by DISCORD_BOT_TOKEN",
@@ -140,10 +147,8 @@ export const verifyStartupIdentity: Effect.Effect<void, BotStartupError, BotConf
         const channelRead = yield* Effect.result(rest.getChannel(config.notesChannelId));
 
         if (Result.isFailure(channelRead)) {
-            const status = channelRead.failure.response?.status;
-
             // Guild sync verifies the channel once installation permits access.
-            if (status === 403 || status === 404) return;
+            if (isNotInstalledStatus(channelRead.failure.response?.status)) return;
 
             return yield* new BotStartupError({
                 variable: "DISCORD_NOTES_CHANNEL_ID",
@@ -151,10 +156,14 @@ export const verifyStartupIdentity: Effect.Effect<void, BotStartupError, BotConf
             });
         }
 
-        const channel = channelRead.success;
-        const channelGuildId = "guild_id" in channel ? channel.guild_id : undefined;
+        const inConfiguredGuild = Schema.is(
+            Schema.Struct({
+                type: Schema.Literal(GUILD_TEXT_CHANNEL),
+                guild_id: Schema.Literal(config.serverId),
+            }),
+        )(channelRead.success);
 
-        if (channel.type !== GUILD_TEXT_CHANNEL || channelGuildId !== config.serverId) {
+        if (!inConfiguredGuild) {
             return yield* new BotStartupError({
                 variable: "DISCORD_NOTES_CHANNEL_ID",
                 issue: "Must be a text channel inside DISCORD_SERVER_ID",
@@ -171,10 +180,14 @@ export const verifyStartupIdentity: Effect.Effect<void, BotStartupError, BotConf
             ),
         );
 
-        if (
-            webhook.application_id !== config.clientId ||
-            webhook.channel_id !== config.notesChannelId
-        ) {
+        const ownedByThisBot = Schema.is(
+            Schema.Struct({
+                application_id: Schema.Literal(config.clientId),
+                channel_id: Schema.Literal(config.notesChannelId),
+            }),
+        )(webhook);
+
+        if (!ownedByThisBot) {
             return yield* new BotStartupError({
                 variable: "DISCORD_NOTES_WEBHOOK_ID",
                 issue: "Must be application-owned and target DISCORD_NOTES_CHANNEL_ID",
@@ -188,11 +201,7 @@ const identityLayer: Layer.Layer<BotConfig | DiscordREST, Config.ConfigError | B
         BotConfig.layer,
         DiscordRESTLive.pipe(
             Layer.provide(
-                Layer.mergeAll(
-                    MemoryRateLimitStoreLive,
-                    FetchHttpClient.layer,
-                    discordConfigFromBotConfig.pipe(Layer.provide(BotConfig.layer)),
-                ),
+                Layer.mergeAll(MemoryRateLimitStoreLive, FetchHttpClient.layer, discordConfigLayer),
             ),
         ),
     );
@@ -201,7 +210,7 @@ const identityLayer: Layer.Layer<BotConfig | DiscordREST, Config.ConfigError | B
 export const productionLayer: Layer.Layer<
     never,
     Config.ConfigError | BotConfigError | BotStorageError | CommandsStartupError
-> = runtimeLayer({ discordConfig: discordConfigFromBotConfig }).pipe(
+> = runtimeLayer({ discordConfig: discordConfigLayer }).pipe(
     Layer.provide(layerWebSocketConstructor),
 );
 

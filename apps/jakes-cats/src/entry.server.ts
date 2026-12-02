@@ -1,13 +1,11 @@
 /// <reference types="@effect/ui/html/HtmlServerViteDocument" />
 import { Router } from "@effect/ui";
 import { HtmlServer } from "@effect/ui/html";
-import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as HttpClient from "effect/http/HttpClient";
-import * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as HttpRouter from "effect/http/HttpRouter";
@@ -19,12 +17,6 @@ import type { PageStatus } from "#domain/PageStatus";
 import { App, type AppModel } from "./App.ts";
 import { classifyDocumentRequest } from "./document/DocumentRequest.ts";
 import { AppRoute, resolveAppUrl, routerUrl } from "./routes.ts";
-
-/** The `CATS` service binding to `CatsBackend`, which the Worker passes with each request. */
-export class CatsBinding extends Context.Service<
-    CatsBinding,
-    { readonly fetch: (request: Request) => Promise<Response> }
->()("cats/CatsBinding") {}
 
 /**
  * Longer than the API client's own 15 second timeout, so a slow backend fails the page with a
@@ -78,32 +70,28 @@ export const pageResponse = (
 };
 
 /**
- * The backend as the render's `HttpClient`: calls reach `CATS` at the page's origin with the
- * visitor's cookie, and the cookies each answer sets are collected for the page's response.
+ * The render's `HttpClient`: the Worker's backend transport at the page's origin with the
+ * visitor's cookie, collecting each answer's `Set-Cookie` lines, exactly as the backend sent
+ * them, for the page's response.
  */
-const backendClient = (
-    cats: CatsBinding["Service"],
+const visitorClient = (
+    backend: HttpClient.HttpClient,
     origin: string,
     cookie: string,
     cookies: Ref.Ref<ReadonlyArray<string>>,
 ) =>
-    HttpClient.make((request, _url, signal) =>
-        HttpClientRequest.toWeb(request, { signal }).pipe(
-            Effect.flatMap((native) => Effect.tryPromise(() => cats.fetch(native))),
-            Effect.tap((response) =>
-                Ref.update(cookies, (set) => [...set, ...response.headers.getSetCookie()]),
-            ),
-            Effect.map((response) => HttpClientResponse.fromWeb(request, response)),
-            Effect.mapError(
-                (cause) =>
-                    new HttpClientError.HttpClientError({
-                        reason: new HttpClientError.TransportError({ request, cause }),
-                    }),
-            ),
-        ),
-    ).pipe(
+    backend.pipe(
         HttpClient.mapRequest(HttpClientRequest.prependUrl(origin)),
         HttpClient.mapRequest(HttpClientRequest.setHeader("cookie", cookie)),
+        HttpClient.tap((response) =>
+            Ref.update(cookies, (set) => [
+                ...set,
+                ...Option.match(HttpClientResponse.toWeb(response), {
+                    onNone: () => [],
+                    onSome: (native) => native.headers.getSetCookie(),
+                }),
+            ]),
+        ),
     );
 
 /**
@@ -118,7 +106,7 @@ const renderPage = Effect.fn("CatsPage.render")(function* (
 
     const url = new URL(request.originalUrl);
 
-    const negotiated = classifyDocumentRequest(url.pathname, {
+    const negotiated = classifyDocumentRequest(url, {
         accept: Option.fromNullishOr(request.headers.accept),
         destination: Option.fromNullishOr(request.headers["sec-fetch-dest"]),
     });
@@ -133,10 +121,10 @@ const renderPage = Effect.fn("CatsPage.render")(function* (
         });
 
     const { route, routable } = resolveAppUrl(url.pathname);
-    const cats = yield* CatsBinding;
+    const backend = yield* HttpClient.HttpClient;
 
     const cookies = yield* Ref.make<ReadonlyArray<string>>([]);
-    const client = backendClient(cats, url.origin, request.headers.cookie ?? "", cookies);
+    const client = visitorClient(backend, url.origin, request.headers.cookie ?? "", cookies);
 
     const rendered = yield* HtmlServer.renderToHtml(App, { route }, { budget: RENDER_BUDGET }).pipe(
         Effect.provide(

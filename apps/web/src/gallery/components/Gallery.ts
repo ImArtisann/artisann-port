@@ -305,6 +305,7 @@ const GalleryDef = Html.component({
 
 type PhotosResult = AsyncResult.AsyncResult<readonly Photo[], ApiError>;
 
+/** One shared empty list, so `deckOf`'s per-list cache keeps its deck while nothing is loaded. */
 const NO_PHOTOS: readonly Photo[] = [];
 
 /** The latest photos, kept through a failed refresh, as the previous gallery kept them. */
@@ -539,12 +540,6 @@ const Carousel = <
 const emptyClass =
     "flex w-full min-w-0 flex-col items-center justify-center rounded-xl bg-muted p-6 text-center text-caption text-muted-foreground";
 
-const emptyMediaClass =
-    "flex shrink-0 items-center justify-center [&_svg]:pointer-events-none [&_svg]:shrink-0 bg-transparent";
-
-const descriptionClass =
-    "text-caption text-muted-foreground [&>a]:underline [&>a]:underline-offset-4 [&>a:hover]:text-primary";
-
 const frameClass =
     "relative flex min-w-0 items-center justify-center overflow-hidden rounded-xl border border-border/70 bg-muted/40";
 
@@ -555,7 +550,9 @@ const trackVisibility = TrackVisibility().pipe(
 const emptyMedia = GalleryDef.fragment((h, size: number) =>
     h.div
         .attrs({ "data-slot": "empty-icon", "data-variant": "default" })
-        .class(emptyMediaClass)
+        .class(
+            "flex shrink-0 items-center justify-center [&_svg]:pointer-events-none [&_svg]:shrink-0 bg-transparent",
+        )
         .children(Icon(h, ImagesIcon, size)),
 );
 
@@ -565,7 +562,9 @@ const emptyDescription = GalleryDef.fragment((h, unavailable: boolean) => {
 
     return h.div
         .attr("data-slot", "empty-description")
-        .class(`${descriptionClass}${placement === "life-desktop" ? " text-aside" : ""}`)
+        .class(
+            `text-caption text-muted-foreground [&>a]:underline [&>a]:underline-offset-4 [&>a:hover]:text-primary${placement === "life-desktop" ? " text-aside" : ""}`,
+        )
         .children(
             unavailable
                 ? `${cats ? "Cat" : "Life"} photos are temporarily unavailable.`
@@ -927,9 +926,9 @@ export const GalleryNoDeps = GalleryDef.make({
 
 /**
  * The photo gallery at one placement. Render one instance per placement, each under its own
- * key; instances under one provided `PortfolioHttp` share each tag's fetch and its one-minute
- * refresh, so both life placements cost one request. Without photos the server renders the
- * empty state. A server render that fetches photos shows them in fetched order, and each
- * placement shuffles its deck in the browser after hydration.
+ * key; instances share each tag's `ListPhotos` fetch and its one-minute refresh, so both life
+ * placements cost one request. Without photos the server renders the empty state. A server
+ * render that fetches photos shows them in fetched order, and each placement shuffles its deck
+ * in the browser after hydration.
  */
 export const Gallery = GalleryNoDeps.pipe(Component.provide(ListPhotos.layer));

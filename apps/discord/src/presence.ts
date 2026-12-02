@@ -14,6 +14,7 @@
  * nothing and let the reader's freshness window expire the old observation
  * rather than fabricating an offline status.
  */
+import * as Data from "effect/Data";
 import * as DateTime from "effect/DateTime";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -36,25 +37,26 @@ import { DiscordGateway } from "dfx/DiscordGateway";
 import * as SendEvent from "dfx/DiscordGateway/Shard/sendEvents";
 import type * as Discord from "dfx/types";
 import { BotConfig } from "./config.ts";
+import { GuildId, UserId } from "./discord-schema.ts";
 import { BotPresenceClient, type BotPresenceClientService } from "./presence-client.ts";
 import { BotStorageError } from "./portfolio-client.ts";
 import { superviseForever } from "./supervise.ts";
 
 /** One GUILD_MEMBERS_CHUNK dispatch, narrowed before it reaches the reducer. */
 export interface MemberChunkEvent {
-    readonly guildId: string;
+    readonly guildId: GuildId;
     readonly nonce: Option.Option<string>;
     readonly chunkIndex: number;
     readonly chunkCount: number;
     /** User ids of the returned members. */
-    readonly memberIds: ReadonlyArray<string>;
+    readonly memberIds: ReadonlyArray<UserId>;
     /** `true` when Discord answered `not_found` for the requested id. */
     readonly notFound: boolean;
     /**
      * Owner of {@link presence}, captured from the raw payload before decoding:
      * `DiscordPresence` carries no user id, so the reducer cannot match it later.
      */
-    readonly presenceUserId: Option.Option<string>;
+    readonly presenceUserId: Option.Option<UserId>;
     /**
      * `true` when Discord sent presence data that yields no usable presence for
      * the requested member — undecodable, or owned by another member. The
@@ -70,13 +72,13 @@ export type PresenceEvent =
     /** READY or RESUMED: old nonces are void and confirmation reopens. */
     | { readonly kind: "session-open" }
     /** The target guild became available. */
-    | { readonly kind: "guild-available"; readonly guildId: string }
+    | { readonly kind: "guild-available"; readonly guildId: GuildId }
     /** The target guild went away: pending request void, polling paused. */
-    | { readonly kind: "guild-unavailable"; readonly guildId: string }
+    | { readonly kind: "guild-unavailable"; readonly guildId: GuildId }
     | {
           readonly kind: "presence";
-          readonly guildId: string;
-          readonly userId: string;
+          readonly guildId: GuildId;
+          readonly userId: UserId;
           readonly payload: DiscordPresenceValue;
       }
     | { readonly kind: "chunk"; readonly chunk: MemberChunkEvent };
@@ -84,8 +86,8 @@ export type PresenceEvent =
 /** Worker construction dependencies; the typed presence client is injected. */
 export interface PresenceWorkerOptions {
     readonly client: BotPresenceClientService;
-    readonly serverId: string;
-    readonly userId: string;
+    readonly serverId: GuildId;
+    readonly userId: UserId;
 }
 
 interface WorkerState {
@@ -138,6 +140,39 @@ export interface PresenceWorker {
     readonly flush: Effect.Effect<void>;
 }
 
+/**
+ * What one answered member request proves about the target. Only `Offline`
+ * and `Observed` are confirmations; every other case is unknown and renews
+ * nothing, so the reader's freshness window expires the old observation.
+ */
+type ChunkEvidence = Data.TaggedEnum<{
+    /** Discord answered `not_found`: membership is unknown. */
+    NotFound: {};
+    MemberAbsent: {};
+    /** Presence data that failed to decode or cannot be attributed. */
+    PresenceUnusable: {};
+    /** The member was returned with no presence at all. */
+    Offline: {};
+    OtherUser: {};
+    Observed: { readonly presence: DiscordPresenceValue };
+}>;
+
+const ChunkEvidence = Data.taggedEnum<ChunkEvidence>();
+
+const chunkEvidence = (chunk: MemberChunkEvent, userId: UserId): ChunkEvidence => {
+    if (chunk.notFound) return ChunkEvidence.NotFound();
+
+    if (!chunk.memberIds.includes(userId)) return ChunkEvidence.MemberAbsent();
+
+    if (chunk.presenceUnknown) return ChunkEvidence.PresenceUnusable();
+
+    if (Option.isNone(chunk.presence)) return ChunkEvidence.Offline();
+
+    if (!Option.contains(chunk.presenceUserId, userId)) return ChunkEvidence.OtherUser();
+
+    return ChunkEvidence.Observed({ presence: chunk.presence.value });
+};
+
 export const makePresenceWorker = Effect.fn("Presence.makeWorker")(function* (
     options: PresenceWorkerOptions,
 ) {
@@ -162,12 +197,12 @@ export const makePresenceWorker = Effect.fn("Presence.makeWorker")(function* (
             }));
         });
 
-    const setGuildAvailability = (guildAvailable: boolean) =>
-        Ref.update(state, (current) => ({
-            ...current,
-            pendingNonce: Option.none(),
-            guildAvailable,
-        }));
+    /** The target guild is reachable: void the outstanding request and confirm again. */
+    const reopenConfirmation = Ref.update(state, (current) => ({
+        ...current,
+        pendingNonce: Option.none(),
+        guildAvailable: true,
+    }));
 
     const reduceChunk = (chunk: MemberChunkEvent) =>
         Effect.gen(function* () {
@@ -188,83 +223,57 @@ export const makePresenceWorker = Effect.fn("Presence.makeWorker")(function* (
                 return;
             }
 
-            // The request is answered either way; consume it first.
             yield* Ref.update(state, (pending) => ({
                 ...pending,
                 pendingNonce: Option.none(),
             }));
 
-            if (chunk.notFound) {
-                // `not_found` is unknown membership, never offline.
-                yield* Effect.logDebug("Presence: targeted member request returned not_found");
-
-                return;
-            }
-
-            if (!chunk.memberIds.includes(options.userId)) {
-                // An absent member is unknown, not offline.
-                return;
-            }
-
-            if (chunk.presenceUnknown) {
-                // Presence data we cannot attribute or decode is unknown:
-                // renew nothing rather than report an offline status.
-                yield* Effect.logError(
-                    "Presence: member chunk carried no usable presence for the target",
-                );
-
-                return;
-            }
-
-            if (Option.isNone(chunk.presence)) {
-                // A returned member with no presence confirms offline.
-                yield* acceptObservation(OFFLINE_PRESENCE);
-
-                return;
-            }
-
-            if (!Option.contains(chunk.presenceUserId, options.userId)) {
-                // Another member's presence is unknown for the target,
-                // never the target's own status.
-                yield* Effect.logError(
-                    "Presence: member chunk carried a presence for another user",
-                );
-
-                return;
-            }
-
-            yield* acceptObservation(chunk.presence.value);
+            yield* ChunkEvidence.$match(chunkEvidence(chunk, options.userId), {
+                NotFound: () =>
+                    Effect.logDebug("Presence: targeted member request returned not_found"),
+                MemberAbsent: () => Effect.void,
+                PresenceUnusable: () =>
+                    Effect.logError(
+                        "Presence: member chunk carried no usable presence for the target",
+                    ),
+                Offline: () => acceptObservation(OFFLINE_PRESENCE),
+                OtherUser: () =>
+                    Effect.logError("Presence: member chunk carried a presence for another user"),
+                Observed: ({ presence }) => acceptObservation(presence),
+            });
         });
 
     const reduce = (event: PresenceEvent) =>
         Effect.gen(function* () {
             switch (event.kind) {
                 case "session-open": {
-                    // Old nonces are void; confirmation reopens immediately.
-                    yield* setGuildAvailability(true);
+                    yield* reopenConfirmation;
 
                     return;
                 }
 
                 case "guild-available": {
-                    if (event.guildId !== options.serverId) return;
-                    yield* setGuildAvailability(true);
+                    if (event.guildId === options.serverId) yield* reopenConfirmation;
 
                     return;
                 }
 
                 case "guild-unavailable": {
                     if (event.guildId !== options.serverId) return;
-                    // Unknown, not offline: stop confirming until it returns.
-                    yield* setGuildAvailability(false);
+
+                    // The guild's presence is unknown, not offline, until it returns.
+                    yield* Ref.update(state, (current) => ({
+                        ...current,
+                        pendingNonce: Option.none(),
+                        guildAvailable: false,
+                    }));
 
                     return;
                 }
 
                 case "presence": {
-                    if (event.guildId !== options.serverId || event.userId !== options.userId)
-                        return;
-                    yield* acceptObservation(event.payload);
+                    if (event.guildId === options.serverId && event.userId === options.userId)
+                        yield* acceptObservation(event.payload);
 
                     return;
                 }
@@ -350,10 +359,19 @@ export const makePresenceWorker = Effect.fn("Presence.makeWorker")(function* (
 }, Effect.provide(SecureRandom.layerWebCrypto));
 
 /** Narrow a GUILD_MEMBERS_CHUNK dispatch to the requested member's presence evidence. */
+const decodeGuildId = Schema.decodeUnknownOption(GuildId);
+
+const decodeUserId = Schema.decodeUnknownOption(UserId);
+
+/**
+ * Narrow a GUILD_MEMBERS_CHUNK dispatch to the requested member's presence
+ * evidence. A chunk for a guild id that is not a snowflake cannot be the
+ * configured guild, so it is ignored.
+ */
 const toMemberChunkEvent = (
     data: Discord.GatewayGuildMembersChunkDispatchData,
-): MemberChunkEvent => {
-    const memberIds = data.members.flatMap((member) =>
+): Option.Option<MemberChunkEvent> => {
+    const rawMemberIds = data.members.flatMap((member) =>
         member.user?.id === undefined ? [] : [member.user.id],
     );
 
@@ -362,7 +380,7 @@ const toMemberChunkEvent = (
     // Select the returned member's own presence: a chunk can carry
     // several, and index 0 is not necessarily the requested member.
     const rawPresence = rawPresences.find((presence) =>
-        memberIds.includes(presence.user?.id ?? ""),
+        rawMemberIds.includes(presence.user?.id ?? ""),
     );
 
     const presence = Option.flatMap(
@@ -370,24 +388,28 @@ const toMemberChunkEvent = (
         Schema.decodeUnknownOption(DiscordPresence),
     );
 
-    return {
-        guildId: data.guild_id,
+    return Option.map(decodeGuildId(data.guild_id), (guildId) => ({
+        guildId,
         nonce: Option.fromNullishOr(data.nonce),
         chunkIndex: data.chunk_index,
         chunkCount: data.chunk_count,
-        memberIds,
+        memberIds: rawMemberIds.flatMap((id) => Option.toArray(decodeUserId(id))),
         notFound: (data.not_found?.length ?? 0) > 0,
         // Presence data Discord sent but that does not describe the
         // target: either it failed to decode, or it belongs to
         // someone else.
         presenceUnknown:
             rawPresence === undefined ? rawPresences.length > 0 : Option.isNone(presence),
-        presenceUserId: Option.fromNullishOr(rawPresence?.user?.id),
+        presenceUserId: decodeUserId(rawPresence?.user?.id),
         presence,
-    };
+    }));
 };
 
-/** Map one raw Gateway dispatch onto a reducer event, or ignore it. */
+/**
+ * Map one raw Gateway dispatch onto a reducer event, or ignore it. Ids that
+ * are not snowflakes cannot match the configured guild or user, so their
+ * dispatches are ignored too.
+ */
 const toPresenceEvent = (payload: Discord.GatewayReceivePayload): Option.Option<PresenceEvent> => {
     if (!("t" in payload) || payload.t === null || payload.t === undefined) return Option.none();
 
@@ -399,27 +421,32 @@ const toPresenceEvent = (payload: Discord.GatewayReceivePayload): Option.Option<
             const guild = payload.d;
             const unavailable = "unavailable" in guild ? guild.unavailable === true : false;
 
-            return Option.some(
+            return Option.map(decodeGuildId(guild.id), (guildId): PresenceEvent =>
                 unavailable
-                    ? { kind: "guild-unavailable", guildId: guild.id }
-                    : { kind: "guild-available", guildId: guild.id },
+                    ? { kind: "guild-unavailable", guildId }
+                    : { kind: "guild-available", guildId },
             );
         }
 
         case "GUILD_DELETE":
-            return Option.some({ kind: "guild-unavailable", guildId: payload.d.id });
+            return Option.map(decodeGuildId(payload.d.id), (guildId): PresenceEvent => ({
+                kind: "guild-unavailable",
+                guildId,
+            }));
         case "PRESENCE_UPDATE":
             return Option.map(
-                Schema.decodeUnknownOption(DiscordPresence)(payload.d),
-                (presence): PresenceEvent => ({
-                    kind: "presence",
-                    guildId: payload.d.guild_id,
-                    userId: payload.d.user.id,
-                    payload: presence,
+                Option.all({
+                    guildId: decodeGuildId(payload.d.guild_id),
+                    userId: decodeUserId(payload.d.user.id),
+                    payload: Schema.decodeUnknownOption(DiscordPresence)(payload.d),
                 }),
+                (event): PresenceEvent => ({ kind: "presence", ...event }),
             );
         case "GUILD_MEMBERS_CHUNK":
-            return Option.some({ kind: "chunk", chunk: toMemberChunkEvent(payload.d) });
+            return Option.map(toMemberChunkEvent(payload.d), (chunk): PresenceEvent => ({
+                kind: "chunk",
+                chunk,
+            }));
 
         default:
             return Option.none();
@@ -430,8 +457,12 @@ const toPresenceEvent = (payload: Discord.GatewayReceivePayload): Option.Option<
  * Run the worker against the real Gateway: bootstrap first (a failed read
  * fails layer acquisition and therefore startup), then consume one ordered
  * dispatch stream, flush dirty snapshots every two seconds, and re-confirm the
- * target member every sixty seconds. Loop failures are logged with their cause
- * and retried on a bounded cadence instead of dying unobserved.
+ * target member every sixty seconds.
+ *
+ * None of the three loops can fail: each pass handles its own storage and
+ * Gateway failures, so `Effect.repeat` only repeats successful passes and
+ * nothing is retried. Each loop still runs under `superviseForever`, which
+ * logs the cause of a defect instead of letting the loop die unobserved.
  */
 export const PresenceWorkerLive: Layer.Layer<
     never,
@@ -488,23 +519,21 @@ export const PresenceWorkerLive: Layer.Layer<
             }),
         );
 
-        const supervise =
-            (label: string) =>
-            <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-                superviseForever(effect, (cause) =>
+        const superviseLoop = <A, R>(label: string, loop: Effect.Effect<A, never, R>) =>
+            Effect.forkScoped(
+                superviseForever(loop, (cause) =>
                     Effect.logError(`Presence: ${label} failed`, cause),
-                );
+                ),
+            );
 
-        yield* Effect.forkScoped(supervise("dispatch reducer")(reducerLoop));
-        yield* Effect.forkScoped(
-            supervise("flush loop")(
-                worker.flush.pipe(Effect.repeat(Schedule.spaced(FLUSH_INTERVAL))),
-            ),
+        yield* superviseLoop("dispatch reducer", reducerLoop);
+        yield* superviseLoop(
+            "flush loop",
+            worker.flush.pipe(Effect.repeat(Schedule.spaced(FLUSH_INTERVAL))),
         );
-        yield* Effect.forkScoped(
-            supervise("confirmation loop")(
-                requestAndSend.pipe(Effect.repeat(Schedule.spaced(CONFIRM_INTERVAL))),
-            ),
+        yield* superviseLoop(
+            "confirmation loop",
+            requestAndSend.pipe(Effect.repeat(Schedule.spaced(CONFIRM_INTERVAL))),
         );
     }),
 );

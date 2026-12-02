@@ -106,14 +106,14 @@ it("retains the last track through capped reconnects and resets backoff after va
     latestSocket().open();
     latestSocket().message(JSON.stringify(snapshot));
     await vi.advanceTimersByTimeAsync(0);
-    expect(feed.current()).toEqual({ snapshot, settled: true, failed: false });
+    expect(feed.current()).toEqual({ snapshot, connection: "live" });
 
     for (const delay of [1000, 2000, 4000, 8000, 16000, 30000, 30000]) {
         const count = sockets.length;
         latestSocket().open();
         latestSocket().dispatchEvent(new Event("error"));
         await vi.advanceTimersByTimeAsync(0);
-        expect(feed.current()).toEqual({ snapshot, settled: true, failed: true });
+        expect(feed.current()).toEqual({ snapshot, connection: "failed" });
         expect(latestSocket().closed).toBe(true);
         await vi.advanceTimersByTimeAsync(delay - 1);
         expect(sockets).toHaveLength(count);
@@ -127,7 +127,7 @@ it("retains the last track through capped reconnects and resets backoff after va
     latestSocket().message("not JSON");
     await vi.advanceTimersByTimeAsync(0);
     const count = sockets.length;
-    expect(feed.current()).toEqual({ snapshot, settled: true, failed: true });
+    expect(feed.current()).toEqual({ snapshot, connection: "failed" });
     await vi.advanceTimersByTimeAsync(999);
     expect(sockets).toHaveLength(count);
     await vi.advanceTimersByTimeAsync(1);
@@ -152,7 +152,7 @@ it.each([
         latestSocket().open();
         latestSocket().message(frame);
         await vi.advanceTimersByTimeAsync(0);
-        expect(feed.current()).toEqual({ snapshot: null, settled: true, failed: true });
+        expect(feed.current()).toEqual({ snapshot: null, connection: "failed" });
         expect(latestSocket().closed).toBe(true);
         await vi.advanceTimersByTimeAsync(1000);
         expect(sockets).toHaveLength(2);
@@ -163,14 +163,14 @@ it("recovers from constructor failure, preserves adjacent valid data, and reject
     LocalSocket.rejectConstruction = true;
     const feed = connect("ws://recovery/presence");
     await vi.advanceTimersByTimeAsync(0);
-    expect(feed.current()).toEqual({ snapshot: null, settled: true, failed: true });
+    expect(feed.current()).toEqual({ snapshot: null, connection: "failed" });
     LocalSocket.rejectConstruction = false;
     await vi.advanceTimersByTimeAsync(1000);
     latestSocket().open();
     latestSocket().message(JSON.stringify(snapshot));
     latestSocket().message("invalid");
     await vi.advanceTimersByTimeAsync(0);
-    expect(feed.current()).toEqual({ snapshot, settled: true, failed: true });
+    expect(feed.current()).toEqual({ snapshot, connection: "failed" });
     const count = feed.states.length;
     const old = latestSocket();
     await Effect.runPromise(Fiber.interrupt(feed.fiber));
@@ -194,7 +194,7 @@ it.each([false, true])(
         latestSocket().open();
         latestSocket().message(JSON.stringify(snapshot));
         await vi.advanceTimersByTimeAsync(300000);
-        expect(feed.current()).toEqual({ snapshot, settled: true, failed: false });
+        expect(feed.current()).toEqual({ snapshot, connection: "live" });
         expect(sockets).toHaveLength(1);
         await Effect.runPromise(Fiber.interrupt(feed.fiber));
         expect(latestSocket().closed).toBe(true);

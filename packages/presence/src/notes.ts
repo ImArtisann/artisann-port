@@ -39,17 +39,11 @@ export const NOTE_PAYLOAD_PREFIX = "note.v1:";
 
 /**
  * A stable, non-authoritative submission id: exactly 32 lowercase hex
- * characters. Length, trim and pattern are all schema constraints, so the
- * decoder itself cannot be bypassed with a padded or newline-suffixed id.
+ * characters. Without the `m` flag, `$` matches only at the end of input, so
+ * the decoder itself cannot be bypassed with a padded or newline-suffixed id.
  */
 export const NoteSubmissionId = Schema.String.check(
-    Schema.makeFilter<string>(
-        (value) =>
-            value.length === 32 && value === value.trim() && /^[0-9a-f]{32}$/u.test(value)
-                ? undefined
-                : false,
-        { identifier: "Presence.NoteSubmissionId" },
-    ),
+    Schema.isPattern(/^[0-9a-f]{32}$/u, { identifier: "Presence.NoteSubmissionId" }),
 );
 
 export type NoteSubmissionId = Schema.Schema.Type<typeof NoteSubmissionId>;
@@ -201,52 +195,56 @@ function base64UrlToBytes(encoded: string): Uint8Array {
     return bytes;
 }
 
+/** A review footer that does not hold a contract-valid payload. */
+class NotePayloadMismatch extends Schema.TaggedError<
+    NotePayloadMismatch,
+    { readonly brand: unique symbol }
+>()("NotePayloadMismatch", {}) {}
+
 /**
- * Encode the payload into its footer form (`note.v1:<base64url JSON>`).
- * The JSON text is validated by decoding it back through the schema, so an
- * out-of-contract payload never becomes a footer. Returns `Option.none()`
- * then.
+ * The payload's footer form (`note.v1:<base64url JSON>`). The JSON text is validated by
+ * decoding it back through the schema, so an out-of-contract payload never becomes a footer.
  */
+const encodeFooter = (payload: NoteReviewPayload) =>
+    Effect.gen(function* () {
+        const jsonText = yield* Effect.try({
+            try: () => JSON.stringify(payload),
+            catch: () => new NotePayloadMismatch(),
+        });
+
+        yield* decodePayloadText(jsonText);
+
+        return NOTE_PAYLOAD_PREFIX + bytesToBase64Url(new TextEncoder().encode(jsonText));
+    });
+
+/** The payload a footer holds; a wrong prefix, bad base64, or malformed JSON fails. */
+const decodeFooter = (encoded: string) =>
+    Effect.gen(function* () {
+        if (!encoded.startsWith(NOTE_PAYLOAD_PREFIX)) return yield* new NotePayloadMismatch();
+
+        const jsonText = yield* Effect.try({
+            try: () =>
+                new TextDecoder().decode(
+                    base64UrlToBytes(encoded.slice(NOTE_PAYLOAD_PREFIX.length)),
+                ),
+            catch: () => new NotePayloadMismatch(),
+        });
+
+        return yield* decodePayloadText(jsonText);
+    });
+
+/** Encode the payload into its footer form; an out-of-contract payload has none. */
 export function encodeNotePayload(payload: NoteReviewPayload): Option.Option<string> {
-    try {
-        const jsonText = JSON.stringify(payload);
-        const validated = Effect.runSyncExit(decodePayloadText(jsonText));
-
-        if (Exit.isFailure(validated)) return Option.none();
-
-        return Option.some(
-            NOTE_PAYLOAD_PREFIX + bytesToBase64Url(new TextEncoder().encode(jsonText)),
-        );
-    } catch {
-        return Option.none();
-    }
+    return Exit.getSuccess(Effect.runSyncExit(encodeFooter(payload)));
 }
 
 /**
- * Decode a footer back into the payload, or `Option.none()` on any mismatch:
- * wrong prefix, bad base64, malformed JSON, unknown version/state or field
- * violations. Untrusted input becomes `Option.none()` for fail-closed
- * handling, never an exception.
+ * Decode a footer back into the payload. Untrusted input that is not a contract-valid
+ * footer has no payload, for fail-closed handling, never an exception.
  */
 export function decodeNotePayload(encoded: string): Option.Option<NoteReviewPayload> {
-    if (!encoded.startsWith(NOTE_PAYLOAD_PREFIX)) return Option.none();
-
-    try {
-        const jsonText = new TextDecoder().decode(
-            base64UrlToBytes(encoded.slice(NOTE_PAYLOAD_PREFIX.length)),
-        );
-
-        const decoded = Effect.runSyncExit(decodePayloadText(jsonText));
-
-        return Exit.isSuccess(decoded) ? Option.some(decoded.value) : Option.none();
-    } catch {
-        return Option.none();
-    }
+    return Exit.getSuccess(Effect.runSyncExit(decodeFooter(encoded)));
 }
-
-// ---------------------------------------------------------------------------
-// Presentation: escaping and message shapes
-// ---------------------------------------------------------------------------
 
 /**
  * Escape Discord presentation formatting so visitor text renders as plain
@@ -275,21 +273,22 @@ export function noteRejectCustomId(id: EntryId): string {
 
 const CUSTOM_ID_PATTERN = /^note:(approve|reject):([a-z0-9-]{1,32})$/u;
 
+/** The decision a review button asks for. */
+export const NoteDecisionAction = Schema.Literals(["approve", "reject"]);
+
+export type NoteDecisionAction = typeof NoteDecisionAction.Type;
+
+const decodeNoteDecisionTarget = Schema.decodeUnknownOption(
+    Schema.Struct({ action: NoteDecisionAction, id: EntryId }),
+);
+
 /** Parse a custom id, or `Option.none()` when it is not a valid decision target. */
 export function parseNoteCustomId(
     customId: string,
-): Option.Option<{ action: "approve" | "reject"; id: string }> {
-    const match = CUSTOM_ID_PATTERN.exec(customId);
-
-    if (match === null) return Option.none();
-    const action = match[1];
-    const id = match[2];
-
-    if (action !== "approve" && action !== "reject") return Option.none();
-
-    if (id === undefined) return Option.none();
-
-    return Option.some({ action, id });
+): Option.Option<{ action: NoteDecisionAction; id: EntryId }> {
+    return Option.flatMap(Option.fromNullOr(CUSTOM_ID_PATTERN.exec(customId)), (match) =>
+        decodeNoteDecisionTarget({ action: match[1], id: match[2] }),
+    );
 }
 
 /** One Discord action row with the Ok/Delete pair. */
@@ -331,8 +330,8 @@ export interface NoteReviewMessage {
  * dedicated embed fields, escaped; the footer carries the lossless codec.
  * The submission id never appears in a control or link.
  */
-export function noteReviewMessage(payload: NoteReviewPayload): Option.Option<NoteReviewMessage> {
-    return Option.map(encodeNotePayload(payload), (footer): NoteReviewMessage => ({
+export function noteReviewMessage(payload: NoteReviewPayload) {
+    return Effect.map(encodeFooter(payload), (footer): NoteReviewMessage => ({
         embeds: [
             {
                 description: escapeNoteText(payload.body),
@@ -419,48 +418,45 @@ export interface ParsedWebhookUrl {
     readonly token: string;
 }
 
-const WEBHOOK_TOKEN_PATTERN = /^[A-Za-z0-9_-]+$/u;
-
 /**
- * Hosts Discord serves webhook execution URLs from. The host is validated
- * rather than rewritten: a URL pointing somewhere else is a misconfiguration,
- * not something to normalize into a Discord request.
+ * The parts of a Discord webhook execution URL. The host is validated rather than
+ * rewritten: a URL pointing somewhere else is a misconfiguration, not something to
+ * normalize into a Discord request.
  */
-const DISCORD_WEBHOOK_HOSTS: readonly string[] = ["discord.com", "discordapp.com"];
+const decodeWebhookLocation = Schema.decodeUnknownOption(
+    Schema.Struct({
+        protocol: Schema.Literal("https:"),
+        port: Schema.Literal(""),
+        search: Schema.Literal(""),
+        hash: Schema.Literal(""),
+        hostname: Schema.Literals(["discord.com", "discordapp.com"]),
+        path: Schema.Tuple([
+            Schema.Literal("api"),
+            Schema.Literal("webhooks"),
+            Schema.String.check(Schema.isPattern(/^[0-9]{17,20}$/u)),
+            Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]+$/u)),
+        ]),
+    }),
+);
 
 /**
- * Parse `https://discord.com/api/webhooks/<id>/<token>`. Returns
- * `Option.none()` on any mismatch; the token is never logged or exposed by the
- * caller.
+ * Parse `https://discord.com/api/webhooks/<id>/<token>`, when the URL is one. The token
+ * is never logged or exposed by the caller.
  */
 export function parseDiscordWebhookUrl(url: string): Option.Option<ParsedWebhookUrl> {
-    let parsed: URL;
-
-    try {
-        parsed = new URL(url);
-    } catch {
-        return Option.none();
-    }
-
-    if (parsed.protocol !== "https:" || parsed.port !== "" || parsed.search !== "") {
-        return Option.none();
-    }
-
-    if (parsed.hash !== "" || !DISCORD_WEBHOOK_HOSTS.includes(parsed.hostname)) {
-        return Option.none();
-    }
-
-    const parts = parsed.pathname.split("/").filter((part) => part !== "");
-
-    if (parts.length !== 4 || parts[0] !== "api" || parts[1] !== "webhooks") return Option.none();
-    const id = parts[2];
-    const token = parts[3];
-
-    if (id === undefined || token === undefined) return Option.none();
-
-    if (!/^[0-9]{17,20}$/u.test(id) || !WEBHOOK_TOKEN_PATTERN.test(token)) return Option.none();
-
-    return Option.some({ id, token });
+    return Option.liftThrowable(() => new URL(url))().pipe(
+        Option.flatMap((parsed) =>
+            decodeWebhookLocation({
+                protocol: parsed.protocol,
+                port: parsed.port,
+                search: parsed.search,
+                hash: parsed.hash,
+                hostname: parsed.hostname,
+                path: parsed.pathname.split("/").filter((part) => part !== ""),
+            }),
+        ),
+        Option.map(({ path: [, , id, token] }) => ({ id, token })),
+    );
 }
 
 /** Recompose an execution URL from parsed parts (never embeds into messages). */

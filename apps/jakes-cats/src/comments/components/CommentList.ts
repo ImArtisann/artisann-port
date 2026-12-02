@@ -1,9 +1,14 @@
 import type { PhotoComment } from "#domain/Contracts";
 import type { Html } from "@effect/ui/html";
+import type * as DateTime from "effect/DateTime";
 import { relativeTime } from "../relativeTime.ts";
 
 /** A photo's comments, newest first, with times counted from `now`. */
-export const CommentList = <M>(h: Html.H<M>, comments: ReadonlyArray<PhotoComment>, now: number) =>
+export const CommentList = <M>(
+    h: Html.H<M>,
+    comments: ReadonlyArray<PhotoComment>,
+    now: DateTime.Utc,
+) =>
     comments.length === 0
         ? h.p.class("text-pass text-sm").children("No comments yet.")
         : h.ul.attrs({ "aria-label": "Comments", class: "flex flex-col gap-3" }).children(

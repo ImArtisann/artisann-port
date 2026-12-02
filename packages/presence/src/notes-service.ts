@@ -3,6 +3,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as HttpBody from "effect/http/HttpBody";
 import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
@@ -16,6 +17,7 @@ import {
     noteReviewMessage,
     parseDiscordWebhookUrl,
     type NoteSubmissionInput,
+    type ParsedWebhookUrl,
 } from "./notes.ts";
 import type { NoteSubmission } from "./notes.ts";
 import { NoteSubmissionError } from "./api-errors.ts";
@@ -62,7 +64,14 @@ export interface NotesSubmissionContext {
     readonly ip: Option.Option<string>;
 }
 
+/** A request `Origin` header this deployment accepts note submissions from. */
+export const AcceptedOrigin = Schema.String.pipe(Schema.brand("Presence.AcceptedOrigin"));
+
+export type AcceptedOrigin = typeof AcceptedOrigin.Type;
+
 export interface NotesServiceContract {
+    /** The request origin, when this deployment accepts notes from it. */
+    readonly acceptedOrigin: (origin: Option.Option<string>) => Option.Option<AcceptedOrigin>;
     readonly submit: (
         raw: NoteSubmissionInput,
         context: NotesSubmissionContext,
@@ -80,24 +89,26 @@ const TurnstileResponse = Schema.Struct({
     metadata: Schema.optionalKey(TurnstileMetadata),
 });
 
-const decodeTurnstileResponseDocument = Schema.decodeUnknownEffect(
-    Schema.fromJsonString(TurnstileResponse),
-    { onExcessProperty: "ignore" },
-);
+/** Siteverify's answer for one token: only an `accepted` token may submit a note. */
+const TurnstileVerdict = Schema.Literals(["accepted", "rejected"]);
+
+type TurnstileVerdict = typeof TurnstileVerdict.Type;
 
 const ExecutedMessage = Schema.Struct({
     id: Schema.String.check(Schema.isPattern(/^[0-9]{17,20}$/u)),
     channel_id: Schema.String.check(Schema.isPattern(/^[0-9]{17,20}$/u)),
 });
 
-const decodeExecutedMessageDocument = Schema.decodeUnknownEffect(
-    Schema.fromJsonString(ExecutedMessage),
-    { onExcessProperty: "ignore" },
+/** A usable `cf-connecting-ip` value: non-blank, already trimmed, at most 64 characters. */
+const decodeClientIp = Schema.decodeUnknownOption(
+    Schema.NonEmptyString.check(Schema.isTrimmed(), Schema.isMaxLength(64)),
 );
 
 const SITEVERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
 
 const DUMMY_SECRET_KEY = "1x0000000000000000000000000000000AA";
+
+const DUMMY_TOKEN = "XXXX.DUMMY.TOKEN.XXXX";
 
 interface TurnstileRequestBody {
     readonly secret: string;
@@ -128,32 +139,6 @@ function isLocalOrigin(origin: string): boolean {
     }
 }
 
-/** Pure origin rule shared by the notes service and the RPC request boundary. */
-export function originAllowed(origin: string, websiteOrigin: string): boolean {
-    if (origin === websiteOrigin) return true;
-
-    // A localhost request origin is only meaningful when this deployment is
-    // itself configured for local development.
-    return isLocalOrigin(websiteOrigin) && LOCAL_ORIGIN_PATTERN.test(origin);
-}
-
-function rateLimitKey(
-    ip: Option.Option<string>,
-    origin: string,
-    websiteOrigin: string,
-): Option.Option<string> {
-    const usable = Option.filter(
-        ip,
-        (value) => value !== "" && value === value.trim() && value.length <= 64,
-    );
-
-    if (Option.isSome(usable)) return Option.some(`note:${usable.value}`);
-
-    return isLocalOrigin(websiteOrigin) && LOCAL_ORIGIN_PATTERN.test(origin)
-        ? Option.some("note:local-dev")
-        : Option.none();
-}
-
 const RateLimitResult = Schema.Struct({ success: Schema.Boolean });
 
 const decodeRateLimitResult = Schema.decodeUnknownEffect(RateLimitResult, {
@@ -166,14 +151,45 @@ export class NotesService extends Context.Service<NotesService, NotesServiceCont
         make: Effect.gen(function* () {
             const config = yield* NotesConfig;
             const limiter = yield* NotesRateLimit;
-            const client = yield* HttpClient.HttpClient;
+            // Only a 2xx response reaches a body decoder.
+            const client = HttpClient.filterStatusOk(yield* HttpClient.HttpClient);
+            const webhook = parseDiscordWebhookUrl(Redacted.value(config.discordNotesWebhookUrl));
+
+            // A localhost request origin, and the Turnstile dummy token, are only
+            // meaningful when this deployment is itself configured for local development.
+            const localDeployment = isLocalOrigin(config.websiteOrigin);
+
+            const decodeAcceptedOrigin = Schema.decodeUnknownOption(
+                AcceptedOrigin.check(
+                    Schema.makeFilter<string>(
+                        (origin) =>
+                            origin === config.websiteOrigin ||
+                            (localDeployment && LOCAL_ORIGIN_PATTERN.test(origin)),
+                        { identifier: "Presence.AcceptedOrigin" },
+                    ),
+                ),
+            );
+
+            const acceptedOrigin = (origin: Option.Option<string>) =>
+                Option.flatMap(origin, (value) => decodeAcceptedOrigin(value));
+
+            const rateLimitKey = (
+                ip: Option.Option<string>,
+                origin: AcceptedOrigin,
+            ): Option.Option<string> =>
+                Option.flatMap(ip, (value) => decodeClientIp(value)).pipe(
+                    Option.map((address) => `note:${address}`),
+                    Option.orElse(() =>
+                        localDeployment && LOCAL_ORIGIN_PATTERN.test(origin)
+                            ? Option.some("note:local-dev")
+                            : Option.none(),
+                    ),
+                );
 
             const verifyTurnstile = Effect.fn("Notes.verifyTurnstile")(function* (
-                token: string,
+                submission: NoteSubmission,
+                origin: AcceptedOrigin,
                 remoteIp: Option.Option<string>,
-                secret: string,
-                origin: string,
-                websiteOrigin: string,
             ) {
                 const hostname = yield* Effect.try({
                     try: () => new URL(origin).hostname,
@@ -182,73 +198,62 @@ export class NotesService extends Context.Service<NotesService, NotesServiceCont
 
                 // Development-only shortcut, gated on this deployment's own configuration:
                 // a caller cannot reach it by claiming a localhost Origin in production.
-                const local = isLocalOrigin(websiteOrigin) && isLocalOrigin(origin);
-                const dummy = local && token === "XXXX.DUMMY.TOKEN.XXXX";
-                const effectiveSecret = dummy ? DUMMY_SECRET_KEY : secret;
+                const dummy = localDeployment && submission.turnstileToken === DUMMY_TOKEN;
+
+                const secret = dummy ? DUMMY_SECRET_KEY : Redacted.value(config.turnstileSecretKey);
 
                 const response = yield* client
                     .post(SITEVERIFY_URL, {
                         acceptJson: true,
                         body: HttpBody.jsonUnsafe(
-                            turnstileRequestBody(effectiveSecret, token, remoteIp),
+                            turnstileRequestBody(secret, submission.turnstileToken, remoteIp),
                         ),
                     })
-                    .pipe(Effect.mapError(() => "siteverify-unreachable" as const));
+                    .pipe(Effect.mapError((error) => `siteverify-${error.reason._tag}` as const));
 
-                if (response.status >= 300) return yield* Effect.fail("siteverify-status" as const);
+                const result = yield* HttpClientResponse.schemaBodyJson(TurnstileResponse, {
+                    onExcessProperty: "ignore",
+                })(response).pipe(Effect.mapError(() => "siteverify-shape" as const));
 
-                const result = yield* response.text.pipe(
-                    Effect.flatMap(decodeTurnstileResponseDocument),
-                    Effect.mapError(() => "siteverify-shape" as const),
-                );
+                const testingKeyAccepted =
+                    dummy && result.success && result.metadata?.result_with_testing_key === true;
 
-                if (
-                    dummy &&
-                    result.success === true &&
-                    result.metadata?.result_with_testing_key === true
-                ) {
-                    return true;
-                }
-
-                return (
-                    result.success === true &&
+                const tokenAccepted =
+                    result.success &&
                     result.hostname === hostname &&
-                    result.action === TURNSTILE_ACTION
-                );
+                    result.action === TURNSTILE_ACTION;
+
+                return testingKeyAccepted || tokenAccepted
+                    ? ("accepted" satisfies TurnstileVerdict)
+                    : ("rejected" satisfies TurnstileVerdict);
             });
 
             const deliverReviewMessage = Effect.fn("Notes.deliverReview")(function* (
                 note: NoteSubmission,
-                webhookUrl: string,
-                channelId: string,
+                target: ParsedWebhookUrl,
             ) {
-                const payload = noteReviewMessage({
+                const payload = yield* noteReviewMessage({
                     v: 1,
                     id: note.id,
                     name: note.name,
                     body: note.body,
                     submittedAt: DateTime.formatIso(yield* DateTime.now),
                     state: "pending",
-                });
-
-                if (Option.isNone(payload)) return yield* Effect.fail("note-shape" as const);
+                }).pipe(Effect.mapError(() => "note-shape" as const));
 
                 const response = yield* client
-                    .post(webhookUrl, {
+                    .post(discordWebhookExecutionUrl(target), {
                         acceptJson: true,
                         urlParams: { wait: "true", with_components: "true" },
-                        body: HttpBody.jsonUnsafe(payload.value),
+                        body: HttpBody.jsonUnsafe(payload),
                     })
-                    .pipe(Effect.mapError(() => "webhook-unreachable" as const));
+                    .pipe(Effect.mapError((error) => `webhook-${error.reason._tag}` as const));
 
-                if (response.status >= 300) return yield* Effect.fail("webhook-status" as const);
+                const message = yield* HttpClientResponse.schemaBodyJson(ExecutedMessage, {
+                    onExcessProperty: "ignore",
+                })(response).pipe(Effect.mapError(() => "webhook-shape" as const));
 
-                const message = yield* response.text.pipe(
-                    Effect.flatMap(decodeExecutedMessageDocument),
-                    Effect.mapError(() => "webhook-shape" as const),
-                );
-
-                if (message.channel_id !== channelId)
+                if (message.channel_id !== config.discordNotesChannelId)
                     return yield* Effect.fail("webhook-channel" as const);
 
                 return message.id;
@@ -258,9 +263,7 @@ export class NotesService extends Context.Service<NotesService, NotesServiceCont
                 raw: NoteSubmissionInput,
                 context: NotesSubmissionContext,
             ) {
-                const origin = Option.filter(context.origin, (value) =>
-                    originAllowed(value, config.websiteOrigin),
-                );
+                const origin = acceptedOrigin(context.origin);
 
                 if (Option.isNone(origin)) {
                     return yield* new NoteSubmissionError({ reason: "forbidden" });
@@ -287,7 +290,7 @@ export class NotesService extends Context.Service<NotesService, NotesServiceCont
                     Effect.mapError(() => new NoteSubmissionError({ reason: "invalid" })),
                 );
 
-                const key = rateLimitKey(context.ip, origin.value, config.websiteOrigin);
+                const key = rateLimitKey(context.ip, origin.value);
 
                 if (Option.isNone(key)) {
                     return yield* new NoteSubmissionError({ reason: "forbidden" });
@@ -308,42 +311,36 @@ export class NotesService extends Context.Service<NotesService, NotesServiceCont
                     return yield* new NoteSubmissionError({ reason: "throttled" });
                 }
 
-                const verified = yield* verifyTurnstile(
-                    submission.turnstileToken,
-                    context.ip,
-                    Redacted.value(config.turnstileSecretKey),
-                    origin.value,
-                    config.websiteOrigin,
-                ).pipe(Effect.timeout("10 seconds"), Effect.option);
-
-                if (Option.isNone(verified)) {
-                    return yield* new NoteSubmissionError({ reason: "unavailable" });
-                }
-
-                if (!verified.value) return yield* new NoteSubmissionError({ reason: "forbidden" });
-
-                const webhook = parseDiscordWebhookUrl(
-                    Redacted.value(config.discordNotesWebhookUrl),
+                const verified = yield* verifyTurnstile(submission, origin.value, context.ip).pipe(
+                    Effect.timeoutOrElse({
+                        duration: "10 seconds",
+                        orElse: () => Effect.fail("siteverify-timeout" as const),
+                    }),
+                    Effect.tapError((reason) => Effect.logWarning("Notes.submit failed", reason)),
+                    Effect.mapError(() => new NoteSubmissionError({ reason: "unavailable" })),
                 );
+
+                if (verified === "rejected") {
+                    return yield* new NoteSubmissionError({ reason: "forbidden" });
+                }
 
                 if (Option.isNone(webhook)) {
                     return yield* new NoteSubmissionError({ reason: "unavailable" });
                 }
 
-                const delivered = yield* deliverReviewMessage(
-                    submission,
-                    discordWebhookExecutionUrl(webhook.value),
-                    config.discordNotesChannelId,
-                ).pipe(Effect.timeout("15 seconds"), Effect.option);
-
-                if (Option.isNone(delivered)) {
-                    return yield* new NoteSubmissionError({ reason: "unavailable" });
-                }
+                yield* deliverReviewMessage(submission, webhook.value).pipe(
+                    Effect.timeoutOrElse({
+                        duration: "15 seconds",
+                        orElse: () => Effect.fail("webhook-timeout" as const),
+                    }),
+                    Effect.tapError((reason) => Effect.logWarning("Notes.submit failed", reason)),
+                    Effect.mapError(() => new NoteSubmissionError({ reason: "unavailable" })),
+                );
 
                 return { status: "pending", id: submission.id } satisfies NoteSubmissionAccepted;
             });
 
-            return { submit };
+            return { acceptedOrigin, submit };
         }),
     },
 ) {

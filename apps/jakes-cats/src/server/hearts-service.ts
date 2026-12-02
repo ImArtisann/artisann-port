@@ -9,7 +9,8 @@ import { Photo } from "@artisann-port/cats-domain/photo.aggregate";
 import { PhotoIndex } from "@artisann-port/cats-domain/photo-index.projection";
 import { Timestamp } from "@artisann-port/cats-domain/photo.id";
 import type { PhotoTag } from "@artisann-port/presence/photos";
-import type { PhotoComment } from "#domain/Contracts";
+import { MAX_COMMENTS_PER_PHOTO, type CatPhotoKey, type PhotoComment } from "#domain/Contracts";
+import type { VisitorId } from "./visitor.ts";
 
 export interface HeartsStatement {
     bind(...values: unknown[]): HeartsStatement;
@@ -40,24 +41,27 @@ export class HeartsError extends Schema.TaggedError<
 
 export interface HeartsOperations {
     readonly countsFor: (tag: PhotoTag) => Effect.Effect<ReadonlyMap<string, number>, HeartsError>;
-    readonly heartedBy: (visitorId: string) => Effect.Effect<ReadonlySet<string>, HeartsError>;
-    readonly heart: (key: string, visitorId: string) => Effect.Effect<number, HeartsError>;
+    readonly heartedBy: (visitorId: VisitorId) => Effect.Effect<ReadonlySet<string>, HeartsError>;
+    readonly heart: (key: CatPhotoKey, visitorId: VisitorId) => Effect.Effect<number, HeartsError>;
     readonly register: (
         key: string,
         tag: PhotoTag,
         uploadedAt: string,
     ) => Effect.Effect<void, HeartsError>;
+    /** The photo's newest comments, at most `MAX_COMMENTS_PER_PHOTO` of them. */
     readonly commentsFor: (
-        key: string,
-        limit: number,
-        visitorId: string,
+        key: CatPhotoKey,
+        visitorId: VisitorId,
     ) => Effect.Effect<PhotoComment[], HeartsError>;
     readonly addComment: (
-        key: string,
-        visitorId: string,
+        key: CatPhotoKey,
+        visitorId: VisitorId,
         body: string,
     ) => Effect.Effect<PhotoComment, HeartsError>;
 }
+
+/** The visitor reads and writes, which the migration's active authority answers. */
+type HeartsAuthority = Omit<HeartsOperations, "register">;
 
 export const HEARTS_COUNTS_SQL =
     "SELECT h.photo_key AS key, COUNT(*) AS likes FROM photo_hearts h WHERE h.photo_key LIKE ?1 || '/%' GROUP BY h.photo_key";
@@ -94,9 +98,15 @@ const CommentRow = Schema.Struct({
     created_at: Timestamp,
 });
 
-export const AuthorityRow = Schema.Struct({
-    mode: Schema.Literals(["source", "fenced", "domain"]),
-});
+/**
+ * Which store answers hearts and comments: the source D1 tables, the source frozen for the
+ * handoff, or the Domain model after it.
+ */
+export const AuthorityMode = Schema.Literals(["source", "fenced", "domain"]);
+
+export type AuthorityMode = typeof AuthorityMode.Type;
+
+export const AuthorityRow = Schema.Struct({ mode: AuthorityMode });
 
 export const authorityMode = Effect.fn("Cats.authorityMode")(function* (db: HeartsD1Binding) {
     const row = yield* Effect.tryPromise({
@@ -119,75 +129,120 @@ export class HeartsService extends Context.Service<HeartsService, HeartsOperatio
             const photo = yield* Photo;
             const projection = yield* PhotoIndex.Progress;
 
-            const table = Effect.map(authorityMode(db), (mode) =>
-                mode === "domain" ? "cats_domain_hearts" : "photo_hearts",
-            );
+            /** One statement's decoded rows; a failed read or a bad row fails `operation`. */
+            const rows = <A>(
+                operation: HeartsError["operation"],
+                statement: HeartsStatement,
+                row: Schema.Codec<A, unknown>,
+            ) =>
+                Effect.tryPromise({ try: () => statement.all(), catch: failure(operation) }).pipe(
+                    Effect.flatMap((result) =>
+                        Schema.decodeEffect(Schema.Array(row))(result.results).pipe(
+                            Effect.mapError(failure(operation)),
+                        ),
+                    ),
+                );
 
-            const countsFor = Effect.fn("Hearts.countsFor")(function* (tag: PhotoTag) {
-                const source = yield* table;
+            /** One statement's first row, decoded, as `rows` does. */
+            const firstRow = <A>(
+                operation: HeartsError["operation"],
+                statement: HeartsStatement,
+                row: Schema.Codec<A, unknown>,
+            ) =>
+                Effect.tryPromise({ try: () => statement.first(), catch: failure(operation) }).pipe(
+                    Effect.flatMap((first) =>
+                        Schema.decodeEffect(row)(first).pipe(Effect.mapError(failure(operation))),
+                    ),
+                );
 
-                const result = yield* Effect.tryPromise({
-                    try: () =>
-                        db
-                            .prepare(HEARTS_COUNTS_SQL.replace("photo_hearts", source))
-                            .bind(tag)
-                            .all(),
-                    catch: failure("counts"),
-                });
+            /** Heart counts per photo of a collection, from the source table or its projection. */
+            const countsIn = (table: string) => (tag: PhotoTag) =>
+                rows(
+                    "counts",
+                    db.prepare(HEARTS_COUNTS_SQL.replace("photo_hearts", table)).bind(tag),
+                    CountRow,
+                ).pipe(Effect.map((counts) => new Map(counts.map((row) => [row.key, row.likes]))));
 
-                const rows = yield* Schema.decodeUnknownEffect(Schema.Array(CountRow))(
-                    result.results,
-                ).pipe(Effect.mapError(failure("counts")));
+            /** The photos a visitor hearted, from the source table or its projection. */
+            const heartedIn = (table: string) => (visitorId: VisitorId) =>
+                rows(
+                    "hearted",
+                    db.prepare(HEARTS_HEARTED_SQL.replace("photo_hearts", table)).bind(visitorId),
+                    KeyRow,
+                ).pipe(Effect.map((keys) => new Set(keys.map((row) => row.key))));
 
-                return new Map(rows.map((row) => [row.key, row.likes]));
-            });
+            const source: HeartsAuthority = {
+                countsFor: countsIn("photo_hearts"),
+                heartedBy: heartedIn("photo_hearts"),
+                heart: Effect.fnUntraced(function* (key, visitorId) {
+                    const createdAt = DateTime.formatIso(yield* DateTime.now);
 
-            const heartedBy = Effect.fn("Hearts.heartedBy")(function* (visitorId: string) {
-                const source = yield* table;
+                    const written = yield* Effect.tryPromise({
+                        try: () =>
+                            db.prepare(HEARTS_HEART_SQL).bind(key, visitorId, createdAt).run(),
+                        catch: failure("heart"),
+                    });
 
-                const result = yield* Effect.tryPromise({
-                    try: () =>
-                        db
-                            .prepare(HEARTS_HEARTED_SQL.replace("photo_hearts", source))
-                            .bind(visitorId)
-                            .all(),
-                    catch: failure("hearted"),
-                });
+                    if (!written.success) return yield* new HeartsError({ operation: "heart" });
 
-                const rows = yield* Schema.decodeUnknownEffect(Schema.Array(KeyRow))(
-                    result.results,
-                ).pipe(Effect.mapError(failure("hearted")));
+                    const count = yield* firstRow(
+                        "heart",
+                        db.prepare(HEARTS_COUNT_SQL).bind(key),
+                        Count,
+                    );
 
-                return new Set(rows.map((row) => row.key));
-            });
+                    return count.likes;
+                }),
+                commentsFor: (key, visitorId) =>
+                    rows(
+                        "comments",
+                        db.prepare(COMMENTS_FOR_SQL).bind(key, MAX_COMMENTS_PER_PHOTO),
+                        CommentRow,
+                    ).pipe(
+                        Effect.map((comments) =>
+                            comments.map((row) => ({
+                                id: row.id,
+                                body: row.body,
+                                createdAt: row.created_at,
+                                mine: row.visitor_id === visitorId,
+                            })),
+                        ),
+                    ),
+                addComment: Effect.fnUntraced(function* (key, visitorId, body) {
+                    const createdAt = DateTime.formatIso(yield* DateTime.now);
 
-            const heart = Effect.fn("Hearts.heart")(function* (key: string, visitorId: string) {
-                const mode = yield* authorityMode(db);
+                    const comment = yield* firstRow(
+                        "comment",
+                        db.prepare(COMMENT_INSERT_SQL).bind(key, visitorId, body, createdAt),
+                        CommentRow,
+                    );
 
-                if (mode === "fenced") return yield* new HeartsError({ operation: "heart" });
+                    return {
+                        id: comment.id,
+                        body: comment.body,
+                        createdAt: comment.created_at,
+                        mine: true,
+                    };
+                }),
+            };
 
-                if (mode === "domain") {
+            const domain: HeartsAuthority = {
+                countsFor: countsIn("cats_domain_hearts"),
+                heartedBy: heartedIn("cats_domain_hearts"),
+                heart: Effect.fnUntraced(function* (key, visitorId) {
                     const receipt = yield* photo.send(key, new HeartPhoto({ visitorId }));
                     yield* projection.caughtUp(receipt).pipe(Effect.mapError(failure("heart")));
 
                     // No-op receipts have no events for caughtUp to wait on.
                     if (receipt.events.length === 0) {
-                        const row = yield* Effect.tryPromise({
-                            try: () =>
-                                db
-                                    .prepare(
-                                        HEARTS_COUNT_SQL.replace(
-                                            "photo_hearts",
-                                            "cats_domain_hearts",
-                                        ),
-                                    )
-                                    .bind(key)
-                                    .first(),
-                            catch: failure("heart"),
-                        });
-
-                        const projected = yield* Schema.decodeUnknownEffect(Count)(row).pipe(
-                            Effect.mapError(failure("heart")),
+                        const projected = yield* firstRow(
+                            "heart",
+                            db
+                                .prepare(
+                                    HEARTS_COUNT_SQL.replace("photo_hearts", "cats_domain_hearts"),
+                                )
+                                .bind(key),
+                            Count,
                         );
 
                         if (projected.likes < receipt.reply.likes)
@@ -195,26 +250,52 @@ export class HeartsService extends Context.Service<HeartsService, HeartsOperatio
                     }
 
                     return receipt.reply.likes;
-                }
+                }),
+                commentsFor: (key, visitorId) =>
+                    Effect.map(photo.state(key), (state) =>
+                        [...state.comments]
+                            .sort((a, b) => b.id - a.id)
+                            .slice(0, MAX_COMMENTS_PER_PHOTO)
+                            .map((comment) => ({
+                                id: comment.id,
+                                body: comment.body,
+                                createdAt: comment.createdAt,
+                                mine: comment.visitorId === visitorId,
+                            })),
+                    ),
+                addComment: Effect.fnUntraced(function* (key, visitorId, body) {
+                    const receipt = yield* photo
+                        .send(key, new AcceptComment({ visitorId, body }))
+                        .pipe(Effect.mapError(failure("comment")));
 
-                const createdAt = DateTime.formatIso(yield* DateTime.now);
+                    yield* projection.caughtUp(receipt).pipe(Effect.mapError(failure("comment")));
+                    const comment = receipt.reply.comment;
 
-                const written = yield* Effect.tryPromise({
-                    try: () => db.prepare(HEARTS_HEART_SQL).bind(key, visitorId, createdAt).run(),
-                    catch: failure("heart"),
-                });
+                    if (comment === null) return yield* new HeartsError({ operation: "comment" });
 
-                if (!written.success) return yield* new HeartsError({ operation: "heart" });
+                    return {
+                        id: comment.id,
+                        body: comment.body,
+                        createdAt: comment.createdAt,
+                        mine: true,
+                    };
+                }),
+            };
 
-                const row = yield* Effect.tryPromise({
-                    try: () => db.prepare(HEARTS_COUNT_SQL).bind(key).first(),
-                    catch: failure("heart"),
-                });
+            const authorities: Readonly<Record<AuthorityMode, HeartsAuthority>> = {
+                source,
+                // The fence freezes the source for convergence: reads go on, writes wait for the
+                // handoff.
+                fenced: {
+                    ...source,
+                    heart: () => Effect.fail(new HeartsError({ operation: "heart" })),
+                    addComment: () => Effect.fail(new HeartsError({ operation: "comment" })),
+                },
+                domain,
+            };
 
-                return (yield* Schema.decodeUnknownEffect(Count)(row).pipe(
-                    Effect.mapError(failure("heart")),
-                )).likes;
-            });
+            /** The authority the migration has made active, read again for every call. */
+            const active = Effect.map(authorityMode(db), (mode) => authorities[mode]);
 
             const register = Effect.fn("Hearts.register")(function* (
                 key: string,
@@ -232,95 +313,34 @@ export class HeartsService extends Context.Service<HeartsService, HeartsOperatio
                 if (!written.success) return yield* new HeartsError({ operation: "register" });
             });
 
-            const commentsFor = Effect.fn("Hearts.commentsFor")(function* (
-                key: string,
-                limit: number,
-                visitorId: string,
-            ) {
-                const mode = yield* authorityMode(db);
-
-                if (mode === "domain") {
-                    const state = yield* photo.state(key);
-
-                    return [...state.comments]
-                        .sort((a, b) => b.id - a.id)
-                        .slice(0, limit)
-                        .map((comment) => ({
-                            id: comment.id,
-                            body: comment.body,
-                            createdAt: comment.createdAt,
-                            mine: comment.visitorId === visitorId,
-                        }));
-                }
-
-                const result = yield* Effect.tryPromise({
-                    try: () => db.prepare(COMMENTS_FOR_SQL).bind(key, limit).all(),
-                    catch: failure("comments"),
-                });
-
-                const rows = yield* Schema.decodeUnknownEffect(Schema.Array(CommentRow))(
-                    result.results,
-                ).pipe(Effect.mapError(failure("comments")));
-
-                return rows.map((row) => ({
-                    id: row.id,
-                    body: row.body,
-                    createdAt: row.created_at,
-                    mine: row.visitor_id === visitorId,
-                }));
-            });
-
-            const addComment = Effect.fn("Hearts.addComment")(function* (
-                key: string,
-                visitorId: string,
-                body: string,
-            ) {
-                const mode = yield* authorityMode(db);
-
-                if (mode === "fenced") return yield* new HeartsError({ operation: "comment" });
-
-                if (mode === "domain") {
-                    const receipt = yield* photo
-                        .send(key, new AcceptComment({ visitorId, body }))
-                        .pipe(Effect.mapError(failure("comment")));
-
-                    yield* projection.caughtUp(receipt).pipe(Effect.mapError(failure("comment")));
-                    const comment = receipt.reply.comment;
-
-                    if (comment === null) return yield* new HeartsError({ operation: "comment" });
-
-                    return {
-                        id: comment.id,
-                        body: comment.body,
-                        createdAt: comment.createdAt,
-                        mine: true,
-                    };
-                }
-
-                const createdAt = DateTime.formatIso(yield* DateTime.now);
-
-                const row = yield* Effect.tryPromise({
-                    try: () =>
-                        db
-                            .prepare(COMMENT_INSERT_SQL)
-                            .bind(key, visitorId, body, createdAt)
-                            .first(),
-                    catch: failure("comment"),
-                });
-
-                const comment = yield* Schema.decodeUnknownEffect(CommentRow)(row).pipe(
-                    Effect.mapError(failure("comment")),
-                );
-
-                return {
-                    id: comment.id,
-                    body: comment.body,
-                    createdAt: comment.created_at,
-                    mine: true,
-                };
-            });
-
-            return { countsFor, heartedBy, heart, register, commentsFor, addComment };
+            return {
+                countsFor: Effect.fn("Hearts.countsFor")(function* (tag: PhotoTag) {
+                    return yield* (yield* active).countsFor(tag);
+                }),
+                heartedBy: Effect.fn("Hearts.heartedBy")(function* (visitorId: VisitorId) {
+                    return yield* (yield* active).heartedBy(visitorId);
+                }),
+                heart: Effect.fn("Hearts.heart")(function* (
+                    key: CatPhotoKey,
+                    visitorId: VisitorId,
+                ) {
+                    return yield* (yield* active).heart(key, visitorId);
+                }),
+                register,
+                commentsFor: Effect.fn("Hearts.commentsFor")(function* (
+                    key: CatPhotoKey,
+                    visitorId: VisitorId,
+                ) {
+                    return yield* (yield* active).commentsFor(key, visitorId);
+                }),
+                addComment: Effect.fn("Hearts.addComment")(function* (
+                    key: CatPhotoKey,
+                    visitorId: VisitorId,
+                    body: string,
+                ) {
+                    return yield* (yield* active).addComment(key, visitorId, body);
+                }),
+            };
         }),
     },
 ) {

@@ -4,6 +4,8 @@
  * this module never reaches for configuration or credentials.
  */
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import * as SchemaTransformation from "effect/SchemaTransformation";
 import { assetWidthLadder, type AssetEntry } from "./config.ts";
 import { ASSET_MANIFEST, type AssetPath } from "./manifest.gen.ts";
 
@@ -86,26 +88,26 @@ export function assetHost(hostOrOrigin: string): string {
 }
 
 /**
- * Narrow an arbitrary string — a content frontmatter field, a CMS value — to a
- * manifest path. Returns `None` for anything the manifest does not have, which
- * is also how a call site stays typecheckable while the manifest is empty.
+ * A manifest path decoded from an arbitrary string — a content frontmatter
+ * field, a CMS value — with an optional leading `/`. Decoding is also how a
+ * call site stays typecheckable while the manifest is empty.
  */
-export function resolveAssetPath(value: string): Option.Option<AssetPath> {
-    const path = value.startsWith("/") ? value.slice(1) : value;
+const AssetPathFromString = Schema.String.pipe(
+    Schema.decodeTo(
+        Schema.String.pipe(
+            Schema.refine((path): path is AssetPath => Object.hasOwn(ASSET_MANIFEST, path), {
+                message: "Unknown asset: add it under packages/assets/images/",
+            }),
+        ),
+        SchemaTransformation.transform({
+            decode: (value) => value.replace(/^\//u, ""),
+            encode: (path) => path,
+        }),
+    ),
+);
 
-    if (!Object.hasOwn(ASSET_MANIFEST, path)) return Option.none();
+/** `None` for anything the manifest does not have. */
+export const resolveAssetPath = Schema.decodeOption(AssetPathFromString);
 
-    // SAFETY: the own-key check establishes path as a manifest key.
-    return Option.some(path as AssetPath);
-}
-
-/** Same lookup, but a missing asset is a bug rather than an omitted image. */
-export function requireAssetPath(value: string): AssetPath {
-    const path = resolveAssetPath(value);
-
-    if (Option.isNone(path)) {
-        throw new Error(`Unknown asset ${value}: add it under packages/assets/images/`);
-    }
-
-    return path.value;
-}
+/** Same lookup, but a missing asset is a bug rather than an omitted image, so it throws. */
+export const requireAssetPath = Schema.decodeSync(AssetPathFromString);

@@ -6,6 +6,7 @@ import * as Effect from "effect/Effect";
 import { DEFAULT_ASSETS_BUCKET_NAME } from "@artisann-port/assets/config";
 import { GITHUB_CRON, PRESENCE_HOST } from "./src/config.ts";
 import { Snapshots } from "./src/database.ts";
+import { currentDeployment, Deployment } from "./src/deployment.ts";
 import PortfolioBackend from "./src/domain-worker.ts";
 
 export default Alchemy.Stack(
@@ -15,7 +16,7 @@ export default Alchemy.Stack(
         state: Cloudflare.state(),
     },
     Effect.gen(function* () {
-        const stage = yield* Alchemy.Stage;
+        const deployment = yield* currentDeployment;
         const snapshots = yield* Snapshots;
 
         const native = yield* Cloudflare.Worker("Presence", {
@@ -24,8 +25,10 @@ export default Alchemy.Stack(
                 PRESENCE_KV: snapshots,
                 PORT_GITHUB_TOKEN: Config.Redacted("PORT_GITHUB_TOKEN"),
             },
-            crons: stage === "prod" ? [GITHUB_CRON] : [],
-            domain: stage === "prod" ? PRESENCE_HOST : undefined,
+            ...Deployment.$match(deployment, {
+                Production: () => ({ crons: [GITHUB_CRON], domain: PRESENCE_HOST }),
+                Preview: () => ({ crons: [], domain: undefined }),
+            }),
             compatibility: { flags: ["nodejs_compat"] },
         });
 

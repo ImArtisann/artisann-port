@@ -14,7 +14,8 @@ import {
 import { Command, Subscription, UiSchema, UiStruct } from "@effect/ui";
 import { Html, HtmlSubscription } from "@effect/ui/html";
 import { DateTime, Effect, Option, Random, Schema, Stream } from "effect";
-import { PortfolioHttp } from "../../lib/api-client.ts";
+import * as HttpClient from "effect/http/HttpClient";
+import { postNote } from "../../lib/api-client.ts";
 import { reconcileOrder } from "../../lib/shuffle.ts";
 
 const LOCAL_NOTES_KEY = "artisann:visitor-notes";
@@ -108,7 +109,9 @@ export const NotesProviderRequests = {
     RequestedCloseComposer: { placement: NotesPlacement },
     UpdatedName: { value: Schema.String },
     UpdatedBody: { value: Schema.String },
-    ReceivedToken: { generation: Schema.Finite, token: Schema.NullOr(Schema.String) },
+    ReceivedToken: { generation: Schema.Finite, token: Schema.String },
+    /** Turnstile voided the generation's token: it expired, or the widget failed. */
+    VoidedToken: { generation: Schema.Finite },
     SubmittedNoteForm: {},
     MeasuredNote: { placement: NotesPlacement, id: Schema.String, height: Schema.Finite },
     FocusedNameField: {},
@@ -137,27 +140,33 @@ export const NotesProviderMessage = UiSchema.TaggedEnum({
 
 export type NotesProviderMessage = typeof NotesProviderMessage.Type;
 
-const readLocalNotes = (): ReadonlyArray<LocalNote> => {
+/** This browser's local notes; a corrupt copy reads as none. */
+const readLocalNotes: Effect.Effect<ReadonlyArray<LocalNote>> = Effect.gen(function* () {
     if (!("localStorage" in globalThis)) return [];
 
-    try {
-        const stored = globalThis.localStorage.getItem(LOCAL_NOTES_KEY);
+    const stored = yield* Effect.try(() => globalThis.localStorage.getItem(LOCAL_NOTES_KEY));
 
-        if (stored === null) return [];
+    if (stored === null) return [];
 
-        return Option.getOrElse(decodeStoredNotes(stored), () => []);
-    } catch {
-        // Blocked browser storage must not disable notes for the current visit.
-        return [];
-    }
-};
+    return Option.getOrElse(decodeStoredNotes(stored), () => []);
+}).pipe(
+    // Blocked browser storage must not disable notes for the current visit.
+    Effect.catch((error) =>
+        Effect.as(
+            Effect.logWarning("Browser storage blocked reading the visitor notes", {
+                error: error._tag,
+            }),
+            [],
+        ),
+    ),
+);
 
 export const LoadNotes = Command.make(
     "LoadNotes",
     { args: { approved: Schema.Array(Schema.String) } },
     ({ approved }) =>
         Effect.gen(function* () {
-            const notes = yield* Effect.sync(readLocalNotes);
+            const notes = yield* readLocalNotes;
             const approvedIds = new Set(approved);
 
             const ids = [
@@ -175,19 +184,29 @@ export const PersistNotes = Command.make(
     "PersistNotes",
     { args: { notes: Schema.Array(LocalNote) } },
     ({ notes }) =>
-        Effect.sync(() => {
+        Effect.gen(function* () {
             if (!("localStorage" in globalThis)) return;
 
-            try {
-                globalThis.localStorage.setItem(LOCAL_NOTES_KEY, JSON.stringify(notes));
-            } catch {
-                try {
-                    // A stale approved copy must not reappear after an owner removes it.
-                    globalThis.localStorage.removeItem(LOCAL_NOTES_KEY);
-                } catch {
-                    // The shared Model remains authoritative for this visit without storage.
-                }
-            }
+            yield* Effect.try(() =>
+                globalThis.localStorage.setItem(LOCAL_NOTES_KEY, JSON.stringify(notes)),
+            ).pipe(
+                Effect.catch((error) =>
+                    Effect.logWarning("Browser storage refused the visitor notes", {
+                        error: error._tag,
+                    }).pipe(
+                        // A stale approved copy must not reappear after an owner removes it.
+                        Effect.andThen(
+                            Effect.try(() => globalThis.localStorage.removeItem(LOCAL_NOTES_KEY)),
+                        ),
+                    ),
+                ),
+                // The shared Model remains authoritative for this visit without storage.
+                Effect.catch((error) =>
+                    Effect.logWarning("Browser storage kept stale visitor notes", {
+                        error: error._tag,
+                    }),
+                ),
+            );
         }),
 );
 
@@ -211,24 +230,28 @@ export const PrepareSubmission = Command.make(
         ),
 );
 
+/** Sends one note; only an answer that accepts this very note succeeds. */
 export class SubmitNote extends Command.Service<SubmitNote>()("notes/SubmitNote", {
     args: { submission: NoteSubmission },
     success: NotesProviderMessage,
 }) {
     static readonly layer = this.toLayer(
         Effect.gen(function* () {
-            const http = yield* PortfolioHttp;
+            const client = yield* HttpClient.HttpClient;
 
             return ({ submission }) =>
                 Effect.gen(function* () {
                     const submittedAt = DateTime.formatIso(yield* DateTime.now);
 
-                    return yield* http.submitNote(submission).pipe(
+                    return yield* postNote(client, submission).pipe(
+                        Effect.tapError((error) =>
+                            Effect.logWarning("The note submission failed", { error: error._tag }),
+                        ),
                         Effect.match({
                             onFailure: () =>
                                 NotesProviderMessage.FailedSubmitNote({ id: submission.id }),
                             onSuccess: (accepted) =>
-                                accepted.status === "pending" && accepted.id === submission.id
+                                accepted.id === submission.id
                                     ? NotesProviderMessage.SucceededSubmitNote({
                                           submission,
                                           submittedAt,
@@ -240,6 +263,12 @@ export class SubmitNote extends Command.Service<SubmitNote>()("notes/SubmitNote"
         }),
     );
 }
+
+/** Whether a Turnstile answer is for the open composer's current, not yet submitted challenge. */
+const answersChallenge = (model: NotesProviderModel, generation: number): boolean =>
+    generation === model.challengeGeneration &&
+    model.composerPlacement !== null &&
+    model.submitState !== "submitting";
 
 const isEnabled = (props: NotesProviderProps): boolean =>
     props.composerEnabled && props.siteKey.length > 0;
@@ -366,6 +395,7 @@ const NotesProviderDef = Html.component({
             "UpdatedName",
             "UpdatedBody",
             "ReceivedToken",
+            "VoidedToken",
             "SubmittedNoteForm",
             "MeasuredNote",
             "FocusedNameField",
@@ -425,10 +455,10 @@ const submittedNoteForm = NotesProviderDef.update("SubmittedNoteForm", ($) => {
  * approved.
  *
  * A headless owner can't take `Component.provide`, so the page that renders it provides
- * `SubmitNote.layer` with `PortfolioHttp`. Shell wiring, all of it:
+ * `SubmitNote.layer`, whose `HttpClient` the host provides. Shell wiring, all of it:
  *
- * 1. Provide `SubmitNote.layer` on the page component, beside `PortfolioHttp`, which it needs:
- *    `PageNoDeps.pipe(Component.provide(SubmitNote.layer.pipe(Layer.provide(portfolioHttp))))`.
+ * 1. Provide `SubmitNote.layer` on the page component:
+ *    `PageNoDeps.pipe(Component.provide(SubmitNote.layer))`.
  * 2. Render one `NotesProvider` whose `view` contains both placements, each keyed by its
  *    placement:
  *
@@ -524,11 +554,9 @@ export const NotesProvider = NotesProviderDef.make({
         UpdatedBody: ($, { value }) =>
             editDraft($.model, $.model.name, value.slice(0, NOTE_BODY_MAX)),
         ReceivedToken: ($, { generation, token }) =>
-            generation === $.model.challengeGeneration &&
-            $.model.composerPlacement !== null &&
-            $.model.submitState !== "submitting"
-                ? $.evolve({ token })
-                : $.model,
+            answersChallenge($.model, generation) ? $.evolve({ token }) : $.model,
+        VoidedToken: ($, { generation }) =>
+            answersChallenge($.model, generation) ? $.evolve({ token: null }) : $.model,
         SubmittedNoteForm: submittedNoteForm,
         CompletedPrepareSubmission: ($, { submission, payload }) =>
             $.model.submitState !== "submitting" || $.model.submission !== null

@@ -5,7 +5,15 @@ import { CatsInternalApi } from "@artisann-port/cats-domain/cats-internal.api";
 import { HeartService } from "../src/server/heart-service.ts";
 import { MigrationService } from "../src/server/migration-service.ts";
 import { HeartsService } from "../src/server/hearts-service.ts";
-import { ORIGINAL_TIME, PHOTO_A, PHOTO_B, VISITOR_A, VISITOR_B, catsWorld } from "./cats-world.ts";
+import {
+    ORIGINAL_TIME,
+    PHOTO_A,
+    PHOTO_B,
+    VISITOR_A,
+    VISITOR_B,
+    catsWorld,
+    requester,
+} from "./cats-world.ts";
 
 it("imports an online baseline, retries durable replay, fences old writers and hands off without losing acknowledged writes", async () => {
     const world = catsWorld();
@@ -112,13 +120,13 @@ it("imports an online baseline, retries durable replay, fences old writers and h
                     createdAt: ORIGINAL_TIME,
                 });
                 const heart = yield* HeartService;
-                expect((yield* heart.heart(PHOTO_A, VISITOR_A, "ip-a")).likes).toBe(2);
+                expect(
+                    (yield* heart.heart({ key: PHOTO_A }, requester(VISITOR_A, "ip-a"))).likes,
+                ).toBe(2);
 
                 const after = yield* heart.comment(
-                    PHOTO_A,
-                    VISITOR_A,
-                    "ip-a",
-                    "Written only to the new authority",
+                    { key: PHOTO_A, body: "Written only to the new authority" },
+                    requester(VISITOR_A, "ip-a"),
                 );
 
                 expect(after.comment).toMatchObject({ id: 44, mine: true });

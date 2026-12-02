@@ -5,18 +5,32 @@ export const VISITOR_COOKIE = "jc_visitor";
 
 export const VISITOR_COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 365;
 
-export const VisitorId = Schema.String.check(Schema.isPattern(/^[0-9a-f]{32}$/u));
+/** The anonymous visitor a `jc_visitor` cookie names; never shown in a response or a log. */
+export const VisitorId = Schema.String.check(Schema.isPattern(/^[0-9a-f]{32}$/u)).pipe(
+    Schema.brand("VisitorId"),
+);
 
 export type VisitorId = typeof VisitorId.Type;
 
 export const decodeVisitorId = Schema.decodeUnknownOption(VisitorId);
 
-export function visitorIdFromBytes(bytes: Uint8Array): string {
+/** The client the edge rate limiter counts: its connecting IP, or one shared unknown client. */
+export const ClientKey = Schema.String.pipe(Schema.brand("ClientKey"));
+
+export type ClientKey = typeof ClientKey.Type;
+
+/** Who asks for a write: the visitor it is stored for, and the client the rate limit counts. */
+export interface Requester {
+    readonly visitorId: VisitorId;
+    readonly client: ClientKey;
+}
+
+export function visitorIdFromBytes(bytes: Uint8Array): VisitorId {
     let id = "";
 
     for (const byte of bytes) id += byte.toString(16).padStart(2, "0");
 
-    return id;
+    return VisitorId.make(id);
 }
 
 export interface Visitor {
@@ -24,7 +38,11 @@ export interface Visitor {
     readonly cookie: Option.Option<string>;
 }
 
-export function resolveVisitor(request: Request): Visitor {
+/**
+ * The visitor the request's `jc_visitor` cookie names or, without a valid one, a freshly minted
+ * random visitor with the `Set-Cookie` that keeps it.
+ */
+export function readOrMintVisitor(request: Request): Visitor {
     for (const part of (request.headers.get("cookie") ?? "").split(";")) {
         const [name, value] = part.trim().split("=");
 
@@ -45,6 +63,6 @@ export function resolveVisitor(request: Request): Visitor {
     };
 }
 
-export function clientKey(request: Request): string {
-    return request.headers.get("cf-connecting-ip") ?? "unknown-client";
+export function clientKey(request: Request): ClientKey {
+    return ClientKey.make(request.headers.get("cf-connecting-ip") ?? "unknown-client");
 }

@@ -12,9 +12,11 @@ import { PresenceLive } from "./presence-service.ts";
 import { GithubLive } from "./github.ts";
 import { NotesLive } from "./notes-service.ts";
 import { WeatherLive } from "./weather-service.ts";
+import { WriterAuthorization } from "./writer-authorization.ts";
 
 const NativeCapabilities = Layer.mergeAll(
     NativePortfolioBindingsLive,
+    WriterAuthorization.layer,
     FetchHttpClient.layer,
     DomainCloudflare.layerDurableObjects(),
 );

@@ -1,12 +1,19 @@
 import * as Domain from "@alchemy.run/domain";
+import * as Arr from "effect/Array";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { MAX_NOTES, SiteContent, type IsoTimestamp } from "../content.ts";
+import { MAX_NOTES, NoteBody, NoteName, SiteContent } from "../content.ts";
 import { requirePortfolioActor } from "../portfolio-authority.middleware.ts";
 import { SiteContentId } from "./site-content.id.ts";
-import { ContentState, ContentSnapshot, INITIAL_CONTENT_STATE } from "./content-state.ts";
+import {
+    ContentState,
+    ContentSnapshot,
+    INITIAL_CONTENT_STATE,
+    SourcePosition,
+    type Revision,
+} from "./content-state.ts";
 import { ContentInactive } from "./content-inactive.rejection.ts";
 import { ReviewFinal } from "./review-final.rejection.ts";
 import {
@@ -26,8 +33,13 @@ import {
     ImportContent,
     LegacyContentImported,
     ContentImportConflict,
+    type ContentImportConflictReason,
 } from "./import-content.command.ts";
-import { LegacyDecisionsImported, RecordDecisionImport } from "./import-decisions.command.ts";
+import {
+    LegacyDecisionsImported,
+    RecordDecisionImport,
+    type DecisionImportProgress,
+} from "./import-decisions.command.ts";
 import { ActivateContent, ContentAuthorityActivated } from "./activate-content.command.ts";
 import { ConfirmContentPublication, ContentPublished } from "./confirm-publication.command.ts";
 
@@ -37,13 +49,57 @@ const sameContent = Schema.toEquivalence(SiteContent);
 
 const sameSnapshot = Schema.toEquivalence(ContentSnapshot);
 
-function updatedAt(previous: Option.Option<IsoTimestamp>, now: DateTime.Utc): IsoTimestamp {
+const samePosition = Schema.toEquivalence(SourcePosition);
+
+/** A review payload that changed after approval started must not publish as approved. */
+const samePayload = Schema.toEquivalence(Schema.Struct({ name: NoteName, body: NoteBody }));
+
+/** The revision and strictly increasing `updatedAt` of the change that follows `state`. */
+function nextChange(state: ContentState, now: DateTime.Utc) {
     const next = Math.max(
         DateTime.toEpochMillis(now),
-        Option.match(previous, { onNone: () => 0, onSome: (at) => Date.parse(at) + 1 }),
+        Option.match(Option.fromNullOr(state.content.updatedAt), {
+            onNone: () => 0,
+            onSome: (at) => Date.parse(at) + 1,
+        }),
     );
 
-    return DateTime.formatIso(DateTime.makeUnsafe(next));
+    return {
+        revision: state.revision + 1,
+        updatedAt: DateTime.formatIso(DateTime.makeUnsafe(next)),
+    };
+}
+
+/** The last imported source record, or none before the first import. */
+function importedPosition(state: ContentState): Option.Option<SourcePosition> {
+    return Option.map(Option.fromNullOr(state.sourceEpoch), (epoch) => ({
+        epoch,
+        sequence: state.sourceSequence,
+    }));
+}
+
+/** Pages advance in key order, so a retried earlier page must not move the cursor back. */
+function isStaleDecisionPage(state: ContentState, page: DecisionImportProgress): boolean {
+    if (state.decisionsImported) return true;
+
+    if (page.complete) return false;
+
+    return Option.exists(
+        Option.all([Option.fromNullOr(page.cursor), Option.fromNullOr(state.decisionCursor)]),
+        ([cursor, imported]) => cursor <= imported,
+    );
+}
+
+function importConflict(
+    state: ContentState,
+    reason: ContentImportConflictReason,
+    actualSequence: Revision,
+): ContentImportConflict {
+    return new ContentImportConflict({
+        reason,
+        expectedSequence: state.sourceSequence,
+        actualSequence,
+    });
 }
 
 export class SiteContentAggregate extends Domain.Aggregate("SiteContent", {
@@ -75,16 +131,12 @@ export class SiteContentAggregate extends Domain.Aggregate("SiteContent", {
             if (!sameNotes(command.content.notes, state.content.notes))
                 return yield* new ModeratedNotesImmutable();
 
+            const change = nextChange(state, context.now);
+
             return [
                 new SiteContentReplaced({
-                    content: {
-                        ...command.content,
-                        updatedAt: updatedAt(
-                            Option.fromNullOr(state.content.updatedAt),
-                            context.now,
-                        ),
-                    },
-                    revision: state.revision + 1,
+                    content: { ...command.content, updatedAt: change.updatedAt },
+                    revision: change.revision,
                 }),
             ];
         }),
@@ -93,10 +145,10 @@ export class SiteContentAggregate extends Domain.Aggregate("SiteContent", {
 
             if (!state.active) return yield* new ContentInactive();
             // Rejection and deletion finality is decided first by the note's NoteReview.
-            const existing = state.content.notes.find((note) => note.id === command.id);
+            const existing = Arr.findFirst(state.content.notes, (note) => note.id === command.id);
 
-            if (existing !== undefined) {
-                if (existing.body !== command.body || existing.name !== command.name)
+            if (Option.isSome(existing)) {
+                if (!samePayload(existing.value, command))
                     return yield* new NoteReviewPayloadChanged({ id: command.id });
 
                 return yield* new ReviewFinal({ id: command.id, decision: "approved" });
@@ -114,8 +166,7 @@ export class SiteContentAggregate extends Domain.Aggregate("SiteContent", {
                         submittedAt: command.submittedAt,
                         approvedAt: DateTime.formatIso(context.now),
                     },
-                    revision: state.revision + 1,
-                    updatedAt: updatedAt(Option.fromNullOr(state.content.updatedAt), context.now),
+                    ...nextChange(state, context.now),
                 }),
             ];
         }),
@@ -127,36 +178,27 @@ export class SiteContentAggregate extends Domain.Aggregate("SiteContent", {
             if (!state.content.notes.some((note) => note.id === command.id))
                 return yield* new ReviewFinal({ id: command.id, decision: "deleted" });
 
-            return [
-                new VisitorNoteDeleted({
-                    id: command.id,
-                    revision: state.revision + 1,
-                    updatedAt: updatedAt(Option.fromNullOr(state.content.updatedAt), context.now),
-                }),
-            ];
+            return [new VisitorNoteDeleted({ id: command.id, ...nextChange(state, context.now) })];
         }),
         ImportContent: Effect.fn("Portfolio.ImportContent")(function* (state, command) {
             yield* requirePortfolioActor("migration");
 
-            const conflict = (reason: "active" | "epoch" | "sequence" | "snapshot") =>
-                new ContentImportConflict({
-                    reason,
-                    expectedSequence: state.sourceSequence,
-                    actualSequence: command.sequence,
-                });
+            if (state.active) return yield* importConflict(state, "active", command.sequence);
+            const imported = importedPosition(state);
 
-            if (state.active) return yield* conflict("active");
+            if (Option.isSome(imported)) {
+                if (imported.value.epoch !== command.epoch)
+                    return yield* importConflict(state, "epoch", command.sequence);
 
-            if (state.sourceEpoch !== null && state.sourceEpoch !== command.epoch)
-                return yield* conflict("epoch");
+                if (command.sequence < imported.value.sequence)
+                    return yield* importConflict(state, "sequence", command.sequence);
 
-            if (state.sourceEpoch !== null && command.sequence < state.sourceSequence)
-                return yield* conflict("sequence");
+                if (samePosition(imported.value, command)) {
+                    if (!sameSnapshot(state, command.snapshot))
+                        return yield* importConflict(state, "snapshot", command.sequence);
 
-            if (state.sourceEpoch !== null && command.sequence === state.sourceSequence) {
-                if (!sameSnapshot(state, command.snapshot)) return yield* conflict("snapshot");
-
-                return [];
+                    return [];
+                }
             }
 
             return [
@@ -171,26 +213,13 @@ export class SiteContentAggregate extends Domain.Aggregate("SiteContent", {
             function* (state, command) {
                 yield* requirePortfolioActor("migration");
 
-                const conflict = (reason: "active" | "epoch") =>
-                    new ContentImportConflict({
-                        reason,
-                        expectedSequence: state.sourceSequence,
-                        actualSequence: state.sourceSequence,
-                    });
+                if (state.active)
+                    return yield* importConflict(state, "active", state.sourceSequence);
 
-                if (state.active) return yield* conflict("active");
+                if (state.sourceEpoch !== command.epoch)
+                    return yield* importConflict(state, "epoch", state.sourceSequence);
 
-                if (state.sourceEpoch !== command.epoch) return yield* conflict("epoch");
-
-                // Pages advance in key order; a stale retry must not move the cursor back.
-                if (
-                    state.decisionsImported ||
-                    (!command.complete &&
-                        command.cursor !== null &&
-                        state.decisionCursor !== null &&
-                        command.cursor <= state.decisionCursor)
-                )
-                    return [];
+                if (isStaleDecisionPage(state, command)) return [];
 
                 return [
                     new LegacyDecisionsImported({
@@ -204,21 +233,16 @@ export class SiteContentAggregate extends Domain.Aggregate("SiteContent", {
         ActivateContent: Effect.fn("Portfolio.ActivateContent")(function* (state, command) {
             yield* requirePortfolioActor("migration");
 
-            if (state.sourceEpoch !== command.epoch || state.sourceSequence !== command.sequence) {
-                return yield* new ContentImportConflict({
-                    reason: "sequence",
-                    expectedSequence: state.sourceSequence,
-                    actualSequence: command.sequence,
-                });
-            }
+            if (
+                !Option.exists(importedPosition(state), (imported) =>
+                    samePosition(imported, command),
+                )
+            )
+                return yield* importConflict(state, "sequence", command.sequence);
 
             // Activating without every final decision would let a stale review reapprove.
             if (!state.decisionsImported)
-                return yield* new ContentImportConflict({
-                    reason: "decisions",
-                    expectedSequence: state.sourceSequence,
-                    actualSequence: command.sequence,
-                });
+                return yield* importConflict(state, "decisions", command.sequence);
 
             return state.active
                 ? []

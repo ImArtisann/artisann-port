@@ -8,16 +8,17 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { DiscordConfig, DiscordRESTLive, MemoryRateLimitStoreLive } from "dfx";
 import { CommandsStartupError, syncConfiguredGuild } from "../src/commands.ts";
-import { BotConfig, type BotConfigService } from "../src/config.ts";
+import { AssetsHost, BotConfig, type BotConfigService, PortfolioApiOrigin } from "../src/config.ts";
 import { BotStartupError, verifyStartupIdentity } from "../src/main.ts";
+import { ApplicationId, ChannelId, GuildId, UserId, WebhookId } from "../src/discord-schema.ts";
 
-const CLIENT_ID = "111111111111111111";
+const CLIENT_ID = ApplicationId.make("111111111111111111");
 
-const SERVER_ID = "222222222222222222";
+const SERVER_ID = GuildId.make("222222222222222222");
 
-const NOTES_CHANNEL_ID = "444444444444444444";
+const NOTES_CHANNEL_ID = ChannelId.make("444444444444444444");
 
-const WEBHOOK_ID = "555555555555555555";
+const WEBHOOK_ID = WebhookId.make("555555555555555555");
 
 /** Secret-looking values in every part of a failed Discord exchange. */
 const SECRETS = {
@@ -29,18 +30,13 @@ const SECRETS = {
 };
 
 const config: BotConfigService = {
-    token: Redacted.make(SECRETS.botToken),
     clientId: CLIENT_ID,
     serverId: SERVER_ID,
-    userId: "333333333333333333",
+    userId: UserId.make("333333333333333333"),
     notesChannelId: NOTES_CHANNEL_ID,
     notesWebhookId: WEBHOOK_ID,
-    notesWebhookUrl: Redacted.make(
-        `https://discord.com/api/webhooks/${WEBHOOK_ID}/${SECRETS.webhookToken}`,
-    ),
-    portfolioApiUrl: "https://presence.artisann.dev",
-    contentWriterToken: Redacted.make("writer-token"),
-    assetsHost: "assets.artisann.dev",
+    portfolioApiUrl: PortfolioApiOrigin.make("https://presence.artisann.dev"),
+    assetsHost: AssetsHost.make("assets.artisann.dev"),
 };
 
 /** A 401 that carries a secret in its header and body. */

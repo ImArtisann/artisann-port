@@ -6,6 +6,9 @@
  * is never echoed back into an error, a log, or a span, because several of
  * these variables are secrets. Optional asset settings fall back to the shared
  * assets defaults only when the variable is absent.
+ *
+ * Secrets are not part of {@link BotConfig}: each one is read by the single
+ * adapter that uses it, so no other service can reach a credential.
  */
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
@@ -15,6 +18,7 @@ import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import { DEFAULT_ASSETS_HOST } from "@artisann-port/assets/config";
 import { isPortfolioApiOrigin } from "@artisann-port/presence/config";
+import { ApplicationId, ChannelId, GuildId, UserId, WebhookId } from "./discord-schema.ts";
 
 /** Startup refused a variable. `issue` is a fixed phrase, never the value. */
 export class BotConfigError extends Schema.TaggedError<
@@ -25,61 +29,88 @@ export class BotConfigError extends Schema.TaggedError<
     issue: Schema.String,
 }) {}
 
-/** Discord snowflakes as the shared content contract defines them. */
-const SNOWFLAKE = /^[0-9]{17,20}$/u;
+/** The Portfolio API origin the typed HTTP client targets. */
+export const PortfolioApiOrigin = Schema.String.check(Schema.makeFilter(isPortfolioApiOrigin)).pipe(
+    Schema.brand("Discord.PortfolioApiOrigin"),
+);
+
+export type PortfolioApiOrigin = typeof PortfolioApiOrigin.Type;
 
 /** A bare hostname: no scheme, port, path, or query. */
-const HOSTNAME = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/iu;
+export const AssetsHost = Schema.String.check(
+    Schema.isPattern(/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/iu),
+).pipe(Schema.brand("Discord.AssetsHost"));
+
+export type AssetsHost = typeof AssetsHost.Type;
 
 /** The decoded, validated configuration every bot service is built from. */
 export interface BotConfigService {
-    /** Bot account token (redacted). */
-    readonly token: Redacted.Redacted<string>;
     /** Application (client) id, verified against `rest.getMyApplication()`. */
-    readonly clientId: string;
+    readonly clientId: ApplicationId;
     /** The single guild this bot operates in. */
-    readonly serverId: string;
+    readonly serverId: GuildId;
     /** The owner/observed user whose presence is published. */
-    readonly userId: string;
+    readonly userId: UserId;
     /** Private review channel every pending-note message is posted to. */
-    readonly notesChannelId: string;
+    readonly notesChannelId: ChannelId;
     /** Application-owned webhook id, verified against application and channel. */
-    readonly notesWebhookId: string;
-    /** Application-owned webhook URL for current-message reads/updates (redacted). */
-    readonly notesWebhookUrl: Redacted.Redacted<string>;
+    readonly notesWebhookId: WebhookId;
     /** Portfolio API origin used by the typed HTTP client. */
-    readonly portfolioApiUrl: string;
-    /** Shared bearer secret for authenticated writer HTTP requests (redacted). */
-    readonly contentWriterToken: Redacted.Redacted<string>;
+    readonly portfolioApiUrl: PortfolioApiOrigin;
     /** Public assets host photo URLs are built from. */
-    readonly assetsHost: string;
+    readonly assetsHost: AssetsHost;
 }
 
+const SNOWFLAKE_ISSUE = "Expected a 17-20 digit Discord snowflake";
+
 const rawConfig = Config.all({
-    token: Config.Redacted("DISCORD_BOT_TOKEN"),
     clientId: Config.String("DISCORD_BOT_CLIENT_ID"),
     serverId: Config.String("DISCORD_SERVER_ID"),
     userId: Config.String("DISCORD_USER_ID"),
     notesChannelId: Config.String("DISCORD_NOTES_CHANNEL_ID"),
     notesWebhookId: Config.String("DISCORD_NOTES_WEBHOOK_ID"),
-    notesWebhookUrl: Config.Redacted("DISCORD_NOTES_WEBHOOK_URL"),
     portfolioApiUrl: Config.String("PORTFOLIO_API_URL"),
-    contentWriterToken: Config.Redacted("CONTENT_WRITER_TOKEN"),
     assetsHost: Config.String("ASSETS_HOST").pipe(Config.withDefault(DEFAULT_ASSETS_HOST)),
 });
 
 /**
- * Accept a value or fail with the variable name and a fixed reason. Every
+ * Decode one variable or fail with its name and a fixed reason. Every
  * validated variable shares this lockstep behavior, and no branch ever puts
  * the value into the failure.
  */
-const require_ = (
-    variable: string,
-    value: string,
-    valid: boolean,
-    issue: string,
-): Effect.Effect<string, BotConfigError> =>
-    valid ? Effect.succeed(value) : Effect.fail(new BotConfigError({ variable, issue }));
+const decodeVariable =
+    <A>(variable: string, schema: Schema.Codec<A, string>, issue: string) =>
+    (value: string): Effect.Effect<A, BotConfigError> =>
+        Schema.is(schema)(value)
+            ? Effect.succeed(value)
+            : Effect.fail(new BotConfigError({ variable, issue }));
+
+/** A required secret: present and non-empty. Failures name only the variable. */
+const requiredSecret = (variable: string, issue: string) =>
+    Effect.gen(function* () {
+        const secret = yield* Config.Redacted(variable);
+
+        if (Redacted.value(secret).length === 0) {
+            return yield* new BotConfigError({ variable, issue });
+        }
+
+        return secret;
+    });
+
+/** The bot account token; only the dfx configuration layer reads it. */
+export const discordBotToken = requiredSecret("DISCORD_BOT_TOKEN", "Expected a non-empty token");
+
+/** The shared writer bearer secret; only the Portfolio HTTP client reads it. */
+export const contentWriterToken = requiredSecret(
+    "CONTENT_WRITER_TOKEN",
+    "Expected a non-empty token",
+);
+
+/** The application-owned notes webhook URL; only the notes moderation flow reads it. */
+export const notesWebhookUrl = requiredSecret(
+    "DISCORD_NOTES_WEBHOOK_URL",
+    "Expected a non-empty webhook URL",
+);
 
 /** Strict configuration from the environment; failures name only the variable. */
 export class BotConfig extends Context.Service<BotConfig, BotConfigService>()(
@@ -87,86 +118,56 @@ export class BotConfig extends Context.Service<BotConfig, BotConfigService>()(
 ) {
     static readonly make = Effect.gen(function* () {
         const values = yield* rawConfig;
-        const snowflake = "Expected a 17-20 digit Discord snowflake";
 
-        const clientId = yield* require_(
+        const clientId = yield* decodeVariable(
             "DISCORD_BOT_CLIENT_ID",
-            values.clientId,
-            SNOWFLAKE.test(values.clientId),
-            snowflake,
-        );
+            ApplicationId,
+            SNOWFLAKE_ISSUE,
+        )(values.clientId);
 
-        const serverId = yield* require_(
+        const serverId = yield* decodeVariable(
             "DISCORD_SERVER_ID",
-            values.serverId,
-            SNOWFLAKE.test(values.serverId),
-            snowflake,
-        );
+            GuildId,
+            SNOWFLAKE_ISSUE,
+        )(values.serverId);
 
-        const userId = yield* require_(
+        const userId = yield* decodeVariable(
             "DISCORD_USER_ID",
-            values.userId,
-            SNOWFLAKE.test(values.userId),
-            snowflake,
-        );
+            UserId,
+            SNOWFLAKE_ISSUE,
+        )(values.userId);
 
-        const notesChannelId = yield* require_(
+        const notesChannelId = yield* decodeVariable(
             "DISCORD_NOTES_CHANNEL_ID",
-            values.notesChannelId,
-            SNOWFLAKE.test(values.notesChannelId),
-            snowflake,
-        );
+            ChannelId,
+            SNOWFLAKE_ISSUE,
+        )(values.notesChannelId);
 
-        const notesWebhookId = yield* require_(
+        const notesWebhookId = yield* decodeVariable(
             "DISCORD_NOTES_WEBHOOK_ID",
-            values.notesWebhookId,
-            SNOWFLAKE.test(values.notesWebhookId),
-            snowflake,
-        );
+            WebhookId,
+            SNOWFLAKE_ISSUE,
+        )(values.notesWebhookId);
 
-        const portfolioApiUrl = yield* require_(
+        const portfolioApiUrl = yield* decodeVariable(
             "PORTFOLIO_API_URL",
-            values.portfolioApiUrl,
-            isPortfolioApiOrigin(values.portfolioApiUrl),
+            PortfolioApiOrigin,
             "Expected a trimmed HTTPS origin with no credentials, query, or fragment; HTTP is limited to localhost or 127.0.0.1 with an explicit port",
-        );
+        )(values.portfolioApiUrl);
 
-        yield* require_(
-            "CONTENT_WRITER_TOKEN",
-            Redacted.value(values.contentWriterToken),
-            Redacted.value(values.contentWriterToken).length > 0,
-            "Expected a non-empty token",
-        );
-        yield* require_(
-            "DISCORD_BOT_TOKEN",
-            Redacted.value(values.token),
-            Redacted.value(values.token).length > 0,
-            "Expected a non-empty token",
-        );
-        yield* require_(
-            "DISCORD_NOTES_WEBHOOK_URL",
-            Redacted.value(values.notesWebhookUrl),
-            Redacted.value(values.notesWebhookUrl).length > 0,
-            "Expected a non-empty webhook URL",
-        );
-
-        const assetsHost = yield* require_(
+        const assetsHost = yield* decodeVariable(
             "ASSETS_HOST",
-            values.assetsHost,
-            HOSTNAME.test(values.assetsHost),
+            AssetsHost,
             "Expected a bare hostname without scheme, port, or path",
-        );
+        )(values.assetsHost);
 
         return BotConfig.of({
-            token: values.token,
             clientId,
             serverId,
             userId,
             notesChannelId,
             notesWebhookId,
-            notesWebhookUrl: values.notesWebhookUrl,
             portfolioApiUrl,
-            contentWriterToken: values.contentWriterToken,
             assetsHost,
         });
     });

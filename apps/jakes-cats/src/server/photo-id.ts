@@ -7,9 +7,7 @@
  */
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
 import * as Random from "effect/Random";
-import { PHOTO_TAGS, photoKey, type PhotoTag } from "@artisann-port/presence/photos";
 
 /** Discord's epoch (2015-01-01T00:00:00Z), the origin the bot's ids use. */
 const DISCORD_EPOCH_MS = 1420070400000;
@@ -21,8 +19,6 @@ const SNOWFLAKE_SHIFT = 22n;
 const ENTROPY_BITS = 12;
 
 const ENTROPY_MASK = (1 << ENTROPY_BITS) - 1;
-
-const MANAGED_PHOTO_SUFFIX = ".webp";
 
 /**
  * The snowflake for one upload at `nowMs`. `entropy` is masked to its low 12
@@ -43,27 +39,3 @@ export const nextPhotoId: Effect.Effect<string> = Effect.gen(function* () {
 
     return syntheticPhotoId(nowMs, entropy);
 });
-
-/** The two halves of a managed photo key. */
-export interface ManagedPhotoKey {
-    readonly tag: PhotoTag;
-    readonly id: string;
-}
-
-/**
- * The collection and id inside a managed photo key, or `None` when the key is
- * not one this site owns. The key is rebuilt through `photoKey`, so `life/…`,
- * short ids, and traversal attempts all fail rather than reaching storage.
- */
-export function parseManagedKey(key: string): Option.Option<ManagedPhotoKey> {
-    for (const tag of PHOTO_TAGS) {
-        const prefix = `${tag}/`;
-
-        if (!key.startsWith(prefix) || !key.endsWith(MANAGED_PHOTO_SUFFIX)) continue;
-        const id = key.slice(prefix.length, key.length - MANAGED_PHOTO_SUFFIX.length);
-
-        if (Option.contains(photoKey(tag, id), key)) return Option.some({ tag, id });
-    }
-
-    return Option.none();
-}

@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as Match from "effect/Match";
 import * as Option from "effect/Option";
-import * as Redacted from "effect/Redacted";
+import type * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import {
     CommentInput,
@@ -13,9 +13,14 @@ import { isAuthorized } from "./auth.ts";
 import { capRequestBody } from "./body-limit.ts";
 import { DeckService } from "./deck-service.ts";
 import { HeartService, type HeartError } from "./heart-service.ts";
-import { MigrationService } from "./migration-service.ts";
+import {
+    MigrationPhase,
+    MigrationService,
+    type MigrationError,
+    type MigrationOperations,
+} from "./migration-service.ts";
 import { uploadRoute } from "./upload-route.ts";
-import { clientKey, resolveVisitor } from "./visitor.ts";
+import { clientKey, readOrMintVisitor, type Requester, type VisitorId } from "./visitor.ts";
 
 export function jsonResponse(body: Schema.Json, status = 200): Response {
     return new Response(JSON.stringify(body), {
@@ -52,40 +57,92 @@ const heartStatuses = {
     Filtered: 400,
 } satisfies Record<HeartError["reason"], number>;
 
-function actionFailure(error: HeartError, comment: boolean): Response {
-    return failed(
-        (comment ? commentMessages : heartMessages)[error.reason],
-        heartStatuses[error.reason],
-    );
-}
+/** Storage that is unavailable may recover; every other refusal conflicts with the state. */
+const migrationStatuses = {
+    Unavailable: 503,
+    NotPrepared: 409,
+    WrongMode: 409,
+    BaselineIncomplete: 409,
+    NotConverged: 409,
+    InvalidSource: 409,
+} satisfies Record<MigrationError["reason"], number>;
 
 const MigrationInput = Schema.Struct({
-    phase: Schema.Literals(["hearts", "comments", "changes"]),
+    phase: MigrationPhase,
     take: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 })),
 });
 
 const MigrationExportInput = Schema.Struct({
-    phase: Schema.Literals(["hearts", "comments", "changes"]),
+    phase: MigrationPhase,
     after: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
     take: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 })),
     through: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
 });
+
+/** The migration operations, named by the path segment after `/api/migration/`. */
+const MigrationOperation = Schema.Literals([
+    "status",
+    "prepare",
+    "fence",
+    "handoff",
+    "abort",
+    "import",
+    "export",
+]);
+
+/** A JSON body that is too large, unreadable, or not the route's input. */
+class InvalidBody extends Schema.TaggedError<InvalidBody, { readonly brand: unique symbol }>()(
+    "Cats.InvalidBody",
+    { cause: Schema.Defect() },
+) {}
 
 const notFound = () => jsonResponse({ error: { code: "not_found" } }, 404);
 
 const decodeBody = <S extends Schema.Top>(request: Request, schema: S) =>
     Effect.tryPromise({
         try: () => capRequestBody(request, 4096).json(),
-        catch: () => "invalid" as const,
+        catch: (cause) => new InvalidBody({ cause }),
     }).pipe(
-        Effect.flatMap(Schema.decodeUnknownEffect(schema)),
-        Effect.mapError(() => "invalid" as const),
+        Effect.flatMap((body) =>
+            Schema.decodeUnknownEffect(schema)(body).pipe(
+                Effect.mapError((cause) => new InvalidBody({ cause })),
+            ),
+        ),
     );
+
+/** The method an authorized migration operation answers, and its answer. */
+interface MigrationEndpoint {
+    readonly method: "GET" | "POST";
+    readonly answer: Effect.Effect<Schema.Json, InvalidBody | MigrationError>;
+}
+
+const migrationEndpoints = (
+    migration: MigrationOperations,
+    request: Request,
+): Record<typeof MigrationOperation.Type, MigrationEndpoint> => ({
+    status: { method: "GET", answer: migration.status },
+    prepare: { method: "POST", answer: migration.prepare },
+    fence: { method: "POST", answer: migration.fence },
+    handoff: { method: "POST", answer: migration.handoff },
+    abort: { method: "POST", answer: migration.abort },
+    import: {
+        method: "POST",
+        answer: Effect.flatMap(decodeBody(request, MigrationInput), (input) =>
+            migration.importPage(input.phase, input.take),
+        ),
+    },
+    export: {
+        method: "POST",
+        answer: Effect.flatMap(decodeBody(request, MigrationExportInput), (input) =>
+            migration.exportPage(input.phase, input.after, input.take, input.through),
+        ),
+    },
+});
 
 const migrationRoute = Effect.fn("Cats.http.migration")(function* (
     request: Request,
     token: Redacted.Redacted<string>,
-    operation: string,
+    operation: Option.Option<typeof MigrationOperation.Type>,
 ) {
     if (!isAuthorized(request, token))
         return jsonResponse(
@@ -99,38 +156,34 @@ const migrationRoute = Effect.fn("Cats.http.migration")(function* (
         );
     const migration = yield* MigrationService;
 
-    if (operation === "status" && request.method === "GET")
-        return jsonResponse(yield* migration.status);
+    const endpoint = Option.filter(
+        Option.map(operation, (named) => migrationEndpoints(migration, request)[named]),
+        ({ method }) => method === request.method,
+    );
 
-    if (request.method !== "POST")
-        return jsonResponse({ error: { code: "method_not_allowed" } }, 405);
+    if (Option.isNone(endpoint))
+        return request.method === "POST"
+            ? notFound()
+            : jsonResponse({ error: { code: "method_not_allowed" } }, 405);
 
-    if (operation === "prepare") return jsonResponse(yield* migration.prepare);
-
-    if (operation === "fence") return jsonResponse(yield* migration.fence);
-
-    if (operation === "handoff") return jsonResponse(yield* migration.handoff);
-
-    if (operation === "abort") return jsonResponse(yield* migration.abort);
-
-    if (operation === "import") {
-        const input = yield* decodeBody(request, MigrationInput);
-
-        return jsonResponse(yield* migration.importPage(input.phase, input.take));
-    }
-
-    if (operation === "export") {
-        const input = yield* decodeBody(request, MigrationExportInput);
-
-        return jsonResponse(
-            yield* migration.exportPage(input.phase, input.after, input.take, input.through),
-        );
-    }
-
-    return notFound();
+    // A refusal names only its reason.
+    return yield* endpoint.value.answer.pipe(
+        Effect.map((body) => jsonResponse(body)),
+        Effect.catchTags({
+            "Cats.InvalidBody": () =>
+                Effect.succeed(failed(SERVER_FAILURE_MESSAGES.notAllowed, 400)),
+            "Cats.MigrationError": (error) =>
+                Effect.succeed(
+                    jsonResponse(
+                        { error: { code: error.reason } },
+                        migrationStatuses[error.reason],
+                    ),
+                ),
+        }),
+    );
 });
 
-const readRoute = Effect.fn("Cats.http.read")(function* (path: string, visitorId: string) {
+const readRoute = Effect.fn("Cats.http.read")(function* (path: string, visitorId: VisitorId) {
     const deck = yield* DeckService;
 
     if (path === "/api/deck")
@@ -165,30 +218,40 @@ const readRoute = Effect.fn("Cats.http.read")(function* (path: string, visitorId
     return notFound();
 });
 
-const actionRoute = Effect.fn("Cats.http.action")(function* (
+const heartRoute = Effect.fn("Cats.http.heart")(function* (request: Request, requester: Requester) {
+    const heart = yield* HeartService;
+
+    return yield* decodeBody(request, LikeInput).pipe(
+        Effect.flatMap((input) => heart.heart(input, requester)),
+        Effect.match({
+            onSuccess: (payload) => jsonResponse(payload),
+            onFailure: (error) =>
+                Match.valueTags(error, {
+                    "Cats.InvalidBody": () => failed(SERVER_FAILURE_MESSAGES.notAllowed, 400),
+                    "Heart.Error": ({ reason }) =>
+                        failed(heartMessages[reason], heartStatuses[reason]),
+                }),
+        }),
+    );
+});
+
+const commentRoute = Effect.fn("Cats.http.comment")(function* (
     request: Request,
-    comment: boolean,
-    visitorId: string,
+    requester: Requester,
 ) {
     const heart = yield* HeartService;
 
-    if (comment) {
-        const decoded = yield* decodeBody(request, CommentInput);
-
-        return yield* heart.comment(decoded.key, visitorId, clientKey(request), decoded.body).pipe(
-            Effect.match({
-                onSuccess: (payload) => jsonResponse(payload),
-                onFailure: (error) => actionFailure(error, true),
-            }),
-        );
-    }
-
-    const decoded = yield* decodeBody(request, LikeInput);
-
-    return yield* heart.heart(decoded.key, visitorId, clientKey(request)).pipe(
+    return yield* decodeBody(request, CommentInput).pipe(
+        Effect.flatMap((input) => heart.comment(input, requester)),
         Effect.match({
             onSuccess: (payload) => jsonResponse(payload),
-            onFailure: (error) => actionFailure(error, false),
+            onFailure: (error) =>
+                Match.valueTags(error, {
+                    "Cats.InvalidBody": () =>
+                        failed(SERVER_FAILURE_MESSAGES.commentNotAllowed, 400),
+                    "Heart.Error": ({ reason }) =>
+                        failed(commentMessages[reason], heartStatuses[reason]),
+                }),
         }),
     );
 });
@@ -197,7 +260,7 @@ const route = Effect.fn("Cats.http.route")(function* (
     request: Request,
     token: Redacted.Redacted<string>,
     path: string,
-    visitorId: string,
+    requester: Requester,
 ) {
     if (path === "/api/photos") {
         if (request.method === "POST") return yield* uploadRoute(request, token);
@@ -218,12 +281,19 @@ const route = Effect.fn("Cats.http.route")(function* (
     }
 
     if (path.startsWith("/api/migration/"))
-        return yield* migrationRoute(request, token, path.slice("/api/migration/".length));
+        return yield* migrationRoute(
+            request,
+            token,
+            Schema.decodeUnknownOption(MigrationOperation)(path.slice("/api/migration/".length)),
+        );
 
-    if (request.method === "GET") return yield* readRoute(path, visitorId);
+    if (request.method === "GET") return yield* readRoute(path, requester.visitorId);
 
-    if ((path === "/api/hearts" || path === "/api/comments") && request.method === "POST")
-        return yield* actionRoute(request, path === "/api/comments", visitorId);
+    if (request.method !== "POST") return notFound();
+
+    if (path === "/api/hearts") return yield* heartRoute(request, requester);
+
+    if (path === "/api/comments") return yield* commentRoute(request, requester);
 
     return notFound();
 });
@@ -232,26 +302,12 @@ export const handleCatsRequest = Effect.fn("Cats.http")(function* (
     request: Request,
     token: Redacted.Redacted<string>,
 ) {
-    const visitor = resolveVisitor(request);
-    const path = new URL(request.url).pathname;
+    const visitor = readOrMintVisitor(request);
 
-    const response = yield* route(request, token, path, visitor.id).pipe(
-        Effect.catch((error) =>
-            Effect.succeed(
-                error === "invalid"
-                    ? failed(
-                          path === "/api/comments"
-                              ? SERVER_FAILURE_MESSAGES.commentNotAllowed
-                              : SERVER_FAILURE_MESSAGES.notAllowed,
-                          400,
-                      )
-                    : jsonResponse(
-                          { error: { code: error.reason } },
-                          error.reason === "Unavailable" ? 503 : 409,
-                      ),
-            ),
-        ),
-    );
+    const response = yield* route(request, token, new URL(request.url).pathname, {
+        visitorId: visitor.id,
+        client: clientKey(request),
+    });
 
     if (Option.isSome(visitor.cookie)) {
         response.headers.append("set-cookie", visitor.cookie.value);

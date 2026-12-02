@@ -389,7 +389,11 @@ it("lets an authenticated operator recover a crash before writing without expiri
             );
             expect(
                 (yield* domain
-                    .authorize(KEY, upload.operationId, reservation.operation.generation)
+                    .authorize({
+                        key: KEY,
+                        operationId: upload.operationId,
+                        generation: reservation.operation.generation,
+                    })
                     .pipe(Effect.flip)).reason,
             ).toBe("OperationConflict");
             yield* photos.upload(upload);

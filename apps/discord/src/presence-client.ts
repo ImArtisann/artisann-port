@@ -10,6 +10,12 @@ export interface BotPresenceClientService {
     readonly savePresence: (snapshot: PresenceSnapshot) => Effect.Effect<void, BotStorageError>;
 }
 
+/**
+ * The presence worker's port to storage: it narrows the Portfolio client to the presence document
+ * and bounds each call to 15 seconds with transport failures mapped to `BotStorageError`. A write
+ * only reports whether storage accepted the snapshot; the echoed document is not the worker's
+ * concern, because the worker's own state stays authoritative between flushes.
+ */
 export class BotPresenceClient extends Context.Service<
     BotPresenceClient,
     BotPresenceClientService

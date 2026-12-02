@@ -1,4 +1,4 @@
-import type { Photo, PhotoTag } from "@artisann-port/presence/photos";
+import { type Photo, PhotoTag } from "@artisann-port/presence/photos";
 import { Html } from "@effect/ui/html";
 import {
     HtmlLocator,
@@ -8,6 +8,8 @@ import {
 } from "@effect/ui/html/testing";
 import { Locator, TestHost } from "@effect/ui/testing";
 import { Array as Arr, Effect, Layer, Option, Schema, type Scope } from "effect";
+import type * as HttpClient from "effect/http/HttpClient";
+import * as UrlParams from "effect/http/UrlParams";
 import { TestClock } from "effect/testing";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -17,43 +19,34 @@ import {
     TrackSwipe,
     TrackVisibility,
 } from "../src/gallery/components/Gallery.ts";
-import { ApiError, PortfolioHttp } from "../src/lib/api-client.ts";
+import { scriptedHttp, unavailable } from "./scripted-http.ts";
 import { extra, life } from "./gallery-photos.ts";
 
-type Response = readonly Photo[] | "fail";
+type PhotoAnswer = readonly Photo[] | "fail";
 
-/** A `PortfolioHttp` whose photo reads answer from a script and are counted per tag. */
-const makeHttp = (responses: Record<PhotoTag, Response[]>) => {
+/** A photo API whose listings answer from a script and are counted per tag. */
+const makeHttp = (answers: Record<PhotoTag, PhotoAnswer[]>) => {
     const calls: PhotoTag[] = [];
 
-    const layer = Layer.succeed(
-        PortfolioHttp,
-        PortfolioHttp.of({
-            content: Effect.die("content is not read by the gallery"),
-            github: Effect.die("github is not read by the gallery"),
-            weather: Effect.die("weather is not read by the gallery"),
-            submitNote: () => Effect.die("notes are not sent by the gallery"),
-            photos: (tag) =>
-                Effect.suspend(() => {
-                    calls.push(tag);
-                    const script = responses[tag];
-                    const response = script.length > 1 ? script.shift() : script[0];
+    const layer = scriptedHttp((request) =>
+        Effect.gen(function* () {
+            const tag = yield* Schema.decodeUnknownEffect(PhotoTag)(
+                Option.getOrUndefined(UrlParams.getFirst(request.urlParams, "tag")),
+            ).pipe(Effect.orDie);
 
-                    return response === undefined || response === "fail"
-                        ? Effect.fail(
-                              new ApiError({
-                                  operation: "photos",
-                                  cause: "the scripted photo read failed",
-                              }),
-                          )
-                        : Effect.succeed(response);
-                }),
+            calls.push(tag);
+            const script = answers[tag];
+            const answer = script.length > 1 ? script.shift() : script[0];
+
+            return answer === undefined || answer === "fail"
+                ? unavailable()
+                : Response.json({ tag, photos: answer, nextCursor: null });
         }),
     );
 
-    /** Answers every later read of `tag` with `response`. */
-    const respond = (tag: PhotoTag, response: Response) => {
-        responses[tag] = [response];
+    /** Answers every later read of `tag` with `answer`. */
+    const respond = (tag: PhotoTag, answer: PhotoAnswer) => {
+        answers[tag] = [answer];
     };
 
     return { calls, layer, respond };
@@ -63,13 +56,13 @@ const play = <A, E>(
     effect: Effect.Effect<
         A,
         E,
-        | PortfolioHttp
+        | HttpClient.HttpClient
         | TestHost.TestHost
         | TestMediaQueries.TestMediaQueries
         | TestAnimationFrames.TestAnimationFrames
         | Scope.Scope
     >,
-    http: Layer.Layer<PortfolioHttp>,
+    http: Layer.Layer<HttpClient.HttpClient>,
 ) =>
     Effect.runPromise(
         effect.pipe(

@@ -4,6 +4,8 @@ export const PhotoOperationId = Schema.String.check(
     Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9:._/-]{0,159}$/u),
 );
 
+export type PhotoOperationId = typeof PhotoOperationId.Type;
+
 export const ManagedPhotoKey = Schema.String.check(
     Schema.isPattern(/^(life|cats)\/[0-9]{17,20}\.webp$/u),
 );
@@ -48,18 +50,22 @@ export const PhotoOperationRequest = Schema.Union([PhotoUploadRequest, PhotoDele
 
 export type PhotoOperationRequest = typeof PhotoOperationRequest.Type;
 
+export const PhotoOperationStatus = Schema.Literals([
+    "pending",
+    "uncertain",
+    "resumable",
+    "uploaded",
+    "deleted",
+    "collision",
+    "changed",
+    "aborted",
+]);
+
+export type PhotoOperationStatus = typeof PhotoOperationStatus.Type;
+
 export const PhotoOperationState = Schema.Struct({
     request: PhotoOperationRequest,
-    status: Schema.Literals([
-        "pending",
-        "uncertain",
-        "resumable",
-        "uploaded",
-        "deleted",
-        "collision",
-        "changed",
-        "aborted",
-    ]),
+    status: PhotoOperationStatus,
     etag: Schema.NullOr(Schema.NonEmptyString),
     deletionInspected: Schema.Boolean,
     deletionEtag: Schema.NullOr(Schema.NonEmptyString),

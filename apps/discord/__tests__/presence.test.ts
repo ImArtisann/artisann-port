@@ -24,14 +24,15 @@ import {
 } from "../src/presence.ts";
 import { BotStorageError } from "../src/portfolio-client.ts";
 import type { BotPresenceClientService } from "../src/presence-client.ts";
+import { GuildId, UserId } from "../src/discord-schema.ts";
 
-const SERVER_ID = "100000000000000001";
+const SERVER_ID = GuildId.make("100000000000000001");
 
-const USER_ID = "200000000000000002";
+const USER_ID = UserId.make("200000000000000002");
 
-const OTHER_USER_ID = "888000000000000008";
+const OTHER_USER_ID = UserId.make("888000000000000008");
 
-const OTHER_GUILD_ID = "999000000000000009";
+const OTHER_GUILD_ID = GuildId.make("999000000000000009");
 
 const observedAt = new Date("2026-09-08T03:00:00.000Z");
 

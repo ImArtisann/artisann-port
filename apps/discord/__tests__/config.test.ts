@@ -1,11 +1,10 @@
 import { assert, describe, expect, it } from "vite-plus/test";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 import * as Result from "effect/Result";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
-import { BotConfig, BotConfigError } from "../src/config.ts";
+import { BotConfig, BotConfigError, contentWriterToken } from "../src/config.ts";
 
 const baseEnvironment = {
     DISCORD_BOT_TOKEN: "bot-token",
@@ -20,21 +19,20 @@ const baseEnvironment = {
     ASSETS_HOST: "assets.artisann.dev",
 };
 
-const load = (environment: Record<string, string>) =>
+const withEnvironment = <A, E>(environment: Record<string, string>, effect: Effect.Effect<A, E>) =>
     Effect.runPromise(
         Effect.result(
             Effect.provide(
-                BotConfig,
-                BotConfig.layer.pipe(
-                    Layer.provide(
-                        ConfigProvider.layer(
-                            ConfigProvider.fromUnknown(environment, { preserveEmptyStrings: true }),
-                        ),
-                    ),
+                effect,
+                ConfigProvider.layer(
+                    ConfigProvider.fromUnknown(environment, { preserveEmptyStrings: true }),
                 ),
             ),
         ),
     );
+
+const load = (environment: Record<string, string>) =>
+    withEnvironment(environment, Effect.provide(BotConfig, BotConfig.layer));
 
 describe("Discord configuration", () => {
     it("accepts a production HTTPS origin and exposes the shared writer settings", async () => {
@@ -43,7 +41,11 @@ describe("Discord configuration", () => {
         assert(Result.isSuccess(result));
         expect(result.success.portfolioApiUrl).toBe("https://presence.artisann.dev/");
         expect(result.success.assetsHost).toBe("assets.artisann.dev");
-        expect(Redacted.value(result.success.contentWriterToken)).toBe("writer-token");
+
+        const token = await withEnvironment(baseEnvironment, contentWriterToken);
+
+        assert(Result.isSuccess(token));
+        expect(Redacted.value(token.success)).toBe("writer-token");
     });
 
     it.each([
@@ -63,7 +65,10 @@ describe("Discord configuration", () => {
     });
 
     it("rejects an empty writer token without exposing secret values", async () => {
-        const result = await load({ ...baseEnvironment, CONTENT_WRITER_TOKEN: "" });
+        const result = await withEnvironment(
+            { ...baseEnvironment, CONTENT_WRITER_TOKEN: "" },
+            contentWriterToken,
+        );
 
         assert(Result.isFailure(result));
         assert(Schema.is(BotConfigError)(result.failure));

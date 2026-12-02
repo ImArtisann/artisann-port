@@ -12,6 +12,7 @@ import * as Match from "effect/Match";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Redacted from "effect/Redacted";
+import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { CmsBindings, CmsContentLive } from "../src/cms-service.ts";
@@ -35,14 +36,12 @@ import {
     type PhotosR2MutationBinding,
     type PhotoStoredObject,
 } from "../src/photos-service.ts";
-import {
-    PortfolioEnvironment,
-    type PortfolioWorkerEnvironment,
-} from "../src/portfolio-bindings.ts";
+import type { PortfolioWorkerEnvironment } from "../src/portfolio-bindings.ts";
 import { PresenceBinding, PresenceLive } from "../src/presence-service.ts";
 import { UNINITIALIZED_SNAPSHOT } from "../src/schema.ts";
 import type { PresenceKvBinding } from "../src/store.ts";
 import { WeatherLive } from "../src/weather-service.ts";
+import { WriterAuthorization } from "../src/writer-authorization.ts";
 
 export const NOW = "2026-11-12T04:00:00.000Z";
 
@@ -309,6 +308,7 @@ export function portfolioWorld(initial: SiteContent = DEFAULT_SITE_CONTENT) {
 
             return Promise.resolve(value);
         },
+        openSocket: () => Promise.resolve(new Response(null, { status: 426 })),
     };
 
     const env: Omit<PortfolioWorkerEnvironment, "PRESENCE_KV" | "PHOTOS"> = {
@@ -317,10 +317,7 @@ export function portfolioWorld(initial: SiteContent = DEFAULT_SITE_CONTENT) {
         CONTENT_WRITER: { idFromName: (name) => ({ toString: () => name }), get: () => source },
         PRESENCE: {
             idFromName: (name) => ({ toString: () => name }),
-            get: () => ({
-                ...presenceBinding,
-                fetch: () => Promise.resolve(new Response(null, { status: 426 })),
-            }),
+            get: () => ({ ...presenceBinding, fetch: presenceBinding.openSocket }),
         },
         WEBSITE_ORIGIN: ORIGIN,
         DISCORD_NOTES_CHANNEL_ID: "100000000000000004",
@@ -331,7 +328,9 @@ export function portfolioWorld(initial: SiteContent = DEFAULT_SITE_CONTENT) {
     };
 
     const native = Layer.mergeAll(
-        Layer.succeed(PortfolioEnvironment, env),
+        WriterAuthorization.layer.pipe(
+            Layer.provide(Layer.succeed(Cloudflare.WorkerEnvironment, env)),
+        ),
         Layer.succeed(CmsBindings, { snapshots: kv, writer: source }),
         Layer.succeed(PhotosBinding, photos),
         Layer.succeed(PhotosConfig, { assetsHost: env.ASSETS_HOST }),

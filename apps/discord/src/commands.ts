@@ -147,15 +147,12 @@ export const attachmentOption = (
         ),
     );
 
-/** The three list sections that share the add / edit / remove shapes. */
-type EntryAction = "add" | "edit" | "remove";
-
-const isEntryAction = (name: string): name is EntryAction =>
-    name === "add" || name === "edit" || name === "remove";
+/** The add / edit / remove subcommands the editable list sections share. */
+const EntryAction = Schema.Literals(["add", "edit", "remove"]);
 
 /** The entry action a subcommand path starts with, or `None` for any other subcommand. */
-const entryAction = (path: ReadonlyArray<string>): Option.Option<EntryAction> =>
-    Option.filter(Option.fromNullishOr(path[0]), isEntryAction);
+const entryAction = (path: ReadonlyArray<string>): Option.Option<typeof EntryAction.Type> =>
+    Schema.decodeUnknownOption(EntryAction)(path[0]);
 
 // ===========================================================================
 // Command definitions

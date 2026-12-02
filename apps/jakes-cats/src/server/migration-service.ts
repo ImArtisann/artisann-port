@@ -1,12 +1,11 @@
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Match from "effect/Match";
 import * as Schema from "effect/Schema";
 import { ImportPhotoFact } from "@artisann-port/cats-domain/import-photo-fact.command";
 import { Photo } from "@artisann-port/cats-domain/photo.aggregate";
 import { PhotoIndex } from "@artisann-port/cats-domain/photo-index.projection";
-import { HeartsBinding } from "./hearts-service.ts";
+import { AuthorityMode, HeartsBinding } from "./hearts-service.ts";
 
 export class MigrationError extends Schema.TaggedError<
     MigrationError,
@@ -23,8 +22,13 @@ export class MigrationError extends Schema.TaggedError<
     cause: Schema.optional(Schema.Defect()),
 }) {}
 
+/** The source facts one import or export page reads: baseline hearts, baseline comments, or changes. */
+export const MigrationPhase = Schema.Literals(["hearts", "comments", "changes"]);
+
+export type MigrationPhase = typeof MigrationPhase.Type;
+
 const StatusRow = Schema.Struct({
-    mode: Schema.Literals(["source", "fenced", "domain"]),
+    mode: AuthorityMode,
     prepared: Schema.Int,
     hearts_high: Schema.Int,
     comments_high: Schema.Int,
@@ -75,11 +79,11 @@ export interface MigrationOperations {
     readonly prepare: Effect.Effect<MigrationStatus, MigrationError>;
     readonly status: Effect.Effect<MigrationStatus, MigrationError>;
     readonly importPage: (
-        phase: "hearts" | "comments" | "changes",
+        phase: MigrationPhase,
         take: number,
     ) => Effect.Effect<MigrationStatus, MigrationError>;
     readonly exportPage: (
-        phase: "hearts" | "comments" | "changes",
+        phase: MigrationPhase,
         after: number,
         take: number,
         through?: number,
@@ -89,7 +93,70 @@ export interface MigrationOperations {
     readonly abort: Effect.Effect<MigrationStatus, MigrationError>;
 }
 
+/** The facts one page reads: those after `after`, through `through`, at most `take` of them. */
+interface FactWindow {
+    readonly after: number;
+    readonly through: number;
+    readonly take: number;
+}
+
+/** Where a phase's facts come from, and how its import progress is kept. */
+interface PhaseSource {
+    /** Reads one `FactWindow` of the phase's facts in cursor order, bound as `?1`, `?2`, `?3`. */
+    readonly sql: string;
+    /** The status column that records how far the import has reached. */
+    readonly column: "hearts_cursor" | "comments_cursor" | "checkpoint";
+    /** The last fact an import may read. */
+    readonly importThrough: (state: typeof StatusRow.Type) => number;
+    /** The last fact an export may read by default. */
+    readonly exportThrough: (state: MigrationStatus) => number;
+    /** Where an import that read no facts has reached. */
+    readonly emptyPageReaches: (window: FactWindow) => number;
+    /** The idempotency key of one imported fact; replaying it never imports it twice. */
+    readonly commandId: (cursor: number) => string;
+}
+
+/**
+ * The baseline phases end at the high-water marks `prepare` fixed, so an empty page finishes them.
+ * Changes have no end until the fence, so an empty page leaves the checkpoint where it was.
+ */
+const PHASES: Readonly<Record<MigrationPhase, PhaseSource>> = {
+    hearts: {
+        sql: "SELECT s.id AS cursor, 'heart' AS kind, h.photo_key,h.visitor_id,h.created_at,NULL AS comment_id,NULL AS body FROM cats_source_heart_ids s JOIN photo_hearts h ON h.photo_key=s.photo_key AND h.visitor_id=s.visitor_id WHERE s.id>?1 AND s.id<=?2 ORDER BY s.id LIMIT ?3",
+        column: "hearts_cursor",
+        importThrough: (state) => state.hearts_high,
+        exportThrough: (state) => state.hearts_high,
+        emptyPageReaches: (window) => window.through,
+        commandId: (cursor) => `cats-baseline:hearts:${cursor}`,
+    },
+    comments: {
+        sql: "SELECT id AS cursor, 'comment' AS kind, photo_key,visitor_id,created_at,id AS comment_id,body FROM photo_comments WHERE id>?1 AND id<=?2 ORDER BY id LIMIT ?3",
+        column: "comments_cursor",
+        importThrough: (state) => state.comments_high,
+        exportThrough: (state) => state.comments_high,
+        emptyPageReaches: (window) => window.through,
+        commandId: (cursor) => `cats-baseline:comments:${cursor}`,
+    },
+    changes: {
+        sql: "SELECT seq AS cursor,kind,photo_key,visitor_id,created_at,comment_id,body FROM cats_source_changes WHERE seq>?1 AND seq<=?2 ORDER BY seq LIMIT ?3",
+        column: "checkpoint",
+        importThrough: (state) => state.fence_seq ?? Number.MAX_SAFE_INTEGER,
+        exportThrough: (state) => state.fence_seq ?? state.capturedThrough,
+        emptyPageReaches: (window) => window.after,
+        commandId: (cursor) => `cats-source-change:${cursor}`,
+    },
+};
+
 const unavailable = () => new MigrationError({ reason: "Unavailable" });
+
+/** Fails `WrongMode` unless the migration is in one of `allowed`. */
+const requireMode = (
+    state: { readonly mode: AuthorityMode },
+    allowed: ReadonlyArray<AuthorityMode>,
+) =>
+    allowed.includes(state.mode)
+        ? Effect.void
+        : Effect.fail(new MigrationError({ reason: "WrongMode" }));
 
 export class MigrationService extends Context.Service<MigrationService, MigrationOperations>()(
     "Cats.Migration",
@@ -164,42 +231,22 @@ export class MigrationService extends Context.Service<MigrationService, Migratio
             }).pipe(Effect.withSpan("Cats.Migration.status"));
 
             const prepare = Effect.gen(function* () {
-                const state = yield* row;
-
-                if (state.mode !== "source")
-                    return yield* new MigrationError({ reason: "WrongMode" });
+                yield* requireMode(yield* row, ["source"]);
                 yield* run(HIGH_WATER_SQL);
 
                 return yield* status;
             });
 
             const readPage = Effect.fn("Cats.Migration.readPage")(function* (
-                phase: "hearts" | "comments" | "changes",
-                cursor: number,
-                high: number,
-                limit: number,
+                phase: MigrationPhase,
+                window: FactWindow,
             ) {
-                const sql = Match.value(phase).pipe(
-                    Match.when(
-                        "hearts",
-                        () =>
-                            "SELECT s.id AS cursor, 'heart' AS kind, h.photo_key,h.visitor_id,h.created_at,NULL AS comment_id,NULL AS body FROM cats_source_heart_ids s JOIN photo_hearts h ON h.photo_key=s.photo_key AND h.visitor_id=s.visitor_id WHERE s.id>?1 AND s.id<=?2 ORDER BY s.id LIMIT ?3",
-                    ),
-                    Match.when(
-                        "comments",
-                        () =>
-                            "SELECT id AS cursor, 'comment' AS kind, photo_key,visitor_id,created_at,id AS comment_id,body FROM photo_comments WHERE id>?1 AND id<=?2 ORDER BY id LIMIT ?3",
-                    ),
-                    Match.when(
-                        "changes",
-                        () =>
-                            "SELECT seq AS cursor,kind,photo_key,visitor_id,created_at,comment_id,body FROM cats_source_changes WHERE seq>?1 AND seq<=?2 ORDER BY seq LIMIT ?3",
-                    ),
-                    Match.exhaustive,
-                );
-
                 const result = yield* Effect.tryPromise({
-                    try: () => db.prepare(sql).bind(cursor, high, limit).all(),
+                    try: () =>
+                        db
+                            .prepare(PHASES[phase].sql)
+                            .bind(window.after, window.through, window.take)
+                            .all(),
                     catch: unavailable,
                 });
 
@@ -211,7 +258,7 @@ export class MigrationService extends Context.Service<MigrationService, Migratio
             });
 
             const exportPage = Effect.fn("Cats.Migration.exportPage")(function* (
-                phase: "hearts" | "comments" | "changes",
+                phase: MigrationPhase,
                 after: number,
                 take: number,
                 through?: number,
@@ -220,14 +267,7 @@ export class MigrationService extends Context.Service<MigrationService, Migratio
 
                 if (state.prepared !== 1)
                     return yield* new MigrationError({ reason: "NotPrepared" });
-
-                const high = Match.value(phase).pipe(
-                    Match.when("hearts", () => state.hearts_high),
-                    Match.when("comments", () => state.comments_high),
-                    Match.when("changes", () => state.fence_seq ?? state.capturedThrough),
-                    Match.exhaustive,
-                );
-
+                const high = PHASES[phase].exportThrough(state);
                 const bound = through ?? high;
 
                 if (
@@ -241,7 +281,7 @@ export class MigrationService extends Context.Service<MigrationService, Migratio
                     take > 100
                 )
                     return yield* new MigrationError({ reason: "InvalidSource" });
-                const facts = yield* readPage(phase, after, bound, take);
+                const facts = yield* readPage(phase, { after, through: bound, take });
                 const cursor = facts[facts.length - 1]?.cursor ?? bound;
 
                 return {
@@ -253,33 +293,23 @@ export class MigrationService extends Context.Service<MigrationService, Migratio
             });
 
             const importPage = Effect.fn("Cats.Migration.importPage")(function* (
-                phase: "hearts" | "comments" | "changes",
+                phase: MigrationPhase,
                 take: number,
             ) {
                 const state = yield* row;
 
                 if (state.prepared !== 1)
                     return yield* new MigrationError({ reason: "NotPrepared" });
+                yield* requireMode(state, ["source", "fenced"]);
+                const source = PHASES[phase];
 
-                if (state.mode === "domain")
-                    return yield* new MigrationError({ reason: "WrongMode" });
-                const limit = Math.min(100, Math.max(1, Math.trunc(take)));
+                const window: FactWindow = {
+                    after: state[source.column],
+                    through: source.importThrough(state),
+                    take: Math.min(100, Math.max(1, Math.trunc(take))),
+                };
 
-                const cursor = Match.value(phase).pipe(
-                    Match.when("hearts", () => state.hearts_cursor),
-                    Match.when("comments", () => state.comments_cursor),
-                    Match.when("changes", () => state.checkpoint),
-                    Match.exhaustive,
-                );
-
-                const high = Match.value(phase).pipe(
-                    Match.when("hearts", () => state.hearts_high),
-                    Match.when("comments", () => state.comments_high),
-                    Match.when("changes", () => state.fence_seq ?? Number.MAX_SAFE_INTEGER),
-                    Match.exhaustive,
-                );
-
-                const facts = yield* readPage(phase, cursor, high, limit);
+                const facts = yield* readPage(phase, window);
 
                 yield* Effect.forEach(
                     facts,
@@ -294,12 +324,7 @@ export class MigrationService extends Context.Service<MigrationService, Migratio
                                     commentId: fact.comment_id,
                                     body: fact.body,
                                 }),
-                                {
-                                    commandId:
-                                        phase === "changes"
-                                            ? `cats-source-change:${fact.cursor}`
-                                            : `cats-baseline:${phase}:${fact.cursor}`,
-                                },
+                                { commandId: source.commandId(fact.cursor) },
                             )
                             .pipe(
                                 Effect.mapError(
@@ -316,19 +341,9 @@ export class MigrationService extends Context.Service<MigrationService, Migratio
                     { discard: true },
                 );
 
-                const last =
-                    facts[facts.length - 1]?.cursor ?? (phase === "changes" ? cursor : high);
-
-                const column = Match.value(phase).pipe(
-                    Match.when("hearts", () => "hearts_cursor"),
-                    Match.when("comments", () => "comments_cursor"),
-                    Match.when("changes", () => "checkpoint"),
-                    Match.exhaustive,
-                );
-
                 yield* run(
-                    `UPDATE cats_migration SET ${column}=MAX(${column},?1) WHERE id=1 AND mode!='domain'`,
-                    last,
+                    `UPDATE cats_migration SET ${source.column}=MAX(${source.column},?1) WHERE id=1 AND mode!='domain'`,
+                    facts[facts.length - 1]?.cursor ?? source.emptyPageReaches(window),
                 );
 
                 return yield* status;
@@ -339,9 +354,7 @@ export class MigrationService extends Context.Service<MigrationService, Migratio
 
                 if (!state.baselineComplete)
                     return yield* new MigrationError({ reason: "BaselineIncomplete" });
-
-                if (state.mode === "domain")
-                    return yield* new MigrationError({ reason: "WrongMode" });
+                yield* requireMode(state, ["source", "fenced"]);
                 // This statement serializes with trigger-protected source mutations.
                 yield* run(
                     "UPDATE cats_migration SET mode='fenced', fence_seq=(SELECT COALESCE(MAX(seq),0) FROM cats_source_changes) WHERE id=1 AND mode='source'",
@@ -353,10 +366,9 @@ export class MigrationService extends Context.Service<MigrationService, Migratio
             const handoff = Effect.gen(function* () {
                 const state = yield* status;
 
+                // A repeated handoff confirms the one that already happened.
                 if (state.mode === "domain") return state;
-
-                if (state.mode !== "fenced")
-                    return yield* new MigrationError({ reason: "WrongMode" });
+                yield* requireMode(state, ["fenced"]);
 
                 if (
                     !state.baselineComplete ||
@@ -376,10 +388,7 @@ export class MigrationService extends Context.Service<MigrationService, Migratio
             });
 
             const abort = Effect.gen(function* () {
-                const state = yield* row;
-
-                if (state.mode === "domain")
-                    return yield* new MigrationError({ reason: "WrongMode" });
+                yield* requireMode(yield* row, ["source", "fenced"]);
                 yield* run(
                     "UPDATE cats_migration SET mode='source', fence_seq=NULL WHERE id=1 AND mode='fenced'",
                 );

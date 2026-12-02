@@ -29,10 +29,13 @@
  * counts as uncertain, with the alarm retrying — the caller never waits
  * unbounded and the write is never assumed failed.
  */
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
@@ -43,14 +46,17 @@ import {
     MAX_NOTES,
     SiteContent,
 } from "@artisann-port/portfolio-domain/content";
-import type { ContentDecision } from "@artisann-port/portfolio-domain/content/content-state";
+import type {
+    ContentDecision,
+    SourcePosition,
+} from "@artisann-port/portfolio-domain/content/content-state";
 import {
+    ContentWriterErrorKind,
     encodeContentDocument,
     PROJECTION_RETRY_MS,
     PROJECTION_TIMEOUT_MS,
     sameNoteContent,
     type ContentWriterAction,
-    type ContentWriterErrorKind,
     type ContentWriterResult,
     type ContentWriterState,
     type ApproveAction,
@@ -91,19 +97,48 @@ interface StoredState {
     readonly dirty: boolean;
 }
 
-/** The result of one bounded projection attempt. */
-type Projection = "accepted" | "uncertain" | "failed";
-
-type WriterOutcome = ContentWriterResult | { readonly error: ContentWriterErrorKind };
+/** The `ContentWriterRpc.apply` wire answer. */
+type WriterAnswer = ContentWriterResult | { readonly error: ContentWriterErrorKind };
 
 /**
- * A native storage or KV call rejected. Nothing catches it: like the defect it
- * replaces, it fails the whole invocation.
+ * A native storage or KV call rejected. It fails the whole invocation; `apply`
+ * logs it and answers `unavailable`.
  */
 class ContentWriterStorageFailure extends Schema.TaggedError<
     ContentWriterStorageFailure,
     { readonly brand: unique symbol }
 >()("ContentWriterStorageFailure", { operation: Schema.String }) {}
+
+/** An action the writer refuses. Only the RPC answer turns it into `{ error: kind }`. */
+class ContentWriterRefusal extends Schema.TaggedError<
+    ContentWriterRefusal,
+    { readonly brand: unique symbol }
+>()("ContentWriterRefusal", { kind: ContentWriterErrorKind }) {}
+
+const isRefusal = Schema.is(ContentWriterRefusal);
+
+const isMigrationFailure = Schema.is(ContentMigrationFailure);
+
+/*
+ * Protocol encoders for the Durable Object RPC wire. RPC keeps only an error's message,
+ * so these serialize a typed failure into the response body, byte-identical to the
+ * `ContentWriterRpc` and `ContentMigrationSource` contracts. Every operation behind them
+ * fails in the Effect error channel; only the public RPC methods call these.
+ */
+
+/** A refusal travels as its own kind; any other failure as `unavailable`, never its cause. */
+function encodeWriterFailure(cause: Cause.Cause<unknown>): WriterAnswer {
+    return {
+        error: Option.match(Option.filter(Cause.findErrorOption(cause), isRefusal), {
+            onNone: () => "unavailable",
+            onSome: (refusal) => refusal.kind,
+        }),
+    };
+}
+
+function encodeMigrationFailure<A>(failure: ContentMigrationFailure): ContentMigrationResult<A> {
+    return { ok: false, reason: failure.reason };
+}
 
 function native<A>(operation: string, evaluate: () => Promise<A>) {
     return Effect.tryPromise({
@@ -118,6 +153,22 @@ function transactional<A>(evaluate: () => Promise<A>) {
         try: evaluate,
         catch: () => new ContentMigrationFailure({ reason: "unavailable" }),
     });
+}
+
+/** A KV projection that did not settle before its deadline; the alarm retries it. */
+class ProjectionUnsettled extends Schema.TaggedError<
+    ProjectionUnsettled,
+    { readonly brand: unique symbol }
+>()("ProjectionUnsettled", {}) {}
+
+/** Waits for a native KV write until {@link PROJECTION_TIMEOUT_MS}. */
+function settleWithin(write: Promise<void>) {
+    return native("kv.put", () => write).pipe(
+        Effect.timeoutOrElse({
+            duration: PROJECTION_TIMEOUT_MS,
+            orElse: () => Effect.fail(new ProjectionUnsettled()),
+        }),
+    );
 }
 
 /**
@@ -144,7 +195,7 @@ export class ContentWriterController {
      * never starts while a previous one is unsettled, whatever its response
      * deadline said.
      */
-    private inFlightWrite = Option.none<Promise<"accepted" | "failed">>();
+    private inFlightWrite = Option.none<Promise<void>>();
 
     constructor(
         private readonly doState: DurableObjectStateLike,
@@ -158,26 +209,32 @@ export class ContentWriterController {
         return this.runPromise(this.lock.withPermits(1)(effect));
     }
 
-    private migration<A, E>(effect: Effect.Effect<A, E>): Promise<ContentMigrationResult<A>> {
+    /** RPC edge of a migration call: a migration refusal is encoded, any other failure rejects. */
+    private answerMigrationRpc<A, E>(
+        effect: Effect.Effect<A, E>,
+    ): Promise<ContentMigrationResult<A>> {
         return this.run(
             effect.pipe(
                 Effect.map((value): ContentMigrationResult<A> => ({ ok: true, value })),
-                Effect.catchIf(Schema.is(ContentMigrationFailure), (failure) =>
-                    Effect.succeed<ContentMigrationResult<A>>({
-                        ok: false,
-                        reason: failure.reason,
-                    }),
+                Effect.catchIf(isMigrationFailure, (failure) =>
+                    Effect.logWarning("ContentWriter.migration refused", failure.reason).pipe(
+                        Effect.as(encodeMigrationFailure<A>(failure)),
+                    ),
                 ),
             ),
         );
     }
 
     getState(): Promise<ContentWriterState> {
-        return this.run(this.serveState());
+        return this.run(
+            Effect.gen({ self: this }, function* () {
+                return yield* this.toWriterState(yield* this.ensureState());
+            }),
+        );
     }
 
-    migrationPrepare(epoch: string) {
-        return this.migration(
+    migrationPrepare(epoch: SourcePosition["epoch"]) {
+        return this.answerMigrationRpc(
             Effect.gen({ self: this }, function* () {
                 yield* this.ensureState();
 
@@ -187,7 +244,7 @@ export class ContentWriterController {
     }
 
     migrationStatus() {
-        return this.migration(
+        return this.answerMigrationRpc(
             Effect.gen({ self: this }, function* () {
                 yield* this.ensureState();
 
@@ -197,19 +254,19 @@ export class ContentWriterController {
     }
 
     migrationBaseline() {
-        return this.migration(this.journal.baseline);
+        return this.answerMigrationRpc(this.journal.baseline);
     }
 
-    migrationEntries(after: number, take: number) {
-        return this.migration(this.journal.entries(after, take));
+    migrationEntries(after: SourcePosition["sequence"], take: number) {
+        return this.answerMigrationRpc(this.journal.entries(after, take));
     }
 
     migrationDecisions(after: ContentDecisionPage["cursor"], take: number) {
-        return this.migration(this.journal.decisions(after, take));
+        return this.answerMigrationRpc(this.journal.decisions(after, take));
     }
 
-    migrationFence(epoch: string, sequence: number) {
-        return this.migration(
+    migrationFence(epoch: SourcePosition["epoch"], sequence: SourcePosition["sequence"]) {
+        return this.answerMigrationRpc(
             Effect.gen({ self: this }, function* () {
                 yield* this.pump();
                 const current = yield* this.readStored();
@@ -227,12 +284,24 @@ export class ContentWriterController {
         );
     }
 
-    migrationComplete(epoch: string, sequence: number) {
-        return this.migration(this.journal.complete(epoch, sequence));
+    migrationComplete(epoch: SourcePosition["epoch"], sequence: SourcePosition["sequence"]) {
+        return this.answerMigrationRpc(this.journal.complete(epoch, sequence));
     }
 
-    apply(action: ContentWriterAction): Promise<WriterOutcome> {
-        return this.run(this.applyAction(action)).catch(() => error("unavailable"));
+    /**
+     * RPC edge of an action. Failures are logged by tag only, since a cause can hold
+     * unpublished note text, then encoded for the wire.
+     */
+    apply(action: ContentWriterAction): Promise<WriterAnswer> {
+        return this.run(
+            this.applyAction(action).pipe(
+                Effect.tapError((failure) =>
+                    Effect.logWarning("ContentWriter.apply failed", failure._tag),
+                ),
+                Effect.tapDefect(() => Effect.logError("ContentWriter.apply defect")),
+                Effect.catchCause((cause) => Effect.succeed(encodeWriterFailure(cause))),
+            ),
+        );
     }
 
     /** Alarm invocation: reconcile the owed projection under the same lock. */
@@ -240,17 +309,10 @@ export class ContentWriterController {
         return this.run(this.pump());
     }
 
-    private serveState() {
-        return Effect.gen({ self: this }, function* () {
-            const stored = yield* this.ensureState();
-
-            return yield* this.toWriterState(stored);
-        });
-    }
-
     private applyAction(action: ContentWriterAction) {
         return Effect.gen({ self: this }, function* () {
-            if (!(yield* this.journal.isLegacy)) return error("unavailable");
+            if (!(yield* this.journal.isLegacy))
+                return yield* new ContentWriterRefusal({ kind: "unavailable" });
 
             if (action.action === "replace") return yield* this.replace(action);
 
@@ -267,18 +329,19 @@ export class ContentWriterController {
         return Effect.gen({ self: this }, function* () {
             const stored = yield* this.ensureState();
 
-            if (action.revision !== stored.revision) return error("conflict");
-            const current = yield* this.decode(stored.document);
+            if (action.revision !== stored.revision)
+                return yield* new ContentWriterRefusal({ kind: "conflict" });
+            const current = yield* decodeContentDocument(stored.document);
 
             if (!equivalentNotes(action.content.notes, current.notes)) {
                 // The notes list belongs to the moderation flow alone; a CMS edit
                 // that would alter it is a caller bug, not a partial write.
-                return error("validation");
+                return yield* new ContentWriterRefusal({ kind: "validation" });
             }
 
             const now = yield* Clock.currentTimeMillis;
 
-            const document = yield* this.encode({
+            const document = yield* encodeContentDocument({
                 ...action.content,
                 updatedAt: nextUpdatedAt(Option.fromNullOr(current.updatedAt), now),
             });
@@ -325,11 +388,12 @@ export class ContentWriterController {
                 return yield* this.respond("not-found", stored);
             }
 
-            const content = yield* this.decode(stored.document);
+            const content = yield* decodeContentDocument(stored.document);
             const existing = content.notes.find((note) => note.id === action.id);
 
             if (existing !== undefined) {
-                if (!sameNoteContent(existing, action)) return error("validation");
+                if (!sameNoteContent(existing, action))
+                    return yield* new ContentWriterRefusal({ kind: "validation" });
 
                 // Publication state is only claimed once the mirror is confirmed:
                 // a failed or uncertain projection keeps the decision pending.
@@ -337,7 +401,9 @@ export class ContentWriterController {
                     yield* this.pump();
                     const after = yield* this.readStored();
 
-                    if (Option.isNone(after) || after.value.dirty) return error("unavailable");
+                    if (Option.isNone(after) || after.value.dirty) {
+                        return yield* new ContentWriterRefusal({ kind: "unavailable" });
+                    }
                 }
 
                 const latest = yield* this.readStored();
@@ -351,12 +417,12 @@ export class ContentWriterController {
             if (content.notes.length >= MAX_NOTES) {
                 // Capacity is reported, never silently evicted: the submission
                 // stays pending in the Discord inbox.
-                return error("capacity");
+                return yield* new ContentWriterRefusal({ kind: "capacity" });
             }
 
             const now = yield* Clock.currentTimeMillis;
 
-            const document = yield* this.encode({
+            const document = yield* encodeContentDocument({
                 ...content,
                 notes: [
                     ...content.notes,
@@ -386,18 +452,18 @@ export class ContentWriterController {
     private deleteNote(action: DeleteNoteAction) {
         return Effect.gen({ self: this }, function* () {
             const stored = yield* this.ensureState();
-            const content = yield* this.decode(stored.document);
+            const content = yield* decodeContentDocument(stored.document);
 
             if (!content.notes.some((note) => note.id === action.id)) {
                 // A prior deletion may still be visible in the unconfirmed mirror.
-                if (stored.dirty) return error("unavailable");
+                if (stored.dirty) return yield* new ContentWriterRefusal({ kind: "unavailable" });
 
                 return yield* this.respond("not-found", stored);
             }
 
             const now = yield* Clock.currentTimeMillis;
 
-            const document = yield* this.encode({
+            const document = yield* encodeContentDocument({
                 ...content,
                 notes: content.notes.filter((note) => note.id !== action.id),
                 updatedAt: nextUpdatedAt(Option.fromNullOr(content.updatedAt), now),
@@ -433,13 +499,13 @@ export class ContentWriterController {
                 return yield* this.respond("already-rejected", stored);
             }
 
-            const content = yield* this.decode(stored.document);
+            const content = yield* decodeContentDocument(stored.document);
 
             if (content.notes.some((note) => note.id === action.id)) {
                 // Authoritative content wins over any stale interaction: the
                 // review message may have been updated already. Refused as a
                 // success outcome, never retroactively applied.
-                if (stored.dirty) return error("unavailable");
+                if (stored.dirty) return yield* new ContentWriterRefusal({ kind: "unavailable" });
 
                 return yield* this.respond("already-approved", stored);
             }
@@ -501,7 +567,8 @@ export class ContentWriterController {
             yield* this.pump();
             const stored = yield* this.readStored();
 
-            if (Option.isNone(stored) || stored.value.dirty) return error("unavailable");
+            if (Option.isNone(stored) || stored.value.dirty)
+                return yield* new ContentWriterRefusal({ kind: "unavailable" });
 
             return yield* this.respond(outcome, stored.value);
         });
@@ -521,9 +588,10 @@ export class ContentWriterController {
             if (!(yield* this.journal.isLegacy)) return;
 
             if (Option.isSome(this.inFlightWrite)) {
-                const pending = yield* this.awaitProjection(this.inFlightWrite.value);
+                const previous = yield* Effect.result(settleWithin(this.inFlightWrite.value));
 
-                if (pending === "uncertain") {
+                if (Result.isFailure(previous)) {
+                    yield* Effect.logWarning("ContentWriter projection", previous.failure._tag);
                     const retryAt = (yield* Clock.currentTimeMillis) + PROJECTION_RETRY_MS;
                     yield* native("storage.setAlarm", () => this.doState.storage.setAlarm(retryAt));
 
@@ -536,9 +604,9 @@ export class ContentWriterController {
 
             if (Option.isNone(stored) || !stored.value.dirty) return;
             const owed = stored.value;
-            const outcome = yield* this.attemptProjection(owed.document);
+            const projected = yield* Effect.result(this.attemptProjection(owed.document));
 
-            if (outcome === "accepted") {
+            if (Result.isSuccess(projected)) {
                 yield* this.persist({
                     revision: owed.revision,
                     publishedRevision: owed.revision,
@@ -550,41 +618,36 @@ export class ContentWriterController {
                 return;
             }
 
+            yield* Effect.logWarning("ContentWriter projection", projected.failure._tag);
+
+            // An unsettled write may still land, so it waits longer than a rejected one.
             const retryAt =
                 (yield* Clock.currentTimeMillis) +
-                (outcome === "failed" ? PROJECTION_RETRY_MS : PROJECTION_RETRY_MS * 4);
+                (Predicate.isTagged(projected.failure, "ProjectionUnsettled")
+                    ? PROJECTION_RETRY_MS * 4
+                    : PROJECTION_RETRY_MS);
 
             yield* native("storage.setAlarm", () => this.doState.storage.setAlarm(retryAt));
         });
     }
 
     /**
-     * One bounded projection attempt. On `uncertain` the native write stays
-     * referenced in {@link inFlightWrite}; the next pump run waits for it to
-     * settle before issuing anything else.
+     * One bounded projection attempt. An unsettled native write stays referenced
+     * in {@link inFlightWrite}; the next pump run waits for it to settle before
+     * issuing anything else.
      */
     private attemptProjection(document: string) {
         const write = this.env.PRESENCE_KV.put(CONTENT_KEY, document);
 
-        // `then` already normalizes rejection, so the in-flight reference can
-        // be awaited safely at any later time.
-        const settled = write.then(
-            () => "accepted" as const,
-            () => "failed" as const,
+        // Settles either way, so a later pump run can wait on it without a rejection escaping.
+        this.inFlightWrite = Option.some(
+            write.then(
+                () => undefined,
+                () => undefined,
+            ),
         );
 
-        this.inFlightWrite = Option.some(settled);
-
-        return this.awaitProjection(settled);
-    }
-
-    private awaitProjection(write: Promise<Projection>) {
-        return native("kv.put", () => write).pipe(
-            Effect.timeoutOrElse({
-                duration: PROJECTION_TIMEOUT_MS,
-                orElse: () => Effect.succeed("uncertain" as const),
-            }),
-        );
+        return settleWithin(write);
     }
 
     private readStored() {
@@ -601,7 +664,9 @@ export class ContentWriterController {
                 // authority data fails closed. Re-encode only the document; the
                 // revision, publication marker, dirty bit, and rejection markers
                 // remain unchanged.
-                const canonical = yield* this.encode(yield* this.decode(stored.value.document));
+                const canonical = yield* encodeContentDocument(
+                    yield* decodeContentDocument(stored.value.document),
+                );
 
                 if (canonical !== stored.value.document) {
                     const migrated = { ...stored.value, document: canonical };
@@ -633,9 +698,9 @@ export class ContentWriterController {
             // be replaced by defaults.
             const content = Option.isNone(existing)
                 ? DEFAULT_SITE_CONTENT
-                : yield* this.decode(existing.value);
+                : yield* decodeContentDocument(existing.value);
 
-            const document = yield* this.encode(content);
+            const document = yield* encodeContentDocument(content);
 
             const fresh: StoredState = {
                 revision: 1,
@@ -655,7 +720,7 @@ export class ContentWriterController {
     }
 
     private toWriterState(stored: StoredState) {
-        return this.decode(stored.document).pipe(
+        return decodeContentDocument(stored.document).pipe(
             Effect.map((content) => ({
                 revision: stored.revision,
                 content,
@@ -664,21 +729,7 @@ export class ContentWriterController {
         );
     }
 
-    private decode(document: string) {
-        // Corrupt authority data fails the native call. The service maps it
-        // to an unavailable result, never to defaults.
-        return decodeContentDocument(document);
-    }
-
-    private encode(content: SiteContent) {
-        return encodeContentDocument(content);
-    }
-
     private respond(outcome: ContentWriterResult["outcome"], stored: StoredState) {
         return this.toWriterState(stored).pipe(Effect.map((state) => ({ outcome, state })));
     }
-}
-
-function error(kind: ContentWriterErrorKind) {
-    return { error: kind };
 }

@@ -4,7 +4,10 @@ import { Query } from "@effect/ui";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { CatsApi } from "../photos/services/CatsApi.ts";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import { callCatsApi, contractBody, refusal } from "../photos/services/CatsApi.ts";
 
 /** One photo with its comments, `null` for a photo the server doesn't know. */
 export const LoadedPhoto = Schema.Struct({
@@ -25,19 +28,20 @@ export class GetPhoto extends Query.Service<GetPhoto>()("cats/GetPhoto", {
 }) {
     static readonly layer = this.toLayer(
         Effect.gen(function* () {
-            const api = yield* CatsApi;
+            const http = yield* HttpClient.HttpClient;
 
             return ({ id }) =>
                 Effect.gen(function* () {
-                    const detail = yield* api
-                        .photo(id)
-                        .pipe(
-                            Effect.catchTag("CatsApiFailure", (failure) =>
-                                failure.status === 404
-                                    ? Effect.succeed(null)
-                                    : Effect.fail(failure),
-                            ),
-                        );
+                    const detail = yield* callCatsApi(
+                        http,
+                        HttpClientRequest.get(`/photo/${encodeURIComponent(id)}`),
+                        HttpClientResponse.matchStatus({
+                            "2xx": contractBody(PhotoDetail),
+                            // The server knows no such photo, so the page shows it missing.
+                            404: () => Effect.succeed(null),
+                            orElse: refusal,
+                        }),
+                    );
 
                     return { detail, loadedAt: yield* Clock.currentTimeMillis };
                 });

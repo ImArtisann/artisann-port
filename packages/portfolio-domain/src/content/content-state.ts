@@ -3,7 +3,19 @@ import { SiteContent, VisitorNote, DEFAULT_SITE_CONTENT } from "../content.ts";
 
 export const Revision = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
+export type Revision = typeof Revision.Type;
+
 export const ReviewId = VisitorNote.fields.id;
+
+export type ReviewId = typeof ReviewId.Type;
+
+/** Identifies one legacy source change stream; a new epoch restarts its sequence. */
+export const SourceEpoch = Schema.NonEmptyString;
+
+/** One record's place in the legacy source change stream. */
+export const SourcePosition = Schema.Struct({ epoch: SourceEpoch, sequence: Revision });
+
+export type SourcePosition = typeof SourcePosition.Type;
 
 /**
  * Content authority without moderation history. Rejected and deleted note IDs
@@ -21,10 +33,15 @@ export const ContentSnapshot = Schema.Struct({
 
 export type ContentSnapshot = typeof ContentSnapshot.Type;
 
+/** A final moderation decision; each names the `NoteReview` flag that records it. */
+export const FinalDecision = Schema.Literals(["rejected", "deleted"]);
+
+export type FinalDecision = typeof FinalDecision.Type;
+
 /** One final moderation decision, migrated one aggregate at a time. */
 export const ContentDecision = Schema.Struct({
     id: ReviewId,
-    decision: Schema.Literals(["rejected", "deleted"]),
+    decision: FinalDecision,
 });
 
 export type ContentDecision = typeof ContentDecision.Type;
@@ -32,7 +49,7 @@ export type ContentDecision = typeof ContentDecision.Type;
 export const ContentState = Schema.Struct({
     ...ContentSnapshot.fields,
     active: Schema.Boolean,
-    sourceEpoch: Schema.NullOr(Schema.NonEmptyString),
+    sourceEpoch: Schema.NullOr(SourceEpoch),
     sourceSequence: Revision,
     /** Source decision marker key after which the paged decision import resumes. */
     decisionCursor: Schema.NullOr(Schema.NonEmptyString),

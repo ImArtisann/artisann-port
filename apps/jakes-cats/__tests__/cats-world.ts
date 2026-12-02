@@ -7,6 +7,7 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { Cats } from "@artisann-port/cats-domain/cats.model";
 import { CatsInternalApi } from "@artisann-port/cats-domain/cats-internal.api";
+import { CatPhotoKey } from "../src/domain/Contracts.ts";
 import { DeckService, PhotosBinding, PhotosConfig } from "../src/server/deck-service.ts";
 import { HeartService, RateLimitBinding } from "../src/server/heart-service.ts";
 import {
@@ -18,6 +19,7 @@ import {
 import { MigrationService } from "../src/server/migration-service.ts";
 import { ModerationService, ModerationError } from "../src/server/moderation-service.ts";
 import { PhotoIndexLive } from "../src/server/photo-index.ts";
+import { ClientKey, VisitorId, type Requester } from "../src/server/visitor.ts";
 import type { PhotosR2ReadBinding } from "../src/env.ts";
 
 const SqlValue = Schema.Union([Schema.String, Schema.Finite, Schema.Null]);
@@ -95,13 +97,19 @@ export class SqliteD1 implements HeartsD1Binding {
     }
 }
 
-export const PHOTO_A = "cats/123456789012345678.webp";
+export const PHOTO_A = CatPhotoKey.make("cats/123456789012345678.webp");
 
-export const PHOTO_B = "cats/123456789012345679.webp";
+export const PHOTO_B = CatPhotoKey.make("cats/123456789012345679.webp");
 
-export const VISITOR_A = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+export const VISITOR_A = VisitorId.make("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
 
-export const VISITOR_B = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+export const VISITOR_B = VisitorId.make("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+
+/** A visitor's write from one rate-limited client. */
+export const requester = (visitorId: VisitorId, client: string): Requester => ({
+    visitorId,
+    client: ClientKey.make(client),
+});
 
 export const ORIGINAL_TIME = "2026-01-02T03:04:05.000Z";
 

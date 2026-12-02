@@ -1,8 +1,11 @@
 import { Weather } from "@artisann-port/presence/api";
 import { Query } from "@effect/ui";
 import * as Effect from "effect/Effect";
-import { ApiError, PortfolioHttp } from "../lib/api-client.ts";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import { ApiError } from "../lib/api-client.ts";
 
+/** `GET /api/weather` at the page's origin, decoded once its status is 2xx. */
 export class GetWeather extends Query.Service<GetWeather>()("portfolio/GetWeather", {
     success: Weather,
     error: ApiError,
@@ -11,9 +14,15 @@ export class GetWeather extends Query.Service<GetWeather>()("portfolio/GetWeathe
 }) {
     static readonly layer = this.toLayer(
         Effect.gen(function* () {
-            const http = yield* PortfolioHttp;
+            const client = yield* HttpClient.HttpClient;
 
-            return () => http.weather;
+            return () =>
+                client.get("/api/weather").pipe(
+                    Effect.flatMap(HttpClientResponse.filterStatusOk),
+                    Effect.flatMap(HttpClientResponse.schemaBodyJson(Weather)),
+                    Effect.timeout("10 seconds"),
+                    Effect.mapError((cause) => new ApiError({ operation: "/api/weather", cause })),
+                );
         }),
     );
 }

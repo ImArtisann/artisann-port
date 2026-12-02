@@ -7,11 +7,16 @@ export interface CommentFormMessages<M> {
     readonly submitted: M;
 }
 
+/** The comment being written, and whether a post of it is in flight. */
+export interface CommentComposer {
+    readonly draft: string;
+    readonly sending: boolean;
+}
+
 /** The comment form, with its character count, disabled while empty or posting. */
 export const CommentForm = <M>(
     h: Html.H<M>,
-    draft: string,
-    sending: boolean,
+    { draft, sending }: CommentComposer,
     messages: CommentFormMessages<M>,
 ) =>
     h.form

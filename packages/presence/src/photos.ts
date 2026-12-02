@@ -22,8 +22,10 @@ export type PhotoTag = typeof PhotoTag.Type;
 /** Every tag literal, for pickers that must offer the full set. */
 export const PHOTO_TAGS: readonly PhotoTag[] = ["life", "cats"];
 
-/** Discord interaction ids are 17–20 digit snowflakes. */
-const SNOWFLAKE_PATTERN = /^[0-9]{17,20}$/u;
+/** A photo is named after its uploading Discord interaction: a 17–20 digit snowflake. */
+const decodePhotoId = Schema.decodeUnknownOption(
+    Schema.String.check(Schema.isPattern(/^[0-9]{17,20}$/u)),
+);
 
 /** Managed photo key: one collection prefix plus the uploading interaction id. */
 const MANAGED_PHOTO_KEY_PATTERN = /^(life|cats)\/[0-9]{17,20}\.webp$/u;
@@ -35,9 +37,7 @@ const MANAGED_PHOTO_KEY_PATTERN = /^(life|cats)\/[0-9]{17,20}\.webp$/u;
  * accepted.
  */
 export function photoKey(tag: PhotoTag, id: string): Option.Option<string> {
-    if (!SNOWFLAKE_PATTERN.test(id)) return Option.none();
-
-    return Option.some(`${tag}/${id}.webp`);
+    return Option.map(decodePhotoId(id), (photoId) => `${tag}/${photoId}.webp`);
 }
 
 function isHttpsHost(host: string): boolean {

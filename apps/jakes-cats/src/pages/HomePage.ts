@@ -11,7 +11,6 @@ import { GetDeck } from "#queries/GetDeck";
 import { Command, Component, Subscription, UiSchema } from "@effect/ui";
 import { Html } from "@effect/ui/html";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -19,7 +18,6 @@ import { AsyncResult } from "effect/reactivity";
 import { Deck } from "../deck/components/Deck.ts";
 import { exitCard } from "../deck/gestures.ts";
 import { SwipeDirection } from "../deck/swipe.ts";
-import { CatsApi } from "../photos/services/CatsApi.ts";
 import { PhotoCountsFeed } from "../photos/services/PhotoCountsFeed.ts";
 
 export const HomePageMessage = UiSchema.TaggedEnum({
@@ -182,8 +180,12 @@ export const HomePageNoDeps = HomePageDef.make({
                         Stream.map((likes) =>
                             HomePageMessage.ChangedPhotoCount({ key: watched, likes }),
                         ),
-                        // A failed watch leaves the shown count as it is.
-                        Stream.catchCause(() => Stream.empty),
+                        // A failed watch leaves the shown count as it is, once its cause is logged.
+                        Stream.catchCause((cause) =>
+                            Stream.fromEffectDrain(
+                                Effect.logWarning("The deck's count watch stopped", cause),
+                            ),
+                        ),
                     ),
                 ),
         }),
@@ -272,6 +274,4 @@ export const HomePageNoDeps = HomePageDef.make({
     },
 });
 
-export const HomePage = HomePageNoDeps.pipe(
-    Component.provide([GetDeck.layer.pipe(Layer.provide(CatsApi.layer)), ExitCard.layer]),
-);
+export const HomePage = HomePageNoDeps.pipe(Component.provide([GetDeck.layer, ExitCard.layer]));

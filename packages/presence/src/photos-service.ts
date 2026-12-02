@@ -8,7 +8,7 @@ import {
     PhotoWriter,
     PhotoGeneration,
     PhotoOperationState,
-    type PhotoUploadMode,
+    PhotoUploadMode,
 } from "@artisann-port/portfolio-domain/photo/photo-operation";
 import { HttpsUrl } from "@artisann-port/portfolio-domain/content";
 import type { R2Bucket } from "@cloudflare/workers-types";
@@ -151,6 +151,17 @@ const isOperationId = Schema.is(PhotoOperationId);
 
 const isWriter = Schema.is(PhotoWriter);
 
+/** What an upload names before its operation begins. */
+const isUploadTarget = Schema.is(
+    Schema.Struct({
+        key: ManagedPhotoKey,
+        tag: PhotoTag,
+        operationId: PhotoOperationId,
+        mode: PhotoUploadMode,
+        actor: PhotoWriter,
+    }),
+);
+
 const isArrayBuffer = Schema.is(Schema.instanceOf(ArrayBuffer));
 
 const [UploadedOutcome, DeletedOutcome, CollisionOutcome, ChangedOutcome] =
@@ -194,30 +205,22 @@ const digestBytes = Effect.fn("Photos.digest")(function* (bytes: Uint8Array) {
 /** The published URL of an upload that passes every check made before its operation begins. */
 const validateUpload = Effect.fn("PhotosService.validateUpload")(function* (
     input: PhotoUploadInput,
-    host: string,
+    config: PhotosConfigValue,
 ) {
-    const { key, tag, bytes, operationId, mode, actor } = input;
-
-    if (
-        !isManagedKey(key) ||
-        !isPhotoTag(tag) ||
-        !key.startsWith(`${tag}/`) ||
-        !isOperationId(operationId) ||
-        !isWriter(actor) ||
-        (mode !== "create-only" && mode !== "replace")
-    ) {
+    // A managed key always lives under its own collection's prefix.
+    if (!isUploadTarget(input) || !input.key.startsWith(`${input.tag}/`)) {
         return yield* new PhotoMutationError({ reason: "InvalidKey", outcome: "not-applied" });
     }
 
-    if (bytes.byteLength > PHOTO_WRITER_MAX_BYTES) {
+    if (input.bytes.byteLength > PHOTO_WRITER_MAX_BYTES) {
         return yield* new PhotoMutationError({ reason: "TooLarge", outcome: "not-applied" });
     }
 
-    if (!isWebp(bytes)) {
+    if (!isWebp(input.bytes)) {
         return yield* new PhotoMutationError({ reason: "InvalidImage", outcome: "not-applied" });
     }
 
-    const published = photoUrl(key, host);
+    const published = photoUrl(input.key, config.assetsHost);
 
     if (Option.isNone(published))
         return yield* new PhotoMutationError({ reason: "Unavailable", outcome: "not-applied" });
@@ -334,7 +337,7 @@ export class PhotosService extends Context.Service<
 
         const upload = Effect.fn("PhotosService.upload")(function* (input: PhotoUploadInput) {
             const { key, tag, bytes, operationId, mode, actor } = input;
-            const url = yield* validateUpload(input, config.assetsHost);
+            const url = yield* validateUpload(input, config);
             const digest = yield* digestBytes(bytes);
 
             const { operation: state, execute } = yield* domain.begin(
@@ -367,14 +370,14 @@ export class PhotosService extends Context.Service<
                 });
             }
 
+            const execution = { key, operationId, generation: state.generation };
+
             const previous = yield* Effect.tryPromise({
                 try: () => binding.head(key),
                 catch: () => new PhotoMutationError({ reason: "Uncertain", outcome: "unknown" }),
             }).pipe(
                 Effect.tapError(() =>
-                    execute
-                        ? domain.uncertain(key, operationId, state.generation, "r2-upload")
-                        : Effect.void,
+                    execute ? domain.uncertain(execution, "r2-upload") : Effect.void,
                 ),
             );
 
@@ -386,12 +389,7 @@ export class PhotosService extends Context.Service<
             );
 
             if (Option.isSome(owned)) {
-                yield* domain.complete(
-                    key,
-                    operationId,
-                    state.generation,
-                    UploadedOutcome.make({ etag: owned.value.etag }),
-                );
+                yield* domain.complete(execution, UploadedOutcome.make({ etag: owned.value.etag }));
 
                 return { key, url, tag, operationId, etag: owned.value.etag };
             }
@@ -400,12 +398,7 @@ export class PhotosService extends Context.Service<
                 return yield* new PhotoMutationError({ reason: "Uncertain", outcome: "unknown" });
 
             if (mode === "create-only" && Option.isSome(previous)) {
-                yield* domain.complete(
-                    key,
-                    operationId,
-                    state.generation,
-                    CollisionOutcome.make({}),
-                );
+                yield* domain.complete(execution, CollisionOutcome.make({}));
 
                 return yield* new PhotoMutationError({
                     reason: "Collision",
@@ -413,7 +406,7 @@ export class PhotosService extends Context.Service<
                 });
             }
 
-            yield* domain.authorize(key, operationId, state.generation);
+            yield* domain.authorize(execution);
 
             const written = yield* Effect.tryPromise({
                 try: () =>
@@ -426,22 +419,14 @@ export class PhotosService extends Context.Service<
                         },
                     }),
                 catch: () => new PhotoMutationError({ reason: "Uncertain", outcome: "unknown" }),
-            }).pipe(
-                Effect.tapError(() =>
-                    domain.uncertain(key, operationId, state.generation, "r2-upload"),
-                ),
-            );
+            }).pipe(Effect.tapError(() => domain.uncertain(execution, "r2-upload")));
 
             if (Option.isNone(written)) {
                 const raced = yield* Effect.tryPromise({
                     try: () => binding.head(key),
                     catch: () =>
                         new PhotoMutationError({ reason: "Uncertain", outcome: "unknown" }),
-                }).pipe(
-                    Effect.tapError(() =>
-                        domain.uncertain(key, operationId, state.generation, "r2-upload"),
-                    ),
-                );
+                }).pipe(Effect.tapError(() => domain.uncertain(execution, "r2-upload")));
 
                 const ours = Option.filter(
                     raced,
@@ -452,9 +437,7 @@ export class PhotosService extends Context.Service<
 
                 if (Option.isSome(ours)) {
                     yield* domain.complete(
-                        key,
-                        operationId,
-                        state.generation,
+                        execution,
                         UploadedOutcome.make({ etag: ours.value.etag }),
                     );
 
@@ -462,7 +445,7 @@ export class PhotosService extends Context.Service<
                 }
 
                 if (mode !== "create-only") {
-                    yield* domain.uncertain(key, operationId, state.generation, "r2-upload");
+                    yield* domain.uncertain(execution, "r2-upload");
 
                     return yield* new PhotoMutationError({
                         reason: "Uncertain",
@@ -470,12 +453,7 @@ export class PhotosService extends Context.Service<
                     });
                 }
 
-                yield* domain.complete(
-                    key,
-                    operationId,
-                    state.generation,
-                    CollisionOutcome.make({}),
-                );
+                yield* domain.complete(execution, CollisionOutcome.make({}));
 
                 return yield* new PhotoMutationError({
                     reason: "Collision",
@@ -483,12 +461,7 @@ export class PhotosService extends Context.Service<
                 });
             }
 
-            yield* domain.complete(
-                key,
-                operationId,
-                state.generation,
-                UploadedOutcome.make({ etag: written.value.etag }),
-            );
+            yield* domain.complete(execution, UploadedOutcome.make({ etag: written.value.etag }));
 
             return { key, url, tag, operationId, etag: written.value.etag };
         });
@@ -531,40 +504,36 @@ export class PhotosService extends Context.Service<
                 });
             }
 
+            const execution = { key, operationId, generation: state.generation };
+
             const current = yield* Effect.tryPromise({
                 try: () => binding.head(key),
                 catch: () => new PhotoMutationError({ reason: "Uncertain", outcome: "unknown" }),
             }).pipe(
                 Effect.tapError(() =>
-                    execute
-                        ? domain.uncertain(key, operationId, state.generation, "r2-delete")
-                        : Effect.void,
+                    execute ? domain.uncertain(execution, "r2-delete") : Effect.void,
                 ),
             );
 
             const prepared = yield* domain
                 .prepareDeletion(
-                    key,
-                    operationId,
-                    state.generation,
+                    execution,
                     Option.map(current, (object) => object.etag),
                 )
                 .pipe(
                     Effect.tapError(() =>
-                        execute
-                            ? domain.uncertain(key, operationId, state.generation, "r2-delete")
-                            : Effect.void,
+                        execute ? domain.uncertain(execution, "r2-delete") : Effect.void,
                     ),
                 );
 
             if (Option.isNone(current)) {
-                yield* domain.complete(key, operationId, state.generation, DeletedOutcome.make({}));
+                yield* domain.complete(execution, DeletedOutcome.make({}));
 
                 return { key, operationId };
             }
 
             if (deletionTargetChanged(current.value, prepared, input)) {
-                yield* domain.complete(key, operationId, state.generation, ChangedOutcome.make({}));
+                yield* domain.complete(execution, ChangedOutcome.make({}));
 
                 return yield* new PhotoMutationError({
                     reason: "OperationConflict",
@@ -574,17 +543,13 @@ export class PhotosService extends Context.Service<
 
             if (!execute)
                 return yield* new PhotoMutationError({ reason: "Uncertain", outcome: "unknown" });
-            yield* domain.authorize(key, operationId, state.generation);
+            yield* domain.authorize(execution);
             // Native R2 cannot fence an external edit between this head and delete.
             yield* Effect.tryPromise({
                 try: () => binding.delete(key),
                 catch: () => new PhotoMutationError({ reason: "Uncertain", outcome: "unknown" }),
-            }).pipe(
-                Effect.tapError(() =>
-                    domain.uncertain(key, operationId, state.generation, "r2-delete"),
-                ),
-            );
-            yield* domain.complete(key, operationId, state.generation, DeletedOutcome.make({}));
+            }).pipe(Effect.tapError(() => domain.uncertain(execution, "r2-delete")));
+            yield* domain.complete(execution, DeletedOutcome.make({}));
 
             return { key, operationId };
         });
@@ -613,6 +578,7 @@ export class PhotosService extends Context.Service<
 
                 const { key, operationId } = request;
                 const operation = yield* domain.lookup(key, operationId);
+                const execution = { key, operationId, generation: operation.generation };
 
                 const stored = yield* Effect.tryPromise({
                     try: () => binding.head(key),
@@ -643,9 +609,7 @@ export class PhotosService extends Context.Service<
                     }
 
                     yield* domain.complete(
-                        key,
-                        operationId,
-                        operation.generation,
+                        execution,
                         UploadedOutcome.make({ etag: stored.value.etag }),
                     );
                 } else if (request.action === "confirm-deleted") {
@@ -656,18 +620,8 @@ export class PhotosService extends Context.Service<
                         });
                     }
 
-                    yield* domain.prepareDeletion(
-                        key,
-                        operationId,
-                        operation.generation,
-                        Option.none(),
-                    );
-                    yield* domain.complete(
-                        key,
-                        operationId,
-                        operation.generation,
-                        DeletedOutcome.make({}),
-                    );
+                    yield* domain.prepareDeletion(execution, Option.none());
+                    yield* domain.complete(execution, DeletedOutcome.make({}));
                 } else {
                     if (request.action === "abort" && inspection.evidence === "upload-confirmed") {
                         return yield* new PhotoMutationError({

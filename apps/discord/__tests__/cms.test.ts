@@ -32,7 +32,7 @@ import {
 import * as Discord from "dfx/types";
 import { DEFAULT_SITE_CONTENT, SiteContent } from "@artisann-port/portfolio-domain/content";
 import type { DeployedApp, SocialLink, UseItem } from "@artisann-port/portfolio-domain/content";
-import { BotConfig } from "../src/config.ts";
+import { AssetsHost, BotConfig, PortfolioApiOrigin } from "../src/config.ts";
 import type { BotConfigService } from "../src/config.ts";
 import { BotStorageError, ContentValidationError } from "../src/portfolio-client.ts";
 import { BotContentClient } from "../src/content-client.ts";
@@ -49,26 +49,27 @@ import {
     handleCmsModal,
     parseCmsCustomId,
 } from "../src/cms.ts";
+import { ApplicationId, ChannelId, GuildId, UserId, WebhookId } from "../src/discord-schema.ts";
 
 // ---------------------------------------------------------------------------
 // Identities and fixtures
 // ---------------------------------------------------------------------------
 
-const CLIENT_ID = "100000000000000001";
+const CLIENT_ID = ApplicationId.make("100000000000000001");
 
-const SERVER_ID = "200000000000000002";
+const SERVER_ID = GuildId.make("200000000000000002");
 
-const OWNER_ID = "300000000000000003";
+const OWNER_ID = UserId.make("300000000000000003");
 
 const INTRUDER_ID = "300000000000000009";
 
-const CHANNEL_ID = "400000000000000004";
+const CHANNEL_ID = ChannelId.make("400000000000000004");
 
 const MESSAGE_ID = "500000000000000005";
 
 const INTERACTION_ID = "600000000000000006";
 
-const ASSETS_HOST = "assets.artisann.dev";
+const ASSETS_HOST = AssetsHost.make("assets.artisann.dev");
 
 type InteractionMember = NonNullable<Discord.APIModalSubmitInteraction["member"]>;
 
@@ -238,17 +239,12 @@ const labeledSubmission = (
 };
 
 const config: BotConfigService = {
-    token: Redacted.make("bot-token"),
     clientId: CLIENT_ID,
     serverId: SERVER_ID,
     userId: OWNER_ID,
     notesChannelId: CHANNEL_ID,
-    notesWebhookId: "800000000000000008",
-    notesWebhookUrl: Redacted.make(
-        "https://discord.com/api/webhooks/800000000000000008/webhook-token",
-    ),
-    portfolioApiUrl: "https://presence.artisann.dev",
-    contentWriterToken: Redacted.make("writer-token"),
+    notesWebhookId: WebhookId.make("800000000000000008"),
+    portfolioApiUrl: PortfolioApiOrigin.make("https://presence.artisann.dev"),
     assetsHost: ASSETS_HOST,
 };
 

@@ -35,38 +35,59 @@ export const SwipeDirection = Schema.Literals(["left", "right"]);
 
 export type SwipeDirection = typeof SwipeDirection.Type;
 
+/** What each direction shows on the card: its stamp, and the sign of its turn and travel. */
+export const SWIPES = {
+    right: { stamp: "like", sign: 1 },
+    left: { stamp: "skip", sign: -1 },
+} as const satisfies Record<SwipeDirection, { readonly stamp: string; readonly sign: 1 | -1 }>;
+
+/** A released drag: how far the card moved from center (px) and how fast it moved (px/s). */
+export interface DragRelease {
+    readonly offsetPx: number;
+    readonly velocityPxS: number;
+}
+
 /**
  * Direction a drag commits to; none when it should snap back. Distance wins
  * over velocity when both clear their threshold; velocity alone needs a real flick.
  */
-export const commitDirection = (
-    offset: number,
-    velocity: number,
-): Option.Option<SwipeDirection> => {
-    const byDistance = Math.abs(offset) > SWIPE_OFFSET_PX;
+export const commitDirection = ({
+    offsetPx,
+    velocityPxS,
+}: DragRelease): Option.Option<SwipeDirection> => {
+    const byDistance = Math.abs(offsetPx) > SWIPE_OFFSET_PX;
 
     const byVelocity =
-        Math.abs(offset) >= SWIPE_FLICK_MIN_PX && Math.abs(velocity) > SWIPE_VELOCITY_PX_S;
+        Math.abs(offsetPx) >= SWIPE_FLICK_MIN_PX && Math.abs(velocityPxS) > SWIPE_VELOCITY_PX_S;
 
     if (!byDistance && !byVelocity) return Option.none();
 
-    return Option.some((byDistance ? offset : velocity) > 0 ? "right" : "left");
+    return Option.some((byDistance ? offsetPx : velocityPxS) > 0 ? "right" : "left");
 };
+
+/** The card's untranslated box on screen (px): the x of its center, its width and its height. */
+export interface CardBox {
+    readonly centerX: number;
+    readonly width: number;
+    readonly height: number;
+}
 
 /**
  * Horizontal translation that leaves the rotated card entirely beyond the
- * viewport edge. `centerX` is the card's untranslated center; rotation about
- * that center widens its horizontal half-extent to (w·cos θ + h·sin θ) / 2.
+ * viewport edge. Rotation about the card's center widens its horizontal
+ * half-extent to (w·cos θ + h·sin θ) / 2.
  */
 export const exitTranslation = (
     direction: SwipeDirection,
-    centerX: number,
-    width: number,
-    height: number,
+    card: CardBox,
     viewportWidth: number,
 ): number => {
     const angle = (DRAG_ROTATE_DEG * Math.PI) / 180;
-    const halfExtent = (width * Math.cos(angle) + height * Math.sin(angle)) / 2 + EXIT_MARGIN_PX;
 
-    return direction === "right" ? viewportWidth - centerX + halfExtent : -(centerX + halfExtent);
+    const halfExtent =
+        (card.width * Math.cos(angle) + card.height * Math.sin(angle)) / 2 + EXIT_MARGIN_PX;
+
+    return direction === "right"
+        ? viewportWidth - card.centerX + halfExtent
+        : -(card.centerX + halfExtent);
 };

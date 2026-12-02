@@ -102,22 +102,22 @@ export class PhotoOwnerClient extends Context.Service<
         ) {
             const response = yield* client.execute(request).pipe(Effect.mapError(uncertain));
 
-            if (response.status === 401 || response.status === 403) {
-                return yield* new PhotoMutationError({
-                    reason: "Unauthorized",
-                    outcome: "not-applied",
-                });
-            }
+            const unauthorized = () =>
+                Effect.fail(
+                    new PhotoMutationError({ reason: "Unauthorized", outcome: "not-applied" }),
+                );
 
-            if (response.status < 200 || response.status >= 300) {
-                const failure = yield* HttpClientResponse.schemaBodyJson(PhotoMutationError)(
-                    response,
-                ).pipe(Effect.mapError(uncertain));
-
-                return yield* failure;
-            }
-
-            return response;
+            return yield* HttpClientResponse.matchStatus(response, {
+                "2xx": (accepted) => Effect.succeed(accepted),
+                401: unauthorized,
+                403: unauthorized,
+                // The owner answers every other refusal with its typed failure.
+                orElse: (refused) =>
+                    HttpClientResponse.schemaBodyJson(PhotoMutationError)(refused).pipe(
+                        Effect.mapError(uncertain),
+                        Effect.flatMap((failure) => Effect.fail(failure)),
+                    ),
+            });
         });
 
         const upload = Effect.fn("PhotoOwner.upload")(

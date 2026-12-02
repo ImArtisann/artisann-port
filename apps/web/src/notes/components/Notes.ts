@@ -10,6 +10,7 @@ import {
     PlusSignIcon,
 } from "@hugeicons-pro/core-solid-rounded";
 import { Effect, Option, Queue, Schema, Stream } from "effect";
+import { constVoid } from "effect/Function";
 import {
     ComposerFocus,
     NotesPlacement,
@@ -56,30 +57,46 @@ const turnstileApi = (): Option.Option<TurnstileApi> => {
     );
 };
 
-const ChallengeToken = Schema.Struct({
-    generation: Schema.Finite,
-    token: Schema.NullOr(Schema.String),
-});
-
-type ChallengeToken = typeof ChallengeToken.Type;
-
+/** Renders the Turnstile challenge of one composer generation and reports its token's life. */
 export const RenderChallenge = Mount.makeStream(
     "RenderChallenge",
     { args: { siteKey: Schema.String, generation: Schema.Finite } },
     (element: HTMLElement, { siteKey, generation }) =>
-        Stream.callback<ChallengeToken>((queue) =>
+        Stream.callback<NotesMessage>((queue) =>
             Effect.acquireRelease(
-                Effect.sync(() => {
+                Effect.gen(function* () {
+                    const runSync = Effect.runSyncWith(yield* Effect.context<never>());
                     let active = true;
                     let widgetId = Option.none<string>();
                     let timer = 0;
 
+                    /**
+                     * Runs one call into Turnstile's script, which can throw outside Effect; a
+                     * throw is logged, then `recover` runs.
+                     */
+                    const callTurnstile = (call: string, run: () => void, recover: () => void) =>
+                        runSync(
+                            Effect.try(run).pipe(
+                                Effect.catch((error) =>
+                                    Effect.logWarning("A Turnstile call failed", {
+                                        call,
+                                        error: error._tag,
+                                    }).pipe(Effect.andThen(Effect.sync(recover))),
+                                ),
+                            ),
+                        );
+
                     const emit = (token: string) => {
-                        if (active) Queue.offerUnsafe(queue, { generation, token });
+                        if (active)
+                            Queue.offerUnsafe(
+                                queue,
+                                NotesMessage.ReceivedToken({ generation, token }),
+                            );
                     };
 
-                    const expire = () => {
-                        if (active) Queue.offerUnsafe(queue, { generation, token: null });
+                    const voidToken = () => {
+                        if (active)
+                            Queue.offerUnsafe(queue, NotesMessage.VoidedToken({ generation }));
                     };
 
                     const render = () => {
@@ -88,32 +105,30 @@ export const RenderChallenge = Mount.makeStream(
 
                         if (Option.isNone(api)) return;
 
-                        try {
-                            widgetId = Option.some(
-                                api.value.render(element, {
-                                    sitekey: siteKey,
-                                    action: TURNSTILE_ACTION,
-                                    callback: emit,
-                                    "expired-callback": expire,
-                                    "error-callback": expire,
-                                }),
-                            );
-                        } catch {
-                            expire();
-                        }
+                        // After a failed render, the next tick renders again.
+                        callTurnstile(
+                            "render",
+                            () => {
+                                widgetId = Option.some(
+                                    api.value.render(element, {
+                                        sitekey: siteKey,
+                                        action: TURNSTILE_ACTION,
+                                        callback: emit,
+                                        "expired-callback": voidToken,
+                                        "error-callback": voidToken,
+                                    }),
+                                );
+                            },
+                            voidToken,
+                        );
                     };
 
                     const tick = () => {
                         if (!active || Option.isSome(widgetId)) return;
                         const api = turnstileApi();
 
-                        if (Option.isSome(api)) {
-                            try {
-                                api.value.ready(render);
-                            } catch {
-                                render();
-                            }
-                        }
+                        if (Option.isSome(api))
+                            callTurnstile("ready", () => api.value.ready(render), render);
 
                         if (active && Option.isNone(widgetId)) timer = window.setTimeout(tick, 100);
                     };
@@ -125,12 +140,11 @@ export const RenderChallenge = Mount.makeStream(
                         window.clearTimeout(timer);
                         const api = turnstileApi();
 
+                        // A third-party teardown failure must not keep the modal open.
                         if (Option.isSome(widgetId) && Option.isSome(api)) {
-                            try {
-                                api.value.remove(widgetId.value);
-                            } catch {
-                                // A third-party teardown failure must not keep the modal open.
-                            }
+                            const id = widgetId.value;
+
+                            callTurnstile("remove", () => api.value.remove(id), constVoid);
                         }
                     };
                 }),
@@ -550,11 +564,7 @@ const Composer = NotesDef.fragment((h, state: NotesProviderShared, placement: No
                                         RenderChallenge({
                                             siteKey: state.siteKey,
                                             generation: state.challengeGeneration,
-                                        }).pipe(
-                                            Mount.map(({ generation, token }) =>
-                                                NotesMessage.ReceivedToken({ generation, token }),
-                                            ),
-                                        ),
+                                        }),
                                     ),
                             h.p
                                 .attrs({ role: "status", "aria-live": "polite" })
