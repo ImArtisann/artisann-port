@@ -189,19 +189,25 @@ const readRoute = Effect.fn("Cats.http.read")(function* (path: string, visitorId
     return jsonResponse({ error: { code: "not_found" } }, 404);
 });
 
+/** Hearts and comments refuse in the same ways; only the messages a visitor sees differ. */
+const encodeHeartRefusal =
+    (
+        invalidBody: ServerFailureMessage,
+        messages: Record<HeartError["reason"], ServerFailureMessage>,
+    ) =>
+    (refusal: InvalidBody | HeartError) =>
+        Match.valueTags(refusal, {
+            "Cats.InvalidBody": () => jsonResponse({ message: invalidBody }, 400),
+            "Heart.Error": ({ reason }) =>
+                jsonResponse({ message: messages[reason] }, heartStatuses[reason]),
+        });
+
 const heartRoute = Effect.fn("Cats.http.heart")(function* (request: Request, requester: Requester) {
     const heart = yield* HeartService;
 
     return yield* decodeBody(request, LikeInput).pipe(
         Effect.flatMap((input) => heart.heart(input, requester)),
-        toHttpAnswer((refusal) =>
-            Match.valueTags(refusal, {
-                "Cats.InvalidBody": () =>
-                    jsonResponse({ message: SERVER_FAILURE_MESSAGES.notAllowed }, 400),
-                "Heart.Error": ({ reason }) =>
-                    jsonResponse({ message: heartMessages[reason] }, heartStatuses[reason]),
-            }),
-        ),
+        toHttpAnswer(encodeHeartRefusal(SERVER_FAILURE_MESSAGES.notAllowed, heartMessages)),
     );
 });
 
@@ -213,21 +219,11 @@ const commentRoute = Effect.fn("Cats.http.comment")(function* (
 
     return yield* decodeBody(request, CommentInput).pipe(
         Effect.flatMap((input) => heart.comment(input, requester)),
-        toHttpAnswer((refusal) =>
-            Match.valueTags(refusal, {
-                "Cats.InvalidBody": () =>
-                    jsonResponse({ message: SERVER_FAILURE_MESSAGES.commentNotAllowed }, 400),
-                "Heart.Error": ({ reason }) =>
-                    jsonResponse(
-                        {
-                            message: {
-                                ...heartMessages,
-                                Unavailable: SERVER_FAILURE_MESSAGES.commentsUnavailable,
-                                Filtered: SERVER_FAILURE_MESSAGES.commentNotAllowed,
-                            }[reason],
-                        },
-                        heartStatuses[reason],
-                    ),
+        toHttpAnswer(
+            encodeHeartRefusal(SERVER_FAILURE_MESSAGES.commentNotAllowed, {
+                ...heartMessages,
+                Unavailable: SERVER_FAILURE_MESSAGES.commentsUnavailable,
+                Filtered: SERVER_FAILURE_MESSAGES.commentNotAllowed,
             }),
         ),
     );
