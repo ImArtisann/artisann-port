@@ -68,6 +68,7 @@ export class Photo extends Domain.Aggregate("Photo", {
     state: PhotoState,
     initial: { hearts: {}, likes: 0, comments: [], nextCommentId: 1 },
     commands: [HeartPhoto, AcceptComment, ImportPhotoFact],
+    keyOf: (command) => command.photoKey,
     decide: {
         HeartPhoto: (state, command, { now }) =>
             state.hearts[command.visitorId] !== undefined
@@ -122,5 +123,4 @@ export class Photo extends Domain.Aggregate("Photo", {
                 null,
         }),
     },
-    read: {},
 }) {}

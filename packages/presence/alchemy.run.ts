@@ -1,8 +1,10 @@
 import { fileURLToPath } from "node:url";
 import * as Alchemy from "alchemy";
 import * as Cloudflare from "@alchemy.run/cloudflare";
+import * as DomainCloudflare from "@alchemy.run/domain/Cloudflare";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import { DEFAULT_ASSETS_BUCKET_NAME } from "@artisann-port/assets/config";
 import { GITHUB_CRON, PRESENCE_HOST } from "./src/config.ts";
 import { Snapshots } from "./src/database.ts";
@@ -12,7 +14,7 @@ import PortfolioBackend from "./src/domain-worker.ts";
 export default Alchemy.Stack(
     "ArtisannPortfolioPresence",
     {
-        providers: Cloudflare.providers(),
+        providers: Layer.mergeAll(Cloudflare.providers(), DomainCloudflare.providers()),
         state: Cloudflare.state(),
     },
     Effect.gen(function* () {

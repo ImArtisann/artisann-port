@@ -14,8 +14,7 @@ export class PhotoDeletionRequested extends Domain.Event("PhotoDeletionRequested
 }) {}
 
 export class RequestPhotoDeletion extends Domain.Command("RequestPhotoDeletion", {
-    target: ManagedPhotoKey,
-    input: { operationId: PhotoOperationId, request: PhotoDeletionRequest },
+    input: { key: ManagedPhotoKey, operationId: PhotoOperationId, request: PhotoDeletionRequest },
     events: [PhotoDeletionRequested, PhotoOperationResumed],
     rejects: [PhotoOperationConflict],
     reply: { state: PhotoOperationsState },

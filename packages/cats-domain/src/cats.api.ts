@@ -5,6 +5,5 @@ export class CatsApi extends Domain.Api("CatsApi", {
     model: Cats,
     commands: [],
     views: ["PhotoCounts"],
-    aggregates: [],
     streams: [],
 }) {}

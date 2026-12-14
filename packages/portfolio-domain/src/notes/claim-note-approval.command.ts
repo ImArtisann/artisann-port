@@ -7,7 +7,7 @@ export class NoteApprovalClaimed extends Domain.Event("NoteApprovalClaimed") {}
 
 /** Reserves a note for approval before `ApproveNote` publishes it. */
 export class ClaimNoteApproval extends Domain.Command("ClaimNoteApproval", {
-    target: NoteReviewId,
+    input: { reviewId: NoteReviewId },
     middleware: [PortfolioAuthority],
     events: [NoteApprovalClaimed],
     rejects: [PortfolioDenied, ReviewFinal],

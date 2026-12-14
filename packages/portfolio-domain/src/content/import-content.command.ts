@@ -2,7 +2,6 @@ import * as Domain from "@alchemy.run/domain";
 import * as Schema from "effect/Schema";
 import { PortfolioAuthority, PortfolioDenied } from "../portfolio-authority.middleware.ts";
 import { ContentSnapshot, Revision, SourcePosition } from "./content-state.ts";
-import { SiteContentId } from "./site-content.id.ts";
 
 export const ContentImportConflictReason = Schema.Literals([
     "active",
@@ -26,7 +25,6 @@ export class LegacyContentImported extends Domain.Event("LegacyContentImported",
 }) {}
 
 export class ImportContent extends Domain.Command("ImportContent", {
-    target: SiteContentId,
     middleware: [PortfolioAuthority],
     input: { snapshot: ContentSnapshot, ...SourcePosition.fields },
     events: [LegacyContentImported],

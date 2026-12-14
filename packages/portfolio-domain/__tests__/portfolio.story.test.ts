@@ -81,24 +81,16 @@ it("keeps imported authority inactive, checks migration actors and rejects confl
         story(
             Story.clock("2026-11-12T04:00:00.000Z"),
             Story.provide(CurrentPortfolioActor, "owner"),
-            Story.when(
-                contentRef,
-                new ImportContent({ snapshot, epoch: "copy-epoch", sequence: 4 }),
-            ),
+            Story.when(new ImportContent({ snapshot, epoch: "copy-epoch", sequence: 4 })),
             Story.rejected(new PortfolioDenied()),
             Story.then(contentRef),
-            Story.when(
-                contentRef,
-                new ReplaceContent({ revision: 0, content: DEFAULT_SITE_CONTENT }),
-            ),
+            Story.when(new ReplaceContent({ revision: 0, content: DEFAULT_SITE_CONTENT })),
             Story.rejected(new ContentInactive()),
             Story.then(contentRef),
             Story.provide(CurrentPortfolioActor, "migration"),
-            Story.when(
-                contentRef,
-                new ImportContent({ snapshot: pending, epoch: "copy-epoch", sequence: 3 }),
-                { commandId: "copy-page-3" },
-            ),
+            Story.when(new ImportContent({ snapshot: pending, epoch: "copy-epoch", sequence: 3 }), {
+                commandId: "copy-page-3",
+            }),
             Story.then(
                 contentRef,
                 new LegacyContentImported({
@@ -109,11 +101,9 @@ it("keeps imported authority inactive, checks migration actors and rejects confl
             ),
             Story.replied({ sequence: 3 }),
             Story.view(PublishedContent, contentRef, Story.none),
-            Story.when(
-                contentRef,
-                new ImportContent({ snapshot, epoch: "copy-epoch", sequence: 4 }),
-                { commandId: "copy-page-4" },
-            ),
+            Story.when(new ImportContent({ snapshot, epoch: "copy-epoch", sequence: 4 }), {
+                commandId: "copy-page-4",
+            }),
             Story.then(
                 contentRef,
                 new LegacyContentImported({ snapshot, epoch: "copy-epoch", sequence: 4 }),
@@ -128,21 +118,15 @@ it("keeps imported authority inactive, checks migration actors and rejects confl
                 decisionsImported: false,
             }),
             Story.view(PublishedContent, contentRef, { content: snapshot.content, revision: 17 }),
-            Story.when(
-                contentRef,
-                new ImportContent({ snapshot, epoch: "copy-epoch", sequence: 4 }),
-                { commandId: "copy-page-4" },
-            ),
+            Story.when(new ImportContent({ snapshot, epoch: "copy-epoch", sequence: 4 }), {
+                commandId: "copy-page-4",
+            }),
+            Story.then(contentRef),
+            Story.replied({ sequence: 4 }),
+            Story.when(new ImportContent({ snapshot, epoch: "copy-epoch", sequence: 4 })),
             Story.then(contentRef),
             Story.replied({ sequence: 4 }),
             Story.when(
-                contentRef,
-                new ImportContent({ snapshot, epoch: "copy-epoch", sequence: 4 }),
-            ),
-            Story.then(contentRef),
-            Story.replied({ sequence: 4 }),
-            Story.when(
-                contentRef,
                 new ImportContent({
                     snapshot: {
                         ...snapshot,
@@ -160,10 +144,7 @@ it("keeps imported authority inactive, checks migration actors and rejects confl
                 }),
             ),
             Story.then(contentRef),
-            Story.when(
-                contentRef,
-                new ImportContent({ snapshot, epoch: "other-epoch", sequence: 5 }),
-            ),
+            Story.when(new ImportContent({ snapshot, epoch: "other-epoch", sequence: 5 })),
             Story.rejected(
                 new ContentImportConflict({
                     reason: "epoch",
@@ -172,10 +153,7 @@ it("keeps imported authority inactive, checks migration actors and rejects confl
                 }),
             ),
             Story.then(contentRef),
-            Story.when(
-                contentRef,
-                new ImportContent({ snapshot, epoch: "copy-epoch", sequence: 3 }),
-            ),
+            Story.when(new ImportContent({ snapshot, epoch: "copy-epoch", sequence: 3 })),
             Story.rejected(
                 new ContentImportConflict({
                     reason: "sequence",
@@ -184,7 +162,7 @@ it("keeps imported authority inactive, checks migration actors and rejects confl
                 }),
             ),
             Story.then(contentRef),
-            Story.when(contentRef, new ActivateContent({ epoch: "copy-epoch", sequence: 3 })),
+            Story.when(new ActivateContent({ epoch: "copy-epoch", sequence: 3 })),
             Story.rejected(
                 new ContentImportConflict({
                     reason: "sequence",
@@ -194,7 +172,7 @@ it("keeps imported authority inactive, checks migration actors and rejects confl
             ),
             Story.then(contentRef),
             Story.provide(CurrentPortfolioActor, "publisher"),
-            Story.when(contentRef, new ActivateContent({ epoch: "copy-epoch", sequence: 4 })),
+            Story.when(new ActivateContent({ epoch: "copy-epoch", sequence: 4 })),
             Story.rejected(new PortfolioDenied()),
             Story.then(contentRef),
             Story.state(contentRef, {
@@ -233,17 +211,21 @@ it("records a review identifier once only for the notes capability, without reta
     await Effect.runPromise(
         story(
             Story.provide(CurrentPortfolioActor, "owner"),
-            Story.when(review, new ConfirmNoteReviewQueued()),
+            Story.when(new ConfirmNoteReviewQueued({ reviewId: review.id })),
             Story.rejected(new PortfolioDenied()),
             Story.then(review),
             Story.state(review, { ...noReview, queued: false }),
             Story.provide(CurrentPortfolioActor, "notes"),
-            Story.when(review, new ConfirmNoteReviewQueued(), { commandId: "review-delivered" }),
+            Story.when(new ConfirmNoteReviewQueued({ reviewId: review.id }), {
+                commandId: "review-delivered",
+            }),
             Story.then(review, new NoteReviewQueued()),
             Story.state(review, { ...noReview, queued: true }),
-            Story.when(review, new ConfirmNoteReviewQueued(), { commandId: "review-delivered" }),
+            Story.when(new ConfirmNoteReviewQueued({ reviewId: review.id }), {
+                commandId: "review-delivered",
+            }),
             Story.then(review),
-            Story.when(review, new ConfirmNoteReviewQueued(), {
+            Story.when(new ConfirmNoteReviewQueued({ reviewId: review.id }), {
                 commandId: "review-response-retry",
             }),
             Story.then(review),
@@ -274,40 +256,37 @@ it("keeps each note decision final in its own review and activates only after ev
     await Effect.runPromise(
         story(
             Story.provide(CurrentPortfolioActor, "owner"),
-            Story.when(approval, new ClaimNoteApproval()),
+            Story.when(new ClaimNoteApproval({ reviewId: approval.id })),
             Story.then(approval, new NoteApprovalClaimed()),
-            Story.when(approval, new RecordNoteRejection()),
+            Story.when(new RecordNoteRejection({ reviewId: approval.id })),
             Story.rejected(new NoteApprovalPending()),
             Story.then(approval),
-            Story.when(approval, new SettleNoteApproval({ approved: true })),
+            Story.when(new SettleNoteApproval({ reviewId: approval.id, approved: true })),
             Story.then(approval, new NoteApprovalSettled({ approved: true })),
-            Story.when(approval, new RecordNoteRejection()),
+            Story.when(new RecordNoteRejection({ reviewId: approval.id })),
             Story.rejected(new ReviewFinal({ id: published, decision: "approved" })),
             Story.then(approval),
-            Story.when(approval, new ImportNoteDecision({ decision: "rejected" })),
+            Story.when(new ImportNoteDecision({ reviewId: approval.id, decision: "rejected" })),
             Story.rejected(new PortfolioDenied()),
             Story.then(approval),
             Story.provide(CurrentPortfolioActor, "migration"),
-            Story.when(rejection, new ImportNoteDecision({ decision: "rejected" })),
+            Story.when(new ImportNoteDecision({ reviewId: rejection.id, decision: "rejected" })),
             Story.then(rejection, new LegacyNoteDecisionImported({ decision: "rejected" })),
-            Story.when(rejection, new ImportNoteDecision({ decision: "rejected" })),
+            Story.when(new ImportNoteDecision({ reviewId: rejection.id, decision: "rejected" })),
             Story.then(rejection),
             Story.provide(CurrentPortfolioActor, "owner"),
-            Story.when(rejection, new ClaimNoteApproval()),
+            Story.when(new ClaimNoteApproval({ reviewId: rejection.id })),
             Story.rejected(new ReviewFinal({ id: rejected, decision: "rejected" })),
             Story.then(rejection),
             Story.state(rejection, { ...noReview, finalDecisions: ["rejected"] }),
             Story.provide(CurrentPortfolioActor, "migration"),
-            Story.when(
-                contentRef,
-                new ImportContent({ snapshot, epoch: "copy-epoch", sequence: 0 }),
-            ),
+            Story.when(new ImportContent({ snapshot, epoch: "copy-epoch", sequence: 0 })),
             Story.then(
                 contentRef,
                 new LegacyContentImported({ snapshot, epoch: "copy-epoch", sequence: 0 }),
             ),
             Story.replied({ sequence: 0 }),
-            Story.when(contentRef, new ActivateContent({ epoch: "copy-epoch", sequence: 0 })),
+            Story.when(new ActivateContent({ epoch: "copy-epoch", sequence: 0 })),
             Story.rejected(
                 new ContentImportConflict({
                     reason: "decisions",
@@ -317,7 +296,6 @@ it("keeps each note decision final in its own review and activates only after ev
             ),
             Story.then(contentRef),
             Story.when(
-                contentRef,
                 new RecordDecisionImport({
                     epoch: "copy-epoch",
                     cursor: `rejected:${rejected}`,
@@ -332,7 +310,7 @@ it("keeps each note decision final in its own review and activates only after ev
                     complete: true,
                 }),
             ),
-            Story.when(contentRef, new ActivateContent({ epoch: "copy-epoch", sequence: 0 })),
+            Story.when(new ActivateContent({ epoch: "copy-epoch", sequence: 0 })),
             Story.then(
                 contentRef,
                 new ContentAuthorityActivated({ epoch: "copy-epoch", sequence: 0 }),

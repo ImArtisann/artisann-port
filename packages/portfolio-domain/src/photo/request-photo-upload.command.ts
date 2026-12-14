@@ -14,8 +14,7 @@ export class PhotoUploadRequested extends Domain.Event("PhotoUploadRequested", {
 }) {}
 
 export class RequestPhotoUpload extends Domain.Command("RequestPhotoUpload", {
-    target: ManagedPhotoKey,
-    input: { operationId: PhotoOperationId, request: PhotoUploadRequest },
+    input: { key: ManagedPhotoKey, operationId: PhotoOperationId, request: PhotoUploadRequest },
     events: [PhotoUploadRequested, PhotoOperationResumed],
     rejects: [InvalidPhotoOperation, PhotoOperationConflict],
     reply: { state: PhotoOperationsState },

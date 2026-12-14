@@ -84,7 +84,7 @@ export class PortfolioMigration extends Context.Service<
 
         const status = Effect.gen(function* () {
             const source = yield* native(ContentMigrationStatus, () => writer.migrationStatus());
-            const target = yield* content.state(SITE_CONTENT_ID);
+            const target = yield* content.get(SITE_CONTENT_ID);
 
             const converged =
                 source.control !== null &&
@@ -104,7 +104,7 @@ export class PortfolioMigration extends Context.Service<
             { id, decision }: ContentDecision,
         ) {
             yield* reviews
-                .send(id, new ImportNoteDecision({ decision }), {
+                .send(new ImportNoteDecision({ reviewId: id, decision }), {
                     commandId: `legacy:${epoch}:${decision}:${id}`,
                 })
                 .pipe(
@@ -114,7 +114,7 @@ export class PortfolioMigration extends Context.Service<
                     ),
                     Effect.mapError(() => new ContentMigrationFailure({ reason: "conflict" })),
                 );
-            const review = yield* reviews.state(id);
+            const review = yield* reviews.get(id);
 
             if (!review.finalDecisions.includes(decision))
                 return yield* new ContentMigrationFailure({ reason: "conflict" });
@@ -135,7 +135,6 @@ export class PortfolioMigration extends Context.Service<
             });
             yield* content
                 .send(
-                    SITE_CONTENT_ID,
                     new RecordDecisionImport({
                         epoch,
                         cursor: page.cursor,
@@ -163,7 +162,6 @@ export class PortfolioMigration extends Context.Service<
             if (record.decision !== null) yield* importDecision(record.epoch, record.decision);
             yield* content
                 .send(
-                    SITE_CONTENT_ID,
                     new ImportContent({
                         snapshot: record.snapshot,
                         epoch: record.epoch,
@@ -180,7 +178,7 @@ export class PortfolioMigration extends Context.Service<
                     ),
                     Effect.mapError(() => new ContentMigrationFailure({ reason: "conflict" })),
                 );
-            const target = yield* content.state(SITE_CONTENT_ID);
+            const target = yield* content.get(SITE_CONTENT_ID);
 
             if (
                 target.sourceEpoch !== record.epoch ||
@@ -197,13 +195,13 @@ export class PortfolioMigration extends Context.Service<
                     writer.migrationPrepare(epoch),
                 );
 
-                const target = yield* content.state(SITE_CONTENT_ID);
+                const target = yield* content.get(SITE_CONTENT_ID);
 
                 if (!target.active && target.sourceEpoch === null) yield* importRecord(baseline);
 
                 if (target.sourceEpoch !== null && target.sourceEpoch !== epoch)
                     return yield* new ContentMigrationFailure({ reason: "conflict" });
-                const imported = yield* content.state(SITE_CONTENT_ID);
+                const imported = yield* content.get(SITE_CONTENT_ID);
 
                 if (!imported.active && !imported.decisionsImported)
                     yield* importDecisionPage(
@@ -241,7 +239,7 @@ export class PortfolioMigration extends Context.Service<
                     yield* importRecord(baseline);
                 }
 
-                const target = yield* content.state(SITE_CONTENT_ID);
+                const target = yield* content.get(SITE_CONTENT_ID);
 
                 if (!target.decisionsImported) {
                     yield* importDecisionPage(
@@ -298,7 +296,7 @@ export class PortfolioMigration extends Context.Service<
                 writer.migrationFence(control.epoch, control.sequence),
             );
 
-            const target = yield* content.state(SITE_CONTENT_ID);
+            const target = yield* content.get(SITE_CONTENT_ID);
 
             if (
                 !sourceSnapshotMatches(frozen.snapshot, target) ||
@@ -307,13 +305,9 @@ export class PortfolioMigration extends Context.Service<
             )
                 return yield* new ContentMigrationFailure({ reason: "conflict" });
             yield* content
-                .send(
-                    SITE_CONTENT_ID,
-                    new ActivateContent({ epoch: frozen.epoch, sequence: frozen.sequence }),
-                    {
-                        commandId: `handoff:${frozen.epoch}:${frozen.sequence}`,
-                    },
-                )
+                .send(new ActivateContent({ epoch: frozen.epoch, sequence: frozen.sequence }), {
+                    commandId: `handoff:${frozen.epoch}:${frozen.sequence}`,
+                })
                 .pipe(
                     Effect.provideService(CurrentPortfolioActor, "migration"),
                     Effect.tapError((error) =>

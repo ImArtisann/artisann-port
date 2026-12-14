@@ -13,8 +13,8 @@ export class PhotoOperationCompleted extends Domain.Event("PhotoOperationComplet
 }) {}
 
 export class CompletePhotoOperation extends Domain.Command("CompletePhotoOperation", {
-    target: ManagedPhotoKey,
     input: {
+        key: ManagedPhotoKey,
         operationId: PhotoOperationId,
         generation: PhotoGeneration,
         outcome: PhotoOperationOutcome,

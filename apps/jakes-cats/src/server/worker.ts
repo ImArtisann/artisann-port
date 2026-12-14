@@ -1,5 +1,5 @@
 import * as Cloudflare from "@alchemy.run/cloudflare";
-import * as DomainCloudflare from "@alchemy.run/cloudflare/Domain";
+import * as DomainCloudflare from "@alchemy.run/domain/Cloudflare";
 import { Photo } from "@artisann-port/cats-domain/photo.aggregate";
 import { PhotoIndex } from "@artisann-port/cats-domain/photo-index.projection";
 import { Cats } from "@artisann-port/cats-domain/cats.model";

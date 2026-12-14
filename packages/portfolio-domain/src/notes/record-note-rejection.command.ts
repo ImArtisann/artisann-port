@@ -7,7 +7,7 @@ import { NoteReviewId } from "./note-review.id.ts";
 export class NoteRejected extends Domain.Event("NoteRejected") {}
 
 export class RecordNoteRejection extends Domain.Command("RecordNoteRejection", {
-    target: NoteReviewId,
+    input: { reviewId: NoteReviewId },
     middleware: [PortfolioAuthority],
     events: [NoteRejected],
     rejects: [PortfolioDenied, ReviewFinal, NoteApprovalPending],

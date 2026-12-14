@@ -33,7 +33,7 @@ export const ContentPublicationLive = ContentPublication.toLayer(
                 batch,
                 (input) =>
                     Effect.gen(function* () {
-                        const state = yield* content.state(input.source);
+                        const state = yield* content.get(input.source);
 
                         if (!state.active) return;
                         yield* documents.write(state.content).pipe(Effect.orDie);

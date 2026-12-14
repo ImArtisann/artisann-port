@@ -1,4 +1,5 @@
 import { expect, it } from "vite-plus/test";
+import { RunWait } from "@alchemy.run/domain/Platform";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -207,7 +208,17 @@ it("refuses an unprojected heart and its no-op repeat, then recovers without inf
                 expect(yield* Effect.promise(() => top.text())).toContain('"likes":2');
             }).pipe(
                 Effect.scoped,
-                Effect.provide(Layer.provideMerge(world.layer, TestClock.layer())),
+                // Any RunWait but the default paces Domain's projection waits on the
+                // provided clock, so `TestClock.adjust` reaches their timeout.
+                Effect.provide(
+                    Layer.provideMerge(
+                        world.layer,
+                        Layer.mergeAll(
+                            TestClock.layer(),
+                            Layer.succeed(RunWait, (effect) => effect),
+                        ),
+                    ),
+                ),
             ),
         );
     } finally {

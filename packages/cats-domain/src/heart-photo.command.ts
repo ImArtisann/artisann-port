@@ -9,8 +9,7 @@ export class HeartRecorded extends Domain.Event("HeartRecorded", {
 }) {}
 
 export class HeartPhoto extends Domain.Command("HeartPhoto", {
-    target: PhotoKey,
-    input: { visitorId: VisitorId },
+    input: { photoKey: PhotoKey, visitorId: VisitorId },
     events: [HeartRecorded],
     reply: { likes: Schema.Int },
 }) {}

@@ -343,8 +343,8 @@ export class MigrationService extends Context.Service<MigrationService, Migratio
                     (fact) =>
                         photo
                             .send(
-                                fact.photo_key,
                                 new ImportPhotoFact({
+                                    photoKey: fact.photo_key,
                                     kind: fact.kind,
                                     visitorId: fact.visitor_id,
                                     createdAt: fact.created_at,

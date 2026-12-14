@@ -1,4 +1,4 @@
-import * as DomainCloudflare from "@alchemy.run/cloudflare/Domain";
+import * as DomainCloudflare from "@alchemy.run/domain/Cloudflare";
 import { Portfolio, PortfolioHandlers } from "@artisann-port/portfolio-domain/portfolio.model";
 import * as Layer from "effect/Layer";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";

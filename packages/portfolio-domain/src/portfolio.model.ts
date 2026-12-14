@@ -1,7 +1,7 @@
 import * as Domain from "@alchemy.run/domain";
 import * as Layer from "effect/Layer";
 import { SiteContentAggregate } from "./content/site-content.aggregate.ts";
-import { PublishedContent } from "./content/published-content.view.ts";
+import { PublishedContent, PublishedContentLive } from "./content/published-content.view.ts";
 import {
     ContentPublication,
     ContentPublicationLive,
@@ -25,4 +25,5 @@ export class Portfolio extends Domain.Model("Portfolio", {
 export const PortfolioHandlers = Layer.mergeAll(
     ContentPublicationLive,
     ContentPublicationConfirmationLive,
+    PublishedContentLive,
 );

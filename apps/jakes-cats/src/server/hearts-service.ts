@@ -239,7 +239,7 @@ export class HeartsService extends Context.Service<HeartsService, HeartsOperatio
                 countsFor: countsIn("cats_domain_hearts"),
                 heartedBy: heartedIn("cats_domain_hearts"),
                 heart: Effect.fnUntraced(function* (key, visitorId) {
-                    const receipt = yield* photo.send(key, new HeartPhoto({ visitorId }));
+                    const receipt = yield* photo.send(new HeartPhoto({ photoKey: key, visitorId }));
                     yield* projection.caughtUp(receipt).pipe(Effect.mapError(failure("heart")));
 
                     // No-op receipts have no events for caughtUp to wait on.
@@ -265,7 +265,7 @@ export class HeartsService extends Context.Service<HeartsService, HeartsOperatio
                     return receipt.reply.likes;
                 }),
                 commentsFor: (key, visitorId) =>
-                    Effect.map(photo.state(key), (state) =>
+                    Effect.map(photo.get(key), (state) =>
                         [...state.comments]
                             .sort((a, b) => b.id - a.id)
                             .slice(0, MAX_COMMENTS_PER_PHOTO)
@@ -278,7 +278,7 @@ export class HeartsService extends Context.Service<HeartsService, HeartsOperatio
                     ),
                 addComment: Effect.fnUntraced(function* (key, visitorId, body) {
                     const receipt = yield* photo
-                        .send(key, new AcceptComment({ visitorId, body }))
+                        .send(new AcceptComment({ photoKey: key, visitorId, body }))
                         .pipe(Effect.mapError(failure("comment")));
 
                     yield* projection.caughtUp(receipt).pipe(Effect.mapError(failure("comment")));

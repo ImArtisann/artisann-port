@@ -9,7 +9,7 @@ content and presence.
 
 Use Node.js 22.18 or later and pnpm 10.22.0. CI and the Discord container use
 Node.js 24. The workspace catalog in `pnpm-workspace.yaml` pins Effect 4.2.1,
-including Effect UI, and Alchemy 2.0.0-beta.85.
+including Effect UI, and Alchemy 2.0.0-beta.88.
 
 ## Install
 

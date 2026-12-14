@@ -14,8 +14,8 @@ export class PhotoDeletionPrepared extends Domain.Event("PhotoDeletionPrepared",
 }) {}
 
 export class PreparePhotoDeletion extends Domain.Command("PreparePhotoDeletion", {
-    target: ManagedPhotoKey,
     input: {
+        key: ManagedPhotoKey,
         operationId: PhotoOperationId,
         generation: PhotoGeneration,
         etag: Schema.NullOr(Schema.NonEmptyString),

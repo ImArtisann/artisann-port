@@ -8,7 +8,7 @@ import * as Order from "effect/Order";
 import * as Schema from "effect/Schema";
 import { MAX_NOTES, NoteBody, NoteName, SiteContent } from "../content.ts";
 import { requirePortfolioActor } from "../portfolio-authority.middleware.ts";
-import { SiteContentId } from "./site-content.id.ts";
+import { SITE_CONTENT_ID, SiteContentId } from "./site-content.id.ts";
 import {
     ContentState,
     ContentSnapshot,
@@ -151,6 +151,7 @@ export class SiteContentAggregate extends Domain.Aggregate("SiteContent", {
         ActivateContent,
         ConfirmContentPublication,
     ],
+    keyOf: () => SITE_CONTENT_ID,
     decide: {
         ReplaceContent: Effect.fn("Portfolio.ReplaceContent")(function* (state, command, context) {
             yield* requirePortfolioActor("owner");

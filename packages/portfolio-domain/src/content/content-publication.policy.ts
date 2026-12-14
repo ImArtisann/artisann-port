@@ -34,7 +34,6 @@ export const ContentPublicationConfirmationLive = ContentPublicationConfirmation
             if (Option.isNone(receipt)) return;
             yield* content
                 .send(
-                    source,
                     new ConfirmContentPublication({
                         content: receipt.value.event.content,
                         revision: receipt.value.event.revision,

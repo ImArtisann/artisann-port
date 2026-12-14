@@ -19,8 +19,8 @@ export class PhotoOperationReconciled extends Domain.Event("PhotoOperationReconc
 
 /** The operator acknowledges that the old execution and its R2 requests have ended. */
 export class ReconcilePhotoOperation extends Domain.Command("ReconcilePhotoOperation", {
-    target: ManagedPhotoKey,
     input: {
+        key: ManagedPhotoKey,
         operationId: PhotoOperationId,
         expectedGeneration: PhotoGeneration,
         disposition: Schema.Literals(["resume", "abort"]),

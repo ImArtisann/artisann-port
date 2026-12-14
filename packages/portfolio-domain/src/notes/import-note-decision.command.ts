@@ -8,9 +8,8 @@ export class LegacyNoteDecisionImported extends Domain.Event("LegacyNoteDecision
 }) {}
 
 export class ImportNoteDecision extends Domain.Command("ImportNoteDecision", {
-    target: NoteReviewId,
     middleware: [PortfolioAuthority],
-    input: { decision: FinalDecision },
+    input: { reviewId: NoteReviewId, decision: FinalDecision },
     events: [LegacyNoteDecisionImported],
     rejects: [PortfolioDenied],
 }) {}

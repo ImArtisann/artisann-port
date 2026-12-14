@@ -29,8 +29,8 @@ export const ImportedComment = Schema.Struct({
 export type ImportedComment = typeof ImportedComment.Type;
 
 export class ImportPhotoFact extends Domain.Command("ImportPhotoFact", {
-    target: PhotoKey,
     input: {
+        photoKey: PhotoKey,
         kind: Schema.Literals(["heart", "comment"]),
         visitorId: VisitorId,
         createdAt: Timestamp,

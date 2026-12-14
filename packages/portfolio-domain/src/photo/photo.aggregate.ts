@@ -163,6 +163,7 @@ export class PhotoOperations extends Domain.Aggregate("PhotoOperations", {
         RecordPhotoUncertainty,
         ReconcilePhotoOperation,
     ],
+    keyOf: (command) => command.key,
     decide: {
         RequestPhotoUpload: (state, command, context) => {
             const request = command.request;

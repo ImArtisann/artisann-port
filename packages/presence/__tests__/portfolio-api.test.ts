@@ -307,8 +307,8 @@ it("keeps acknowledged source writes across copy, restart, a racing fence and fo
                 revision: 8,
             });
             const reviews = yield* NoteReview;
-            expect((yield* reviews.state(noteId(2))).finalDecisions).toContain("rejected");
-            expect((yield* reviews.state(noteId(3))).finalDecisions).toContain("deleted");
+            expect((yield* reviews.get(noteId(2))).finalDecisions).toContain("rejected");
+            expect((yield* reviews.get(noteId(3))).finalDecisions).toContain("deleted");
             expect(yield* client.PublishedContent.get(SITE_CONTENT_ID)).toEqual({
                 content: restarted.content,
                 revision: 8,
@@ -505,10 +505,10 @@ it("enforces capacity, CAS and note finality after migrating a nearly full appro
             expect((yield* write(approval(102), "approval-after-reject")).outcome).toBe(
                 "already-rejected",
             );
-            expect((yield* (yield* SiteContentAggregate).state(SITE_CONTENT_ID)).revision).toBe(4);
+            expect((yield* (yield* SiteContentAggregate).get(SITE_CONTENT_ID)).revision).toBe(4);
             const reviews = yield* NoteReview;
-            expect((yield* reviews.state(noteId(102))).finalDecisions).toContain("rejected");
-            const published = yield* reviews.state(noteId(100));
+            expect((yield* reviews.get(noteId(102))).finalDecisions).toContain("rejected");
+            const published = yield* reviews.get(noteId(100));
             expect(published.approval).toEqual(ApprovedNote.make({}));
             expect(published.finalDecisions).toContain("deleted");
             expect(

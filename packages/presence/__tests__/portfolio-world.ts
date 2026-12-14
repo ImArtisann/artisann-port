@@ -6,6 +6,7 @@ import * as InMemory from "@alchemy.run/domain/InMemory";
 import { Portfolio, PortfolioHandlers } from "@artisann-port/portfolio-domain/portfolio.model";
 import { DEFAULT_SITE_CONTENT, type SiteContent } from "@artisann-port/portfolio-domain/content";
 import * as Context from "effect/Context";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Match from "effect/Match";
@@ -368,6 +369,7 @@ export function portfolioWorld(initial: SiteContent = DEFAULT_SITE_CONTENT) {
     const diagnostics = Layer.effectContext(
         Effect.gen(function* () {
             const platform = yield* Platform;
+            const random = yield* SecureRandom.SecureRandom;
 
             return Context.make(
                 Platform,
@@ -386,8 +388,9 @@ export function portfolioWorld(initial: SiteContent = DEFAULT_SITE_CONTENT) {
                                     ),
                             })),
                         ),
+                    keys: platform.keys,
                 }),
-            );
+            ).pipe(Context.add(SecureRandom.SecureRandom, random));
         }),
     ).pipe(Layer.provide(memory.layer));
 

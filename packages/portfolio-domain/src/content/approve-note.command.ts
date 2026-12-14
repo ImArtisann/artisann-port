@@ -5,7 +5,6 @@ import { PortfolioAuthority, PortfolioDenied } from "../portfolio-authority.midd
 import { ContentInactive } from "./content-inactive.rejection.ts";
 import { ReviewFinal } from "./review-final.rejection.ts";
 import { ReviewId, Revision } from "./content-state.ts";
-import { SiteContentId } from "./site-content.id.ts";
 
 export class NoteReviewPayloadChanged extends Domain.Rejection("NoteReviewPayloadChanged", {
     id: ReviewId,
@@ -22,7 +21,6 @@ export class VisitorNoteApproved extends Domain.Event("VisitorNoteApproved", {
 }) {}
 
 export class ApproveNote extends Domain.Command("ApproveNote", {
-    target: SiteContentId,
     middleware: [PortfolioAuthority],
     input: { id: ReviewId, name: NoteName, body: NoteBody, submittedAt: IsoTimestamp },
     events: [VisitorNoteApproved],

@@ -6,5 +6,5 @@ export class PortfolioApi extends Domain.Api("PortfolioApi", {
     commands: [],
     views: ["PublishedContent"],
     streams: [],
-    aggregates: [],
+    queries: [],
 }) {}

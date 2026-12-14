@@ -152,6 +152,7 @@ export class NoteReview extends Domain.Aggregate("NoteReview", {
         RecordNoteDeletion,
         ImportNoteDecision,
     ],
+    keyOf: (command) => command.reviewId,
     decide: {
         ConfirmNoteReviewQueued: Effect.fn("Portfolio.ConfirmNoteReviewQueued")(function* (state) {
             yield* requirePortfolioActor("notes");

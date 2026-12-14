@@ -89,7 +89,7 @@ export class CmsContentService extends Context.Service<
         const unavailable = () => new ApiUnavailable({ operation: "content" });
 
         const readState = Effect.gen(function* () {
-            const state = yield* content.state(SITE_CONTENT_ID);
+            const state = yield* content.get(SITE_CONTENT_ID);
 
             if (state.active)
                 return {
@@ -163,7 +163,7 @@ export class CmsContentService extends Context.Service<
 
                 if (new TextEncoder().encode(document).byteLength > CONTENT_WRITER_BODY_BYTES_MAX)
                     return yield* new ContentWriteError({ kind: "capacity" });
-                const state = yield* content.state(SITE_CONTENT_ID);
+                const state = yield* content.get(SITE_CONTENT_ID);
 
                 if (!state.active) {
                     const result = yield* Effect.tryPromise({
@@ -189,7 +189,7 @@ export class CmsContentService extends Context.Service<
 
                 const final = (rejection: ReviewFinal) =>
                     content
-                        .state(SITE_CONTENT_ID)
+                        .get(SITE_CONTENT_ID)
                         .pipe(
                             Effect.map((current) =>
                                 FINAL_DECISION[rejection.decision](current.revision),
@@ -199,7 +199,7 @@ export class CmsContentService extends Context.Service<
                 /** The current revision while the note is not published; none once it is. */
                 const unpublishedRevision = (id: string) =>
                     content
-                        .state(SITE_CONTENT_ID)
+                        .get(SITE_CONTENT_ID)
                         .pipe(
                             Effect.map((current) =>
                                 current.content.notes.some((note) => note.id === id)
@@ -213,7 +213,6 @@ export class CmsContentService extends Context.Service<
                     Match.when({ action: "replace" }, (action) =>
                         owner(
                             content.send(
-                                SITE_CONTENT_ID,
                                 new ReplaceContent({
                                     revision: action.revision,
                                     content: action.content,
@@ -233,13 +232,16 @@ export class CmsContentService extends Context.Service<
                         Effect.gen(function* () {
                             const settle = (approved: boolean) =>
                                 owner(
-                                    reviews.send(action.id, new SettleNoteApproval({ approved }), {
-                                        commandId: `${commandId}:settle:${approved}`,
-                                    }),
+                                    reviews.send(
+                                        new SettleNoteApproval({ reviewId: action.id, approved }),
+                                        {
+                                            commandId: `${commandId}:settle:${approved}`,
+                                        },
+                                    ),
                                 );
 
                             const refused = yield* owner(
-                                reviews.send(action.id, new ClaimNoteApproval(), {
+                                reviews.send(new ClaimNoteApproval({ reviewId: action.id }), {
                                     commandId: `${commandId}:claim`,
                                 }),
                             ).pipe(
@@ -253,7 +255,6 @@ export class CmsContentService extends Context.Service<
 
                             return yield* owner(
                                 content.send(
-                                    SITE_CONTENT_ID,
                                     new ApproveNote({
                                         id: action.id,
                                         name: action.name,
@@ -287,7 +288,9 @@ export class CmsContentService extends Context.Service<
                                 );
 
                             return yield* owner(
-                                reviews.send(action.id, new RecordNoteRejection(), { commandId }),
+                                reviews.send(new RecordNoteRejection({ reviewId: action.id }), {
+                                    commandId,
+                                }),
                             ).pipe(
                                 Effect.as(Decided.Recorded({ outcome: "rejected" })),
                                 Effect.catchTag("ReviewFinal", final),
@@ -302,13 +305,13 @@ export class CmsContentService extends Context.Service<
                                 );
                             // Final before removal: a crash in between leaves a retryable deletion.
                             yield* owner(
-                                reviews.send(action.id, new RecordNoteDeletion(), {
+                                reviews.send(new RecordNoteDeletion({ reviewId: action.id }), {
                                     commandId: `${commandId}:final`,
                                 }),
                             );
 
                             return yield* owner(
-                                content.send(SITE_CONTENT_ID, new DeleteNote({ id: action.id }), {
+                                content.send(new DeleteNote({ id: action.id }), {
                                     commandId,
                                 }),
                             ).pipe(
@@ -359,7 +362,9 @@ export class CmsContentService extends Context.Service<
         const recordReview = Effect.fn("Cms.recordReview")(
             function* (id: string) {
                 yield* reviews
-                    .send(id, new ConfirmNoteReviewQueued(), { commandId: `review:${id}:queued` })
+                    .send(new ConfirmNoteReviewQueued({ reviewId: id }), {
+                        commandId: `review:${id}:queued`,
+                    })
                     .pipe(
                         Effect.provideService(CurrentPortfolioActor, "notes"),
                         Effect.mapError(unavailable),
@@ -374,7 +379,7 @@ export class CmsContentService extends Context.Service<
 
         const reviewQueued = Effect.fn("Cms.reviewQueued")(
             function* (id: string) {
-                return (yield* reviews.state(id).pipe(Effect.mapError(unavailable))).queued;
+                return (yield* reviews.get(id).pipe(Effect.mapError(unavailable))).queued;
             },
             Effect.timeoutOrElse({
                 duration: "10 seconds",

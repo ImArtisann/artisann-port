@@ -32,7 +32,8 @@ it("removes deleted leaders before selecting the twenty highest live photos", as
                         return Effect.forEach(
                             Arr.range(1, photo),
                             (visitor) =>
-                                api.HeartPhoto(key, {
+                                api.HeartPhoto({
+                                    photoKey: key,
                                     visitorId: visitor.toString(16).padStart(32, "0"),
                                 }),
                             { discard: true },

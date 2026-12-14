@@ -105,7 +105,7 @@ export class PhotoDomainService extends Context.Service<
             operationId: string,
         ) {
             const state = yield* operations
-                .state(key)
+                .get(key)
                 .pipe(
                     Effect.catchDefect(() =>
                         Effect.fail(
@@ -132,11 +132,13 @@ export class PhotoDomainService extends Context.Service<
             request: PhotoOperationRequest,
         ) {
             const command = Match.valueTags(request, {
-                Upload: (upload) => new RequestPhotoUpload({ operationId, request: upload }),
-                Delete: (deletion) => new RequestPhotoDeletion({ operationId, request: deletion }),
+                Upload: (upload) =>
+                    new RequestPhotoUpload({ key: request.key, operationId, request: upload }),
+                Delete: (deletion) =>
+                    new RequestPhotoDeletion({ key: request.key, operationId, request: deletion }),
             });
 
-            const receipt = yield* operations.send(request.key, command).pipe(
+            const receipt = yield* operations.send(command).pipe(
                 Effect.tapError((error) =>
                     Effect.logWarning("PhotoDomain.begin failed", error._tag),
                 ),
@@ -171,7 +173,7 @@ export class PhotoDomainService extends Context.Service<
             generation,
         }: PhotoExecution) {
             yield* operations
-                .send(key, new AuthorizePhotoExecution({ operationId, generation }))
+                .send(new AuthorizePhotoExecution({ key, operationId, generation }))
                 .pipe(
                     Effect.tapError((error) =>
                         Effect.logWarning("PhotoDomain.authorize failed", error._tag),
@@ -197,8 +199,8 @@ export class PhotoDomainService extends Context.Service<
         ) {
             const receipt = yield* operations
                 .send(
-                    key,
                     new PreparePhotoDeletion({
+                        key,
                         operationId,
                         generation,
                         etag: Option.getOrNull(etag),
@@ -236,7 +238,7 @@ export class PhotoDomainService extends Context.Service<
                     : new PhotoMutationError({ reason: "Unavailable", outcome: "not-applied" });
 
             yield* operations
-                .send(key, new CompletePhotoOperation({ operationId, generation, outcome }), {
+                .send(new CompletePhotoOperation({ key, operationId, generation, outcome }), {
                     commandId: `${operationId}:complete:${generation}`,
                 })
                 .pipe(
@@ -250,7 +252,7 @@ export class PhotoDomainService extends Context.Service<
             stage: PhotoUncertaintyStage,
         ) {
             yield* operations
-                .send(key, new RecordPhotoUncertainty({ operationId, generation, stage }))
+                .send(new RecordPhotoUncertainty({ key, operationId, generation, stage }))
                 .pipe(
                     Effect.tapError((error) =>
                         Effect.logWarning("PhotoDomain.uncertain failed", error._tag),
@@ -272,8 +274,8 @@ export class PhotoDomainService extends Context.Service<
         ) {
             const receipt = yield* operations
                 .send(
-                    key,
                     new ReconcilePhotoOperation({
+                        key,
                         ...decision,
                         observedEtag: Option.getOrNull(decision.observedEtag),
                     }),

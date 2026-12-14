@@ -1,8 +1,10 @@
 import { fileURLToPath } from "node:url";
 import * as Alchemy from "alchemy";
 import * as Cloudflare from "@alchemy.run/cloudflare";
+import * as DomainCloudflare from "@alchemy.run/domain/Cloudflare";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import { DEFAULT_ASSETS_BUCKET_NAME } from "@artisann-port/assets/config";
 import { Likes } from "./src/server/database.ts";
 import CatsBackend from "./src/server/worker.ts";
@@ -10,7 +12,7 @@ import CatsBackend from "./src/server/worker.ts";
 export default Alchemy.Stack(
     "JakesCats",
     {
-        providers: Cloudflare.providers(),
+        providers: Layer.mergeAll(Cloudflare.providers(), DomainCloudflare.providers()),
         state: Cloudflare.state(),
     },
     Effect.gen(function* () {

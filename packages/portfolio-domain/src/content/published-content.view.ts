@@ -20,8 +20,6 @@ export class PublishedContent extends Domain.View("PublishedContent", {
     state: Schema.NullOr(Schema.Struct({ content: SiteContent, revision: Schema.Int })),
     initial: null,
     rejects: [ContentHistoryPrivate],
-    validate: (request) =>
-        isSnapshotRead(request.mode) ? Effect.void : Effect.fail(new ContentHistoryPrivate()),
     events: [PublicContentChanged],
     evolve: {
         ContentPublished: (_state, event) => ({ content: event.content, revision: event.revision }),
@@ -42,3 +40,9 @@ export class PublishedContent extends Domain.View("PublishedContent", {
                 : undefined,
     },
 }) {}
+
+export const PublishedContentLive = PublishedContent.toLayer(
+    Effect.succeed((request) =>
+        isSnapshotRead(request.mode) ? Effect.void : Effect.fail(new ContentHistoryPrivate()),
+    ),
+);

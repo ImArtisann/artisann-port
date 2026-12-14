@@ -14,8 +14,8 @@ export class PhotoOperationUncertain extends Domain.Event("PhotoOperationUncerta
 }) {}
 
 export class RecordPhotoUncertainty extends Domain.Command("RecordPhotoUncertainty", {
-    target: ManagedPhotoKey,
     input: {
+        key: ManagedPhotoKey,
         operationId: PhotoOperationId,
         generation: PhotoGeneration,
         stage: PhotoUncertaintyStage,

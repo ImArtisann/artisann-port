@@ -1,19 +1,43 @@
 import { describe, expect, it } from "vite-plus/test";
+import { WorkerEnvironment } from "@alchemy.run/cloudflare";
 import * as Domain from "@alchemy.run/domain";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import { Cats } from "@artisann-port/cats-domain/cats.model";
 import { CatsApi } from "@artisann-port/cats-domain/cats.api";
 import { CatsInternalApi } from "@artisann-port/cats-domain/cats-internal.api";
+import { Photo } from "@artisann-port/cats-domain/photo.aggregate";
 import { PhotoCountChanged } from "@artisann-port/cats-domain/photo-counts.view";
 import { HeartError, HeartService } from "../src/server/heart-service.ts";
 import { HEARTS_COUNT_SQL } from "../src/server/hearts-service.ts";
 import { DeckError, DeckService } from "../src/server/deck-service.ts";
 import { MigrationService } from "../src/server/migration-service.ts";
+import { PhotoIndexLive } from "../src/server/photo-index.ts";
 import { PHOTO_A, VISITOR_A, VISITOR_B, catsWorld, requester } from "./cats-world.ts";
 
 describe("Cats authoritative model and trusted API", () => {
-    it("has a valid model declaration", () => expect(Domain.verify(Cats)).toEqual([]));
+    it("has a valid model declaration", async () => {
+        const world = catsWorld();
+
+        try {
+            const built = await Effect.runPromiseExit(
+                Layer.build(Cats.layer(PhotoIndexLive)).pipe(
+                    Effect.provide(
+                        Layer.mergeAll(
+                            Domain.InMemory,
+                            Layer.succeed(WorkerEnvironment, { LIKES: world.db }),
+                        ),
+                    ),
+                    Effect.scoped,
+                ),
+            );
+
+            expect(built._tag).toBe("Success");
+        } finally {
+            world.db.sqlite.close();
+        }
+    });
     it("fails a source comment read whose stored timestamp is corrupt", async () => {
         const world = catsWorld();
         world.installCapture();
@@ -178,10 +202,14 @@ describe("Cats authoritative model and trusted API", () => {
                     const api = yield* CatsInternalApi.clientInProcess;
                     expect(
                         (yield* api
-                            .AcceptComment(PHOTO_A, { visitorId: VISITOR_A, body: "x".repeat(281) })
+                            .AcceptComment({
+                                photoKey: PHOTO_A,
+                                visitorId: VISITOR_A,
+                                body: "x".repeat(281),
+                            })
                             .pipe(Effect.flip))._tag,
                     ).toBe("InvalidComment");
-                    expect((yield* api.Photo.get(PHOTO_A)).comments).toHaveLength(1);
+                    expect((yield* (yield* Photo).get(PHOTO_A)).comments).toHaveLength(1);
                     const deck = yield* DeckService;
                     expect((yield* deck.detail("123456789012345678", VISITOR_A)).comments).toEqual([
                         accepted.comment,
@@ -203,8 +231,9 @@ describe("Cats authoritative model and trusted API", () => {
             await Effect.runPromise(
                 Effect.gen(function* () {
                     const internal = yield* CatsInternalApi.clientInProcess;
-                    yield* internal.HeartPhoto(PHOTO_A, { visitorId: VISITOR_A });
-                    yield* internal.AcceptComment(PHOTO_A, {
+                    yield* internal.HeartPhoto({ photoKey: PHOTO_A, visitorId: VISITOR_A });
+                    yield* internal.AcceptComment({
+                        photoKey: PHOTO_A,
                         visitorId: VISITOR_A,
                         body: "private visitor-linked text",
                     });
@@ -241,7 +270,8 @@ it("returns only the newest hundred accepted comments with reader-specific owner
                 yield* Effect.forEach(
                     Arr.range(1, 101),
                     (index) =>
-                        api.AcceptComment(PHOTO_A, {
+                        api.AcceptComment({
+                            photoKey: PHOTO_A,
                             visitorId: index % 2 === 0 ? VISITOR_A : VISITOR_B,
                             body: `Accepted comment ${index}`,
                         }),

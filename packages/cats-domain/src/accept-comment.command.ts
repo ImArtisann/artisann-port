@@ -23,8 +23,7 @@ export class CommentAccepted extends Domain.Event("CommentAccepted", {
 
 // Only the trusted adapter sends this command, after moderation and existence checks.
 export class AcceptComment extends Domain.Command("AcceptComment", {
-    target: PhotoKey,
-    input: { visitorId: VisitorId, body: Schema.String },
+    input: { photoKey: PhotoKey, visitorId: VisitorId, body: Schema.String },
     events: [CommentAccepted],
     rejects: [InvalidComment],
     reply: { comment: Schema.NullOr(StoredComment) },

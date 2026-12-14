@@ -476,8 +476,9 @@ Application composition starts in these files.
 - Root TypeScript is `7.0.2` with `@effect/tsgo`. Do not add a separate
   TypeScript 6 policy or checker for either frontend.
 - Alchemy core and the split Cloudflare, GitHub, and Domain packages use
-  `2.0.0-beta.85`. The platform adapter is `@alchemy.run/cloudflare/Domain`, not
-  a newer release's `@alchemy.run/domain/Cloudflare` path.
+  `2.0.0-beta.88`. The Cloudflare platform adapter is
+  `@alchemy.run/domain/Cloudflare`. Production Alchemy state uses store v9,
+  which beta.85 and earlier refuse to read.
 - `prepare` runs `effect-tsgo patch --typescript --oxlint`. Dev installs must
   not use `--ignore-scripts`. Docker/CI Discord image **does** use
   `--ignore-scripts` on purpose.

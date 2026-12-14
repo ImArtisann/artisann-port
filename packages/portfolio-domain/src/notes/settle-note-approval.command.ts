@@ -9,9 +9,8 @@ export class NoteApprovalSettled extends Domain.Event("NoteApprovalSettled", {
 
 /** Ends a claimed approval: published, or released when content refused the note. */
 export class SettleNoteApproval extends Domain.Command("SettleNoteApproval", {
-    target: NoteReviewId,
     middleware: [PortfolioAuthority],
-    input: { approved: Schema.Boolean },
+    input: { reviewId: NoteReviewId, approved: Schema.Boolean },
     events: [NoteApprovalSettled],
     rejects: [PortfolioDenied],
 }) {}

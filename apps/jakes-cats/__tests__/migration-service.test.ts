@@ -1,7 +1,7 @@
 import { expect, it } from "vite-plus/test";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
-import { CatsInternalApi } from "@artisann-port/cats-domain/cats-internal.api";
+import { Photo } from "@artisann-port/cats-domain/photo.aggregate";
 import { HeartService } from "../src/server/heart-service.ts";
 import { MigrationService } from "../src/server/migration-service.ts";
 import { HeartsService } from "../src/server/hearts-service.ts";
@@ -72,10 +72,10 @@ it("imports an online baseline, retries durable replay, fences old writers and h
                         .reason,
                 ).toBe("Unavailable");
                 expect((yield* migration.status).checkpoint).toBe(0);
-                const internal = yield* CatsInternalApi.clientInProcess;
-                expect((yield* internal.Photo.get(PHOTO_A)).likes).toBe(2);
+                const photos = yield* Photo;
+                expect((yield* photos.get(PHOTO_A)).likes).toBe(2);
                 yield* migration.importPage({ phase: "changes", take: 1 });
-                expect((yield* internal.Photo.get(PHOTO_A)).likes).toBe(2);
+                expect((yield* photos.get(PHOTO_A)).likes).toBe(2);
 
                 const beforeFence = yield* source.addComment(
                     PHOTO_A,
@@ -114,7 +114,7 @@ it("imports an online baseline, retries durable replay, fences old writers and h
                 expect((yield* migration.handoff).mode).toBe("domain");
                 expect((yield* migration.handoff).mode).toBe("domain");
                 expect((yield* migration.abort.pipe(Effect.flip)).reason).toBe("WrongMode");
-                const preserved = yield* internal.Photo.get(PHOTO_A);
+                const preserved = yield* photos.get(PHOTO_A);
                 expect(preserved.hearts[VISITOR_A]).toBe(ORIGINAL_TIME);
                 expect(preserved.comments.find((comment) => comment.id === 41)).toEqual({
                     id: 41,
@@ -165,8 +165,7 @@ it("imports an online baseline, retries durable replay, fences old writers and h
                         )
                         .run(PHOTO_B, VISITOR_B, ORIGINAL_TIME),
                 ).toThrow("cats_source_fenced");
-                const fresh = yield* CatsInternalApi.clientInProcess;
-                expect((yield* fresh.Photo.get(PHOTO_A)).comments).toHaveLength(4);
+                expect((yield* photos.get(PHOTO_A)).comments).toHaveLength(4);
             }).pipe(Effect.scoped, Effect.provide(world.layer)),
         );
     } finally {
