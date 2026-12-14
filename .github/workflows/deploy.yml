@@ -46,7 +46,7 @@ jobs:
 
             - name: Set up pnpm
               if: steps.current.outputs.deploy == 'true'
-              uses: pnpm/action-setup@v4
+              uses: pnpm/action-setup@v6
 
             - name: Set up Node.js
               if: steps.current.outputs.deploy == 'true'

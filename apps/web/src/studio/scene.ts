@@ -50,17 +50,13 @@ const slope = (Math.atan(0.5) * 180) / Math.PI;
 
 const room = "Studio-wall-vinyl.webp";
 
-interface Crop {
-    readonly file: string;
-    readonly x: number;
-    readonly y: number;
-    readonly width: number;
-    readonly height: number;
-    readonly sheetWidth: number;
-    readonly sheetHeight: number;
-}
-
-type Texture = string | Crop;
+type Texture =
+    | string
+    | {
+          readonly backgroundImage: string;
+          readonly backgroundSize: string;
+          readonly backgroundPosition: string;
+      };
 
 function crop(
     file: string,
@@ -70,8 +66,13 @@ function crop(
     y: number,
     width: number,
     height: number,
-): Crop {
-    return { file, sheetWidth, sheetHeight, x, y, width, height };
+) {
+    return {
+        backgroundImage: `url(${sprite(file)})`,
+        backgroundSize: `${(sheetWidth / width) * 100}% ${(sheetHeight / height) * 100}%`,
+        // CSS positions are percentages of the space left after scaling the sheet.
+        backgroundPosition: `${sheetWidth === width ? 0 : (x / (sheetWidth - width)) * 100}% ${sheetHeight === height ? 0 : (y / (sheetHeight - height)) * 100}%`,
+    };
 }
 
 function plane(
@@ -103,18 +104,7 @@ function plane(
         return { ...face, style };
     }
 
-    const sx = w / sheet.width;
-    const sy = h / sheet.height;
-
-    return {
-        ...face,
-        style: {
-            ...style,
-            backgroundImage: `url(${sprite(sheet.file)})`,
-            backgroundSize: `${sheet.sheetWidth * sx}px ${sheet.sheetHeight * sy}px`,
-            backgroundPosition: `${-sheet.x * sx}px ${-sheet.y * sy}px`,
-        },
-    };
+    return { ...face, style: { ...style, ...sheet } };
 }
 
 // Undo the baked-in isometric shear before rotating the wall artwork.
@@ -383,18 +373,15 @@ function tierFor(heightAboveTable: number) {
     return heightAboveTable < 2 ? 550 : 1000;
 }
 
-function furnishing(planes: typeof shelf, x: number, y: number, tableHeight: number) {
-    const group = { x, y, tableHeight };
-
-    return Arr.map(planes, (face) => ({ ...face, group }));
-}
-
-const artwork = [
-    ...Arr.map(shell, (face) => ({ ...face, group: undefined })),
-    ...furnishing(shelf, -426, 22, 305),
-    ...furnishing(desk, -174, 62, 134),
-    ...furnishing(lab, -43, 573, 152),
-];
+const artwork = Arr.flatMap(
+    [
+        { planes: shell, group: undefined },
+        { planes: shelf, group: { x: -426, y: 22, tableHeight: 305 } },
+        { planes: desk, group: { x: -174, y: 62, tableHeight: 134 } },
+        { planes: lab, group: { x: -43, y: 573, tableHeight: 152 } },
+    ],
+    ({ planes, group }) => Arr.map(planes, (face) => ({ ...face, group })),
+);
 
 // Only the top of each object (always visible from above), or the face of
 // a wall decoration, is a keyboard stop. The other faces share its action.

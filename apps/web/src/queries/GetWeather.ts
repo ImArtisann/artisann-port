@@ -17,7 +17,14 @@ export class GetWeather extends Query.Service<GetWeather>()("portfolio/GetWeathe
         Effect.gen(function* () {
             const api = yield* PortfolioApi;
 
-            return () => api.weather;
+            return () =>
+                api.readWeather.pipe(
+                    Effect.tapError((error) =>
+                        Effect.logWarning("Dallas weather is unavailable", error.cause),
+                    ),
+                    Effect.mapError((error) => new ApiUnavailable({ operation: error.operation })),
+                    Effect.withSpan("GetWeather"),
+                );
         }),
     );
 }

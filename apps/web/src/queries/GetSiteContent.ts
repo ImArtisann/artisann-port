@@ -1,5 +1,7 @@
 import { Query } from "effect/ui";
 import * as Effect from "effect/Effect";
+import * as Schedule from "effect/Schedule";
+import * as Stream from "effect/Stream";
 import { PortfolioApi, PortfolioTag, SiteReading } from "../studio/content.ts";
 
 /**
@@ -15,7 +17,14 @@ export class GetSiteContent extends Query.StreamService<GetSiteContent>()(
         Effect.gen(function* () {
             const api = yield* PortfolioApi;
 
-            return () => api.contentUpdates;
+            return () =>
+                Stream.concat(
+                    Stream.fromEffect(api.current),
+                    Stream.merge(
+                        Stream.fromEffectSchedule(api.content, Schedule.spaced("60 seconds")),
+                        api.published,
+                    ),
+                );
         }),
     );
 }

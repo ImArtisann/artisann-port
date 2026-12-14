@@ -1,6 +1,6 @@
 import { DEFAULT_SITE_CONTENT, SiteContent } from "@artisann-port/portfolio-domain/content";
 import type { Weather } from "@artisann-port/presence/api";
-import { ApiUnavailable, type NoteSubmissionError } from "@artisann-port/presence/api-errors";
+import type { NoteSubmissionError } from "@artisann-port/presence/api-errors";
 import { GithubSnapshot } from "@artisann-port/presence/github-schema";
 import type { NoteSubmissionAccepted, RawNoteSubmission } from "@artisann-port/presence/notes";
 import { type Photo, PhotosError, type PhotoTag } from "@artisann-port/presence/photos";
@@ -16,16 +16,15 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
-import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as Str from "effect/String";
 import { PublishedContentFeed } from "../content/services/PublishedContentFeed.ts";
-import { portfolioRequests } from "../lib/api-client.ts";
+import { type ApiError, portfolioRequests } from "../lib/api-client.ts";
 
 /**
  * `live` came from the API or the published content watch, `saved` is the last good copy after a
- * failed read, and `offline` is the public seed document.
+ * failed read, and `offline` is the page's prerendered content.
  */
 export const Freshness = Schema.Literals(["live", "saved", "offline"]);
 
@@ -73,7 +72,7 @@ export function savedCopy<A, I>(key: string, schema: Schema.Codec<A, I>) {
             Effect.flatMap((text) =>
                 Option.match(Option.fromNullOr(text), {
                     onNone: () => Effect.succeed(Option.none<A>()),
-                    onSome: (saved) => Effect.map(decode(saved), Option.some),
+                    onSome: (saved) => Effect.asSome(decode(saved)),
                 }),
             ),
             Effect.tapError((error) =>
@@ -98,8 +97,6 @@ export const InitialContent = Context.Reference<SiteContent>("portfolio/InitialC
 
 const savedContent = savedCopy("artisann:studio:site-content", SiteContent);
 
-const savedGithub = savedCopy("artisann:studio:github", GithubSnapshot);
-
 /**
  * Reopens the watch 5 seconds after it ends, for the page's whole lifetime, with no cap: the page
  * must keep following published content, on AGENTS.md's "retry on a bounded cadence".
@@ -123,10 +120,10 @@ export class PortfolioApi extends Context.Service<
     {
         /** One read of the content API, or the newest or saved copy when it fails. */
         readonly content: Effect.Effect<SiteReading>;
-        /** The content read now and every minute, merged with each published revision. */
-        readonly contentUpdates: Stream.Stream<SiteReading>;
-        readonly github: Effect.Effect<GithubReading, GithubUnavailable>;
-        readonly weather: Effect.Effect<Weather, ApiUnavailable>;
+        readonly current: Effect.Effect<SiteReading>;
+        readonly published: Stream.Stream<SiteReading>;
+        readonly readGithub: Effect.Effect<GithubSnapshot, ApiError>;
+        readonly readWeather: Effect.Effect<Weather, ApiError>;
         readonly photos: (tag: PhotoTag) => Effect.Effect<ReadonlyArray<Photo>, PhotosError>;
         readonly submitNote: (
             submission: RawNoteSubmission,
@@ -188,44 +185,12 @@ export class PortfolioApi extends Context.Service<
             Stream.mapEffect((state) => remember(state.content)),
         );
 
-        const contentUpdates = Stream.concat(
-            Stream.fromEffect(
-                Effect.map(Ref.get(newest), (kept): SiteReading => ({
-                    content: Option.getOrElse(kept, () => initial),
-                    freshness: "live",
-                })),
-            ),
-            Stream.merge(
-                Stream.fromEffectSchedule(content, Schedule.spaced("60 seconds")),
-                published,
-            ),
-        );
-
-        const github = readGithub.pipe(
-            Effect.tap(savedGithub.write),
-            Effect.map((live): GithubReading => ({ snapshot: live, saved: false })),
-            Effect.tapError((error) =>
-                Effect.logWarning("Live GitHub activity is unavailable", error.cause),
-            ),
-            Effect.catch(() =>
-                Effect.flatMap(
-                    savedGithub.read,
-                    Option.match({
-                        onNone: () => Effect.fail(new GithubUnavailable()),
-                        onSome: (saved) =>
-                            Effect.succeed<GithubReading>({ snapshot: saved, saved: true }),
-                    }),
-                ),
-            ),
-            Effect.withSpan("PortfolioApi.github"),
-        );
-
-        const weather = readWeather.pipe(
-            Effect.tapError((error) =>
-                Effect.logWarning("Dallas weather is unavailable", error.cause),
-            ),
-            Effect.mapError((error) => new ApiUnavailable({ operation: error.operation })),
-            Effect.withSpan("PortfolioApi.weather"),
+        const current = Ref.get(newest).pipe(
+            Effect.map((kept): SiteReading => ({
+                content: Option.getOrElse(kept, () => initial),
+                freshness: "live",
+            })),
+            Effect.withSpan("PortfolioApi.current"),
         );
 
         const photos = Effect.fn("PortfolioApi.photos")(function* (tag: PhotoTag) {
@@ -236,7 +201,15 @@ export class PortfolioApi extends Context.Service<
             );
         });
 
-        return { content, contentUpdates, github, weather, photos, submitNote: postNote };
+        return {
+            current,
+            content,
+            published,
+            readGithub,
+            readWeather,
+            photos,
+            submitNote: postNote,
+        };
     });
 
     static readonly layer = Layer.effect(this, this.make);
