@@ -214,7 +214,7 @@ Production commands require explicit separate approval.
 pnpm run deploy:presence --yes        # native host and PortfolioBackend, prod
 pnpm run deploy:website --yes         # Effect UI portfolio, prod
 pnpm run deploy:cats --yes            # CatsBackend and Effect UI website, prod
-pnpm run deploy --yes                # the three stacks, not migration or bot
+pnpm run deploy                      # the three stacks, not migration or bot
 pnpm run plan                        # root portfolio stack plan
 pnpm run login                       # GitHub admin profile configuration
 pnpm run deploy:github               # admin bootstrap and stored secrets
@@ -222,7 +222,9 @@ pnpm run deploy:github               # admin bootstrap and stored secrets
 
 `packages/presence`'s own `deploy` script does not specify `--stage prod`. Use
 the root production script. Cats' package `deploy` pins `--stage prod`. Never
-run `destroy` as an upgrade step.
+run `destroy` as an upgrade step. Root `deploy` already passes `--yes` to each
+stack; `vp run` appends any extra argument only to the last (Cats) command, so
+`pnpm run deploy --yes` fails on a repeated `--yes`.
 
 Asset operations are unchanged. `upload` mutates the configured bucket.
 

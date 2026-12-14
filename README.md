@@ -84,10 +84,11 @@ linting.
 Production deployment and data migration require separate approval. Local
 implementation and verification do not authorize either action.
 
-After explicit production approval, `pnpm run deploy --yes` deploys the presence
-stack, portfolio website, and Cats stack with `--stage prod`. The Discord
-container is separate. Coolify deploys it from GitHub webhooks. Follow the
-release order below instead of treating this command as a migration.
+After explicit production approval, `pnpm run deploy` deploys the presence
+stack, portfolio website, and Cats stack with `--stage prod`. Pass it no extra
+flags: each stack already gets `--yes`. The Discord container is separate.
+Coolify deploys it from GitHub webhooks. Follow the release order below instead
+of treating this command as a migration.
 
 The shared deployment token is minted by `stacks/github.ts` and stored by the
 admin bootstrap, `pnpm run deploy:github`. A policy edit does not update an
