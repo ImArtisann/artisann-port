@@ -33,7 +33,7 @@ import {
 } from "../src/domain/Contracts.ts";
 import { CatsApi as CatsJsonApi } from "../src/photos/services/CatsApi.ts";
 import { PhotoCountsFeed } from "../src/photos/services/PhotoCountsFeed.ts";
-import { AppRoute, resolveAppUrl, routerUrl } from "../src/routes.ts";
+import { AppRoute, resolveAppUrl } from "../src/routes.ts";
 import { ScrollMemory } from "../src/scroll/services/ScrollMemory.ts";
 import { comment, homeRoute, ID_A, photoA, photoB, photoRoute, topRoute } from "./fixtures.ts";
 
@@ -241,7 +241,7 @@ describe("the running app", () => {
     it("keeps the leaderboard the Worker rendered for a malformed query", () =>
         // A Router on another route would report a `RouteMismatch` and fail the play.
         play(
-            routerUrl("/top", "?q=%"),
+            "/top?q=%",
             Effect.gen(function* () {
                 const app = yield* mount(resolveAppUrl("/top"));
 

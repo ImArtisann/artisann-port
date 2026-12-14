@@ -3,7 +3,7 @@
     "compilerOptions": {
         "lib": ["ESNext", "DOM", "DOM.Iterable"],
         "exactOptionalPropertyTypes": true,
-        "types": ["bun", "vite/client", "@cloudflare/workers-types"]
+        "types": ["node", "vite/client", "@cloudflare/workers-types"]
     },
     "include": ["alchemy.run.ts", "vite.config.ts", "src/**/*.ts", "__tests__/**/*.ts"]
 }

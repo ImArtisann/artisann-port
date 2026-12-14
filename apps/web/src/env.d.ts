@@ -1,7 +1,6 @@
 interface ImportMetaEnv {
     readonly PUBLIC_PORTFOLIO_API_URL?: string;
     readonly PUBLIC_ASSETS_HOST?: string;
-    readonly PUBLIC_ASSETS_TRANSFORM?: string;
     readonly PUBLIC_TURNSTILE_SITE_KEY?: string;
     readonly PUBLIC_NOTES_COMPOSER?: string;
 }

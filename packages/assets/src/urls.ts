@@ -33,7 +33,7 @@ function entry(path: AssetPath): AssetEntry {
 
     if (Option.isNone(found)) {
         throw new Error(
-            `Unknown asset ${String(path)}: run \`bun run generate\` in packages/assets`,
+            `Unknown asset ${String(path)}: run \`pnpm run generate\` in packages/assets`,
         );
     }
 

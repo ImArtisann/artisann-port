@@ -1,13 +1,13 @@
 /**
  * Uploads every image under `images/` to the R2 bucket.
  *
- *   bun run upload:plan   # list the objects that would be written, no credentials needed
- *   bun run upload        # write the missing objects
+ *   pnpm run upload:plan   # list the objects that would be written, no credentials needed
+ *   pnpm run upload        # write the missing objects
  *
  * Object keys are content-addressed, so an object that already exists is never
  * rewritten and re-running the script is a no-op. Credentials come from the
- * package's `.env` or the process environment, over whichever transport is
- * configured:
+ * package's `.env` (loaded by `node --env-file-if-exists`) or the process
+ * environment, over whichever transport is configured:
  *
  *   - S3 API (`R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`) —
  *     preferred for CI, since an R2 access key is scoped to object storage.
@@ -16,12 +16,15 @@
  *     second credential has to exist for a local upload.
  */
 import { AwsClient } from "aws4fetch";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Config from "effect/Config";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Path from "effect/Path";
 import * as Predicate from "effect/Predicate";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
@@ -199,15 +202,13 @@ const uploadOne = Effect.fn("Assets.uploadObject")(function* (
 
     yield* discardBody(existing);
 
-    const data = yield* Effect.tryPromise({
-        try: () => Bun.file(asset.file).bytes(),
-        catch: (cause) =>
-            new UploadError({
-                message: Predicate.isError(cause) ? cause.message : String(cause),
-            }),
-    });
+    const fs = yield* FileSystem.FileSystem;
 
-    if (hashedKey(asset.path, data) !== asset.key) {
+    const data = yield* fs
+        .readFile(asset.file)
+        .pipe(Effect.mapError((error) => new UploadError({ message: error.message })));
+
+    if ((yield* hashedKey(asset.path, data)) !== asset.key) {
         return yield* new UploadError({
             message: `Image ${asset.path} changed during upload; run the command again.`,
         });
@@ -279,6 +280,10 @@ const upload = Effect.gen(function* () {
     );
 });
 
-await Effect.runPromise(
-    upload.pipe(Effect.provide(Layer.mergeAll(Path.layer, FetchHttpClient.layer))),
+NodeRuntime.runMain(
+    upload.pipe(
+        Effect.provide(
+            Layer.mergeAll(NodeServices.layer, NodeCrypto.layerDigest, FetchHttpClient.layer),
+        ),
+    ),
 );

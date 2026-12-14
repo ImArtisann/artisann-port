@@ -19,7 +19,7 @@ import { CommentWriter } from "../src/comments/services/CommentWriter.ts";
 import type { DeckPayload, LeaderboardPayload, PhotoDetail } from "../src/domain/Contracts.ts";
 import type * as PagesSource from "../src/entry.server.ts";
 import { PhotoCountsFeed } from "../src/photos/services/PhotoCountsFeed.ts";
-import { AppRoute, routerUrl } from "../src/routes.ts";
+import { AppRoute } from "../src/routes.ts";
 import { ScrollMemory } from "../src/scroll/services/ScrollMemory.ts";
 import type * as WorkerSource from "../src/worker.ts";
 import type { CatsWorkerEnv } from "../src/worker.ts";
@@ -303,18 +303,18 @@ describe("the Cats Worker", () => {
 
         expect(query.status).toBe(200);
         expect(await query.text()).toContain("Top cats");
-        // The Router would read `?q=%` as the 404, so the browser drops it before starting.
-        expect(routerUrl("/top", "?q=%")).toBe("/top");
-        expect(AppRoute.resolve(routerUrl("/top", "?q=%"))).toEqual(AppRoute.resolve("/top"));
-        expect(routerUrl("/top", "?utm_source=x")).toBe("/top?utm_source=x");
-        expect(routerUrl("/nope", "?q=%")).toBe("/nope?q=%");
+
+        for (const search of ["?q=%", "?utm_source=x"]) {
+            expect(AppRoute.parse(`/top${search}`)).toEqual(AppRoute.parse("/top"));
+        }
+
+        expect(AppRoute.parse("/nope?q=%")).toEqual(AppRoute.parse("/nope"));
 
         // A malformed path escape gets the 404, and the browser's Router starts on that same page.
         const escape = await get("/photos/%zz");
 
         expect(escape.status).toBe(404);
         expect(await escape.text()).toContain("That cat wandered off.");
-        expect(routerUrl("/photos/%zz", "")).toBe("/photos/%zz");
         expect(AppRoute.parse("/photos/%zz")).toEqual(
             Option.some(AppRoute.NotFound({ params: { "*": "photos/%zz" } })),
         );

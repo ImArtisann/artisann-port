@@ -18,8 +18,8 @@ import * as Schema from "effect/Schema";
 import type * as Socket from "effect/socket/Socket";
 import * as HttpClient from "effect/http/HttpClient";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
-import { layerWebSocketConstructor } from "@effect/platform-bun/BunSocket";
-import { runMain } from "@effect/platform-bun/BunRuntime";
+import { layerWebSocketConstructor } from "@effect/platform-node/NodeSocket";
+import { runMain } from "@effect/platform-node/NodeRuntime";
 import * as DfxDiscordConfig from "dfx/DiscordConfig";
 import { DiscordLive } from "dfx/gateway";
 import { DiscordREST, DiscordRESTLive, MemoryRateLimitStoreLive } from "dfx";
@@ -224,6 +224,7 @@ export const main: Effect.Effect<
     return yield* Layer.launch(productionLayer);
 });
 
-if (import.meta.main) {
+// Node 22 has no `import.meta.main`; run only when this file is the process entry.
+if (process.argv[1] === import.meta.filename) {
     runMain(main);
 }

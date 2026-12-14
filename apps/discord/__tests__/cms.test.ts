@@ -217,14 +217,21 @@ const labeledSubmission = (
     text: ReadonlyArray<readonly [string, string]>,
     selects: ReadonlyArray<readonly [string, ReadonlyArray<string>]>,
 ): Discord.APIModalSubmission => {
-    const textComponents: ModalSubmissionComponent[] = text.map((field) => ({
+    const textComponents: ModalSubmissionComponent[] = text.map((field, index) => ({
+        id: index * 2 + 1,
         type: 18,
-        component: { type: 4, custom_id: field[0], value: field[1] },
+        component: { id: index * 2 + 2, type: 4, custom_id: field[0], value: field[1] },
     }));
 
-    const selectComponents: ModalSubmissionComponent[] = selects.map((field) => ({
+    const selectComponents: ModalSubmissionComponent[] = selects.map((field, index) => ({
+        id: (text.length + index) * 2 + 1,
         type: 18,
-        component: { type: 3, custom_id: field[0], values: [...field[1]] },
+        component: {
+            id: (text.length + index) * 2 + 2,
+            type: 3,
+            custom_id: field[0],
+            values: [...field[1]],
+        },
     }));
 
     return {

@@ -177,6 +177,46 @@ describe("presence worker", () => {
         expect(Exit.isSuccess(exit)).toBe(true);
     });
 
+    it("publishes Discord's track timestamps and the replaced song as history", async () => {
+        const startedAt = Date.parse("2026-09-08T02:59:00.000Z");
+        const endsAt = Date.parse("2026-09-08T03:03:00.000Z");
+
+        const exit = await run(
+            Effect.gen(function* () {
+                const fake = yield* makeFakePresenceClient(Effect.succeed(persistedSong));
+
+                const worker = yield* makePresenceWorker({
+                    client: fake.client,
+                    serverId: SERVER_ID,
+                    userId: USER_ID,
+                });
+
+                yield* worker.bootstrap;
+                yield* worker.handle(
+                    presenceEvent({
+                        status: "online",
+                        activities: songPayload.activities.map((activity) => ({
+                            ...activity,
+                            timestamps: { start: startedAt, end: endsAt },
+                        })),
+                    }),
+                );
+                yield* worker.flush;
+                const writes = yield* Ref.get(fake.writes);
+                expect(writes).toHaveLength(1);
+                expect(writes[0]).toMatchObject({
+                    playback: "playing",
+                    startedAt,
+                    endsAt,
+                    history: [persistedSong.song],
+                });
+                expect(writes[0]?.pausedAt).toBeUndefined();
+            }),
+        );
+
+        expect(Exit.isSuccess(exit)).toBe(true);
+    });
+
     it("fails startup and writes nothing when the bootstrap read fails", async () => {
         const writesSeen = { count: -1 };
 

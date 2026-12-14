@@ -1,11 +1,10 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vite-plus/test";
-import { styles as noteStyles } from "../src/notes/components/Notes.ts";
 import { fillDocumentHead, type DocumentHeadSettings } from "../src/document-head.ts";
 
 const template = readFileSync(new URL("../index.html", import.meta.url), "utf8");
 
-const DEFAULT_SETTINGS: DocumentHeadSettings = { traksSiteKey: "", assetsHost: "", noteStyles };
+const DEFAULT_SETTINGS: DocumentHeadSettings = { traksSiteKey: "", assetsHost: "" };
 
 const fill = (settings: Partial<DocumentHeadSettings> = {}) =>
     fillDocumentHead(template, { ...DEFAULT_SETTINGS, ...settings });
@@ -13,7 +12,7 @@ const fill = (settings: Partial<DocumentHeadSettings> = {}) =>
 const headOf = (html: string) => html.slice(0, html.indexOf("</head>"));
 
 describe("index.html", () => {
-    it("delivers canonical and social metadata, a static Turnstile tag, and the stored theme before paint", () => {
+    it("delivers canonical and social metadata and a static Turnstile tag before hydration", () => {
         const head = headOf(fill());
 
         expect(head).toContain('<link rel="canonical" href="https://www.artisann.dev/" />');
@@ -32,13 +31,10 @@ describe("index.html", () => {
             );
         expect(head).toContain('<meta property="og:image:width" content="1200" />');
         expect(head).toContain('<meta property="og:image:height" content="630" />');
-        expect(head).toContain('<meta name="theme-color" content="#111214" />');
         expect(head).toContain('<link rel="icon" href="/favicon.ico" sizes="any" />');
         expect(head).toMatch(
             /<script\s+defer\s+src="https:\/\/challenges\.cloudflare\.com\/turnstile\/v0\/api\.js\?render=explicit"\s*><\/script>/u,
         );
-        expect(head).toContain('localStorage.getItem("theme")');
-        expect(head).toContain(`<style>${noteStyles}</style>`);
         expect(head).not.toContain("analytics-collect.artisann.dev/t.js");
         expect(head).not.toContain("window.traks");
         expect(head).not.toContain("<!--traks-->");

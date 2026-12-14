@@ -3,7 +3,6 @@
     "private": true,
     "type": "module",
     "imports": {
-        "#components/*": "./src/components/*.ts",
         "#domain/*": "./src/domain/*.ts",
         "#queries/*": "./src/queries/*.ts"
     },
@@ -19,16 +18,14 @@
         "@artisann-port/portfolio-domain": "workspace:*",
         "@artisann-port/presence": "workspace:*",
         "@effect/platform-browser": "catalog:",
-        "@fontsource-variable/geist": "catalog:",
-        "@hugeicons-pro/core-solid-rounded": "catalog:",
-        "cn": "catalog:",
-        "effect": "catalog:",
-        "tailwindcss": "catalog:"
+        "@fontsource/caveat": "catalog:",
+        "@fontsource/pixelify-sans": "catalog:",
+        "animejs": "catalog:",
+        "effect": "catalog:"
     },
     "devDependencies": {
         "@artisann-port/typescript-config": "workspace:*",
-        "@tailwindcss/vite": "catalog:",
-        "@types/node": "^26.6.5",
+        "@types/node": "catalog:",
         "vite": "catalog:"
     }
 }

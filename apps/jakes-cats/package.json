@@ -29,6 +29,7 @@
     "devDependencies": {
         "@artisann-port/typescript-config": "workspace:*",
         "@cloudflare/workers-types": "catalog:",
+        "@types/node": "catalog:",
         "@tailwindcss/vite": "catalog:",
         "tailwindcss": "catalog:",
         "vite": "catalog:"

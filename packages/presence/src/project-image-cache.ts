@@ -5,7 +5,7 @@ import type { ProjectImageCache } from "./project-preview.ts";
 
 /**
  * workerd's global `Response`, as workers-types declares it (see durable-objects.ts).
- * Presence otherwise compiles against Bun's declaration of the same class.
+ * Presence otherwise compiles against Node's declaration of the same class.
  */
 declare const Response: typeof NativeResponse;
 
@@ -16,7 +16,7 @@ const isResponse = Schema.is(Schema.instanceOf(globalThis.Response));
 /**
  * Wrap the native cache once, where the Worker reaches `caches.default`. The
  * key is a header-less GET request, so its URL selects the same entry. A miss
- * (`undefined`) becomes `None`. The instance checks only reconcile the Bun and
+ * (`undefined`) becomes `None`. The instance checks only reconcile the Node and
  * workers-types declarations of `Response`: in workerd both name one class.
  */
 export function projectImageCache(cache: Pick<Cache, "match" | "put">): ProjectImageCache {

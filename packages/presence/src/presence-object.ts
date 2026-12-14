@@ -6,7 +6,7 @@ import * as Semaphore from "effect/Semaphore";
 import { PRESENCE_SNAPSHOT_KEY, PRESENCE_STALE_AFTER_MS } from "./config.ts";
 import { ApiUnavailable } from "./api-errors.ts";
 import { IsoTimestamp } from "@artisann-port/portfolio-domain/content";
-import { withFreshness } from "./presence.ts";
+import { historyField, nextPresenceHistory, withFreshness } from "./presence.ts";
 import { PresenceSnapshot, UNINITIALIZED_SNAPSHOT } from "./schema.ts";
 import type { DurableObjectStorageLike } from "./content-writer.ts";
 import type { EffectRunner } from "./effect-runner.ts";
@@ -205,14 +205,24 @@ export const PresenceBehavior = <Base extends new (...args: any[]) => PresenceHo
                         return yield* unavailable("presence.publish");
                     }
 
+                    // History is owned here: whatever the publisher sent is replaced
+                    // by the stored history plus the stored song when the track changed.
+                    const { history: _published, ...observation } = validated;
+
                     const canonical = {
-                        ...validated,
+                        ...observation,
                         // `stale` is a reader projection, never an observation fact.
                         stale: false,
                         updatedAt:
                             observedAt > now
                                 ? DateTime.formatIso(DateTime.makeUnsafe(now))
                                 : observationTime,
+                        ...historyField(
+                            nextPresenceHistory(
+                                Option.some(current),
+                                Option.fromNullOr(observation.song),
+                            ),
+                        ),
                     } satisfies PresenceSnapshot;
 
                     const currentAt =

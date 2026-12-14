@@ -398,3 +398,76 @@ describe("PresenceController liveness authority", () => {
         expect(peer.messages).toEqual([encode(clamped), encode(equal)]);
     });
 });
+
+describe("PresenceController track history", () => {
+    const track = (id: string) => ({
+        title: `Track ${id}`,
+        artist: "An artist",
+        url: `https://music.example.test/${id}`,
+        artworkUrl: null,
+    });
+
+    it("owns the history: replaces published history and keeps five distinct previous tracks", async () => {
+        const instance = controller(new MemoryStorage(), new MemoryKv());
+        const published: PresenceSnapshot[] = [];
+
+        for (const id of ["a", "b", "a", "c", "d", "e", "f", "g"]) {
+            published.push(
+                await instance.publishSnapshot(
+                    snapshot({ song: track(id), history: [track("forged")] }),
+                ),
+            );
+        }
+
+        expect(published[0]?.history).toBeUndefined();
+        expect(published.at(-1)?.history).toEqual(["f", "e", "d", "c", "a"].map((id) => track(id)));
+        expect(await instance.getSnapshot()).toEqual(published.at(-1));
+    });
+
+    it("does not grow history when the same track pauses, and keeps timing fields", async () => {
+        const instance = controller(new MemoryStorage(), new MemoryKv());
+        await instance.publishSnapshot(snapshot({ song: track("a") }));
+        await instance.publishSnapshot(snapshot({ song: track("b"), startedAt: now - 30_000 }));
+
+        const paused = await instance.publishSnapshot(
+            snapshot({
+                song: track("b"),
+                playback: "paused",
+                startedAt: now - 30_000,
+                endsAt: now + 150_000,
+                pausedAt: now,
+            }),
+        );
+
+        expect(paused).toMatchObject({
+            startedAt: now - 30_000,
+            endsAt: now + 150_000,
+            pausedAt: now,
+            history: [track("a")],
+        });
+    });
+
+    it("drops timing but keeps history in the stale projection", async () => {
+        const storage = new MemoryStorage();
+        await controller(storage, new MemoryKv()).publishSnapshot(snapshot({ song: track("a") }));
+        await controller(storage, new MemoryKv()).publishSnapshot(
+            snapshot({ song: track("b"), startedAt: now - 1_000, endsAt: now + 1_000 }),
+        );
+
+        const stale = await controller(
+            storage,
+            new MemoryKv(),
+            () => [],
+            now + PRESENCE_STALE_AFTER_MS + 1,
+        ).getSnapshot();
+
+        expect(stale).toEqual({
+            status: null,
+            song: track("b"),
+            playback: "last-played",
+            updatedAt,
+            stale: true,
+            history: [track("a")],
+        });
+    });
+});

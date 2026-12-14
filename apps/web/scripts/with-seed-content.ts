@@ -1,7 +1,7 @@
 /**
  * Runs a command against a loopback Portfolio API that serves the compiled seed content.
  *
- *   bun apps/web/scripts/with-seed-content.ts bun run build
+ *   node apps/web/scripts/with-seed-content.ts pnpm run build
  *
  * CI uses it so the build step never depends on the deployed backend. Production deploys
  * build against the freshly deployed backend and still fail closed on unavailable content.

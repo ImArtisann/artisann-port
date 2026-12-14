@@ -1,0 +1,786 @@
+studio-pov {
+    position: absolute;
+    inset: 0;
+    display: block;
+    overflow: clip;
+    isolation: isolate;
+    background: #ede4d9;
+    color: var(--ink);
+}
+
+studio-pov:is(.lab, .domains, .pinboard) {
+    background: #a7b1be;
+}
+studio-pov :is(img, .records > div, .floor) {
+    image-rendering: pixelated;
+}
+studio-pov img:not(.glass *, .cork-frame *) {
+    position: absolute;
+    pointer-events: none;
+}
+.back {
+    position: absolute;
+    top: var(--top);
+    left: var(--left);
+    z-index: 10;
+}
+.back::before {
+    content: "";
+    display: inline-block;
+    width: 9px;
+    height: 9px;
+    margin: 0 8px 1px 0;
+    border: solid currentColor;
+    border-width: 0 0 3px 3px;
+    transform: rotate(45deg);
+}
+.floor {
+    position: absolute;
+    inset: 86% 0 0;
+    background-size: 214% 690%;
+    background-position: 50% 72%;
+    border-top: 2.3vh solid #f3eee7;
+    box-shadow: inset 0 6px 16px #63331c47;
+}
+
+/* Width and height percentages in the desk are relative to its front elevation. */
+.workstation {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: min(93vw, 158dvh);
+    aspect-ratio: 2;
+    translate: -50% -45%;
+    isolation: isolate;
+}
+.workstation > img {
+    filter: drop-shadow(0 0.35vw 0.25vw #1b111646);
+}
+.workstation .tabletop {
+    z-index: -2;
+    left: 0;
+    top: 66%;
+    width: 100%;
+    height: 32%;
+}
+.workstation .legs {
+    z-index: -1;
+    left: 0;
+    top: 97.5%;
+    width: 100%;
+}
+.workstation .arm {
+    z-index: -1;
+    top: 29%;
+    width: 14%;
+    height: 40%;
+}
+.arm-left {
+    left: 40%;
+}
+.arm-right {
+    left: 81%;
+}
+.monitor {
+    position: absolute;
+    filter: drop-shadow(0 0.5vw 0.55vw #2a1d272e);
+}
+.msi {
+    width: 51%;
+    aspect-ratio: 894 / 396;
+    left: 16%;
+    top: 8%;
+}
+.acer {
+    width: 31.7%;
+    aspect-ratio: 528 / 312;
+    left: 67.55%;
+    top: 11.4%;
+}
+.bezel,
+.cabinet,
+.servers,
+.bench {
+    inset: 0;
+    width: 100%;
+    height: 100%;
+}
+.glass {
+    position: absolute;
+    inset: 2.22% 1% 5.25%;
+    overflow: hidden;
+    container-type: size;
+    background: #101016;
+    color: white;
+    font:
+        400 16px/1.45 system-ui,
+        sans-serif;
+}
+.acer .glass {
+    inset: 2.86% 1.68% 6.7%;
+}
+.glass .screen-print {
+    display: block;
+    width: 100%;
+    height: 100%;
+    image-rendering: auto;
+}
+.glass .desk-cover {
+    position: absolute;
+    width: 32.2%;
+    height: 57.7%;
+    left: 8.8%;
+    top: 22.9%;
+    image-rendering: auto;
+}
+.workstation .speaker {
+    width: 6%;
+    top: 54%;
+}
+.left-speaker {
+    left: 13%;
+}
+.right-speaker {
+    left: 68%;
+}
+.macbook {
+    width: 17%;
+    top: 78%;
+    left: 2%;
+    height: 15%;
+}
+.dock {
+    width: 5%;
+    top: 65%;
+    left: 24%;
+}
+.mouse-pad {
+    width: 42%;
+    height: 21%;
+    left: 23%;
+    top: 75%;
+}
+.keyboard {
+    width: 29%;
+    height: 11%;
+    top: 77%;
+    left: 25%;
+}
+.wrist-rest {
+    width: 29%;
+    height: 6%;
+    top: 88%;
+    left: 25%;
+}
+.mouse {
+    width: 5%;
+    height: 12%;
+    top: 79%;
+    left: 57%;
+}
+.photo {
+    width: 6%;
+    top: 57.5%;
+    left: 59%;
+}
+.figurine {
+    width: 5%;
+    top: 56.5%;
+    left: 76%;
+}
+.skyline {
+    width: 14%;
+    top: 67%;
+    left: 82%;
+}
+.desk-scroll {
+    position: absolute;
+    inset: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior: contain;
+}
+.desk-scroll .workstation {
+    position: relative;
+    top: 50%;
+    left: auto;
+    margin-inline: auto;
+    min-width: min(740px, 150dvh);
+    translate: 0 -45%;
+}
+.portfolio .workstation {
+    width: min(161vw, 297dvh);
+    translate: -41.5% -31%;
+    top: 47%;
+}
+.music .workstation {
+    width: min(223vw, 332dvh);
+    translate: -83.4% -30%;
+    top: 47%;
+}
+.portfolio .acer {
+    transform: perspective(110vw) rotateY(-13deg);
+    transform-origin: left;
+}
+.music .msi {
+    transform: perspective(110vw) rotateY(13deg);
+    transform-origin: right;
+}
+
+/* Portrait reading surfaces keep the monitor surround and the desk in view. */
+@media (max-aspect-ratio: 6/5) {
+    .portfolio .workstation {
+        width: 182vw;
+    }
+    .music .workstation {
+        width: 292vw;
+    }
+    .portfolio .workstation,
+    .music .workstation {
+        height: 105dvh;
+        aspect-ratio: auto;
+        translate: -41.5% -30%;
+    }
+    .music .workstation {
+        translate: -83.4% -30%;
+    }
+    :is(.portfolio, .music) .monitor {
+        height: 54%;
+        top: 3%;
+    }
+    :is(.portfolio, .music) :is(.speaker, .figurine, .photo, .dock) {
+        top: auto;
+        bottom: 27%;
+        max-height: 16%;
+    }
+    :is(.portfolio, .music) .arm {
+        top: 45%;
+        height: 24%;
+    }
+    :is(.portfolio, .music) .msi .glass {
+        inset: 2% 1% 5%;
+    }
+}
+@media (max-height: 500px) and (orientation: landscape) {
+    :is(.music, .portfolio) .workstation {
+        top: 53%;
+    }
+    .portfolio .workstation {
+        width: min(173vw, 302dvh);
+    }
+}
+
+.records {
+    position: absolute;
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 1.2%;
+    width: min(83vw, 108dvh);
+    top: 46%;
+    left: 50%;
+    translate: -50% -50%;
+}
+.records > div {
+    aspect-ratio: 1;
+    background-size: 500% 300%;
+    box-shadow:
+        -2px 2px #3e3331,
+        -5px 6px 8px #46322738;
+}
+.desk .workstation img[role="button"],
+.records [role="button"] {
+    pointer-events: auto;
+    cursor: zoom-in;
+}
+.monitor[role="link"] {
+    cursor: pointer;
+}
+.enlarged {
+    position: fixed;
+    inset: 0;
+    max-width: 100vw;
+    max-height: 100dvh;
+    padding: 0;
+    border: 0;
+    margin: auto;
+    background: transparent;
+    cursor: zoom-out;
+}
+.enlarged[open] {
+    display: flex;
+    align-items: center;
+    gap: clamp(16px, 3vw, 52px);
+    overflow: visible;
+    color: var(--cream);
+}
+.caption {
+    width: min(34vw, 340px);
+    border: 12px solid transparent;
+    border-image-slice: 12 fill;
+    padding: clamp(6px, 1.1vw, 18px);
+    filter: drop-shadow(0 8px 12px #110d1757);
+}
+.caption h2 {
+    font: 600 clamp(20px, 2.2vw, 29px)/1.1 var(--pixel);
+    color: var(--mint);
+    text-wrap: balance;
+}
+.caption p {
+    margin-top: 9px;
+    font:
+        500 clamp(15px, 1.35vw, 18px)/1.45 system-ui,
+        sans-serif;
+    text-wrap: pretty;
+}
+.enlarged::backdrop {
+    background-color: #191627ad;
+    cursor: zoom-out;
+}
+.enlarged .sleeve {
+    width: min(52vw, 71dvh);
+    aspect-ratio: 1;
+    background-size: 500% 300%;
+    image-rendering: pixelated;
+    box-shadow:
+        -5px 6px #3e3331,
+        -10px 18px 24px #110d1782;
+}
+studio-pov .enlarged img.souvenir {
+    position: static;
+    display: block;
+    width: min(52vw, 85dvh);
+    height: 65dvh;
+    object-fit: contain;
+    filter: drop-shadow(0 2dvh 1dvh #100e1b80);
+}
+@media (max-width: 700px) and (min-height: 500px), (max-aspect-ratio: 2/3) {
+    .enlarged[open] {
+        flex-direction: column;
+    }
+    .caption {
+        width: min(86vw, 360px);
+    }
+    .enlarged .sleeve {
+        width: min(78vw, 53dvh);
+    }
+    studio-pov .enlarged img.souvenir {
+        width: 83vw;
+        height: auto;
+        max-height: 50dvh;
+    }
+}
+.photo-frame,
+.photo-viewer {
+    touch-action: pan-y pinch-zoom;
+}
+.photo-viewer[open] {
+    width: 100%;
+    height: 100%;
+    justify-content: center;
+    overflow: clip;
+}
+studio-pov .enlarged img.original {
+    position: static;
+    display: block;
+    max-width: 92vw;
+    max-height: 88dvh;
+    image-rendering: auto;
+    translate: var(--drag, 0px) 0;
+    outline: 1px solid #ffffff1a;
+    outline-offset: -1px;
+    box-shadow: 0 14px 32px #110d1770;
+}
+@media (hover: hover) {
+    .monitor[role="link"]:hover {
+        filter: brightness(1.2);
+    }
+    .desk .workstation img[role="button"]:hover,
+    .records [role="button"]:hover {
+        filter: brightness(1.1);
+    }
+}
+@media (prefers-reduced-motion: no-preference) {
+    .records [role="button"],
+    .monitor[role="link"],
+    .desk .workstation img[role="button"] {
+        transition:
+            filter 140ms,
+            transform 180ms;
+    }
+    .enlarged:not(.photo-viewer) > * {
+        animation: take-down 230ms cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .photo-viewer[open] .original {
+        animation: photo-in 180ms ease-out;
+    }
+    .bubble {
+        animation: unfold 180ms cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    @media (hover: hover) {
+        .records [role="button"]:hover,
+        .desk .skyline:hover {
+            transform: scale(1.04);
+        }
+    }
+}
+@keyframes photo-in {
+    from {
+        opacity: 0.55;
+    }
+}
+@keyframes take-down {
+    from {
+        transform: scale(0.82) rotate(-3deg);
+    }
+}
+@keyframes unfold {
+    from {
+        transform: scale(0.92);
+        opacity: 0;
+    }
+}
+.workstation .records {
+    width: 60%;
+    left: 43%;
+    top: auto;
+    bottom: 98%;
+    translate: -50% 0;
+}
+.below-records,
+.beside-board {
+    position: absolute;
+    top: 85%;
+    width: 126%;
+    aspect-ratio: 2;
+    left: -14%;
+}
+.beside-board {
+    width: min(110vw, 136dvh);
+    left: auto;
+    right: 66%;
+    top: 83%;
+    transform: rotate(-4deg);
+}
+.workshop-door {
+    width: 50dvh;
+    right: -25dvh;
+    top: 15%;
+    transform: skewY(-26.565deg);
+}
+.whiteboard,
+.cork-frame {
+    position: absolute;
+    top: 46%;
+    left: 50%;
+    translate: -50% -50%;
+    width: min(78vw, 96dvh);
+    aspect-ratio: 1.5;
+    filter: drop-shadow(-4px 8px 4px #35344647);
+}
+.cork-frame {
+    container-type: size;
+    width: min(80vw, 106dvh);
+    top: 49%;
+}
+.below-board,
+.workbench {
+    position: absolute;
+    width: 98dvh;
+    left: 50%;
+    top: 105%;
+    translate: -50% 0;
+    aspect-ratio: 504 / 372;
+}
+.bench-top {
+    width: 100%;
+    height: 15%;
+    bottom: 99%;
+}
+.purifier {
+    left: 4%;
+    width: 17%;
+    bottom: 104%;
+}
+.mat {
+    width: 44%;
+    height: 11%;
+    left: 32%;
+    bottom: 101%;
+}
+.iron {
+    width: 8%;
+    bottom: 101%;
+    right: 9%;
+}
+.workbench {
+    width: min(145vw, 93dvh);
+    top: auto;
+    bottom: 10%;
+    translate: -60% 0;
+}
+.tree-side {
+    height: 110dvh;
+    bottom: 10%;
+    right: calc(50% + 62dvh);
+}
+.rack {
+    position: absolute;
+    right: 14%;
+    width: 53%;
+    aspect-ratio: 320 / 352;
+    bottom: 0;
+}
+.studio-door {
+    height: 105dvh;
+    top: -5dvh;
+    right: calc(50% + 32dvh);
+    transform: skewY(26.565deg);
+}
+.shelf .workstation {
+    left: calc(50% + 32dvh);
+    width: 135dvh;
+    translate: none;
+    top: 21%;
+}
+.neon {
+    width: min(24.6dvh, 54vw);
+    top: 1%;
+    left: max(50%, calc(var(--left) + 89px + min(12.3dvh, 27vw)));
+    translate: -50% 0;
+}
+.shelves {
+    position: absolute;
+    height: min(74dvh, 187vw);
+    aspect-ratio: 528 / 1152;
+    bottom: 7%;
+    left: 50%;
+    translate: -50% 0;
+}
+.photo-frame {
+    position: absolute;
+    top: 42.36%;
+    width: 19.697%;
+    height: 7.986%;
+    cursor: zoom-in;
+}
+.photo-frame:not(:has(canvas)) {
+    visibility: hidden;
+}
+.photo-frame.life {
+    left: 21.97%;
+}
+.photo-frame.cats {
+    left: 62.12%;
+}
+.photo-frame::before {
+    content: "";
+    position: absolute;
+    inset: 50% auto auto 50%;
+    translate: -50% -50%;
+    width: max(100%, 44px);
+    height: max(100%, 44px);
+}
+.photo-frame canvas {
+    position: absolute;
+    left: 11.54%;
+    top: 17.39%;
+    width: 76.92%;
+    height: 69.57%;
+    background: #fff4db;
+    image-rendering: pixelated;
+}
+@media (hover: hover) {
+    .photo-frame:hover {
+        outline: 3px solid var(--mint);
+    }
+}
+.inspectable {
+    position: absolute;
+}
+.inspect-item {
+    width: 100%;
+    height: 100%;
+    position: absolute;
+    inset: 0;
+}
+.inspect-item:is(:focus-visible, [aria-expanded="true"]) {
+    outline: 3px solid var(--mint);
+    background: #91ffe215;
+}
+@media (hover: hover) {
+    .inspect-item:hover {
+        outline: 3px solid var(--mint);
+        background: #91ffe215;
+    }
+}
+[data-item="Bailey"] {
+    left: 37%;
+    top: 9%;
+    width: 26%;
+    height: 13%;
+}
+[data-item="Bench"] {
+    left: 36%;
+    top: 68%;
+    width: 37%;
+    height: 11%;
+}
+.rack .inspectable {
+    left: 6%;
+    width: 88%;
+    height: 8%;
+}
+[data-item="HP-4"] {
+    top: 40%;
+}
+[data-item="HP-3"] {
+    top: 48%;
+}
+[data-item="HP-2"] {
+    top: 56%;
+}
+[data-item="HP-1"] {
+    top: 64%;
+}
+.rack [data-item^="MINI"] {
+    top: 72%;
+    width: 42%;
+}
+.rack [data-item="MINI-2"] {
+    left: 51%;
+}
+.bubble {
+    position: absolute;
+    z-index: 2;
+    width: min(300px, 84vw, 63dvh);
+    aspect-ratio: 300/192;
+    bottom: 95%;
+    left: 50%;
+    translate: -50% 0;
+    container-type: inline-size;
+    color: var(--cream);
+    text-align: left;
+    font-family: var(--pixel);
+}
+.note-frame {
+    width: 100%;
+    height: 100%;
+    inset: 0;
+}
+.bubble h2,
+.bubble p {
+    position: absolute;
+    background: var(--ink);
+}
+.bubble h2 {
+    font-size: 7cqw;
+    top: 10%;
+    left: 20%;
+    width: 63%;
+    height: 24%;
+    line-height: 1.1;
+    padding: 1.5% 2%;
+}
+.bubble p {
+    top: 40%;
+    left: 6%;
+    width: 88%;
+    height: 43%;
+    padding: 2%;
+    color: #fff;
+    font:
+        500 5.6cqw/1.45 system-ui,
+        sans-serif;
+}
+.dismiss {
+    position: absolute;
+    right: 4%;
+    top: 7%;
+    width: 14%;
+    height: 21%;
+}
+[data-item="Bailey"] .bubble {
+    bottom: auto;
+    top: 94%;
+    aspect-ratio: 300/211;
+}
+[data-item="Bailey"] .note-frame {
+    transform: scaleY(-1);
+}
+[data-item="Bailey"] .bubble h2 {
+    left: 6%;
+    width: 88%;
+    top: 18%;
+    height: 38%;
+    padding: 6% 15% 0;
+    text-align: center;
+}
+[data-item="Bailey"] .bubble p {
+    top: 56%;
+    height: 36%;
+    width: 88%;
+    padding: 2% 4%;
+    font-size: 5.3cqw;
+    text-align: center;
+    text-wrap: balance;
+}
+.memorial-trim {
+    position: absolute;
+    inset: 17% 6% 48%;
+    background-size: 113.64% auto;
+    background-position: center 12%;
+    image-rendering: pixelated;
+    clip-path: polygon(0 0, 17% 0, 17% 100%, 80% 100%, 80% 0, 100% 0, 100% 100%, 0 100%);
+}
+[data-item="Bailey"] .dismiss {
+    top: 22%;
+}
+[data-item="Bench"] .bubble {
+    aspect-ratio: 300/214;
+}
+
+@media (max-aspect-ratio: 4/5) {
+    .studio-door {
+        right: 88%;
+    }
+    .shelf .workstation {
+        left: 90%;
+    }
+    .cork-frame {
+        width: 92vw;
+        height: min(64dvh, 146vw);
+    }
+    .whiteboard {
+        width: 94vw;
+        top: 43%;
+    }
+    .below-board {
+        width: 133vw;
+        top: 103%;
+    }
+    .desk-scroll .workstation {
+        min-width: 114dvh;
+    }
+    .workshop-door {
+        right: -32dvh;
+    }
+    .vinyl .records {
+        width: 83vw;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 2%;
+        max-width: 39dvh;
+    }
+    .workbench {
+        width: min(171vw, 98dvh);
+        bottom: 11%;
+    }
+    .rack .bubble {
+        width: min(278px, 70vw);
+    }
+    [data-item="MINI-1"] .bubble {
+        translate: -23% 0;
+    }
+    [data-item="MINI-2"] .bubble {
+        translate: -77% 0;
+    }
+}
