@@ -75,7 +75,7 @@ const readWorkflowSecrets = Effect.fn("readWorkflowSecrets")(function* () {
  * One-shot stack for https://github.com/ImArtisann/artisann-port: converges the
  * repository settings, mints a scoped Cloudflare deployment token, and stores it
  * plus the workflow values from `.env` / `.env.discord` as GitHub Actions secrets.
- * Deploy with `bun run deploy:github` after `bun run login`.
+ * Deploy with `pnpm run deploy:github` after `pnpm run login`.
  */
 export default Alchemy.Stack(
     "ArtisannPortfolioGitHub",

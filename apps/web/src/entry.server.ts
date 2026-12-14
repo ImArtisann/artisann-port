@@ -1,7 +1,6 @@
 /// <reference types="effect/ui/html/HtmlServerViteDocument" />
 import type { SiteContent } from "@artisann-port/portfolio-domain/content";
 import { HtmlServer } from "effect/ui/html";
-import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -14,9 +13,8 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { document } from "virtual:effect/ui/document";
 import { classifyDocumentRequest, DocumentAnswer, type DocumentVary } from "./document-request.ts";
 import type { ApiError } from "./lib/api-client.ts";
-import { NOTES_SETTINGS } from "./lib/notes-settings.ts";
 import { loadSiteContent } from "./lib/site-content.ts";
-import { PortfolioPage } from "./PortfolioPage.ts";
+import { Studio } from "./Studio.ts";
 
 /**
  * The page, which waits for nothing: the photos, GitHub, weather and presence show their loading
@@ -25,12 +23,8 @@ import { PortfolioPage } from "./PortfolioPage.ts";
  */
 const renderPage = Effect.fn("renderPage")(function* (initialContent: SiteContent) {
     const rendered = yield* HtmlServer.renderToHtml(
-        PortfolioPage,
-        {
-            initialContent,
-            year: DateTime.getPartUtc(yield* DateTime.now, "year"),
-            ...NOTES_SETTINGS,
-        },
+        Studio,
+        { initialContent },
         { budget: 0, static: true, includeProps: true },
     );
 

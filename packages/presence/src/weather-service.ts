@@ -2,13 +2,19 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { ApiUnavailable } from "./api-errors.ts";
 import type { Weather } from "./api.ts";
 
 const WEATHER_URL =
-    "https://api.open-meteo.com/v1/forecast?latitude=32.9343&longitude=-97.0781&hourly=temperature_2m&current=temperature_2m";
+    "https://api.open-meteo.com/v1/forecast?latitude=32.7767&longitude=-96.7970&current=temperature_2m";
+
+const forecastOptions = {
+    redirect: "error",
+    cf: { cacheEverything: true, cacheTtlByStatus: { "200": 300, "300-599": -1 } },
+} as const;
 
 const CurrentTemperature = Schema.Struct({
     current: Schema.Struct({ temperature_2m: Schema.Finite }),
@@ -27,6 +33,7 @@ export class WeatherService extends Context.Service<
             Effect.flatMap(HttpClientResponse.filterStatusOk),
             Effect.flatMap(HttpClientResponse.schemaBodyJson(CurrentTemperature)),
             Effect.timeout("10 seconds"),
+            Effect.provideService(FetchHttpClient.RequestInit, forecastOptions),
             // Open-Meteo rejects traceparent and would fail a CORS preflight.
             Effect.provideService(HttpClient.TracerPropagationEnabled, false),
             Effect.map((response) => ({

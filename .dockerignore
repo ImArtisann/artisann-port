@@ -18,7 +18,7 @@
 
 # Host dependency trees and caches (installed inside the image instead)
 **/node_modules
-.bun
+.pnpm-store
 .cache
 .parcel-cache
 .turbo

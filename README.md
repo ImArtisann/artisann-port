@@ -1,22 +1,33 @@
 # Artisann
 
-My personal corner of the internet — projects, open-source work, what I’m
-listening to, and a little about life in Dallas.
+[Artisann](https://www.artisann.dev) is Jake's interactive pixel-art studio.
+Explore the desk, open the monitors, and meet Milo and Luna. The workspace also
+runs [jakes.cat](https://jakes.cat) and the private Discord bot that publishes
+content and presence.
 
-[Visit the portfolio](https://www.artisann.dev)
+## Requirements
 
-## Run the project locally
+Use Node.js 22.18 or later and pnpm 10.22.0. CI and the Discord container use
+Node.js 24. The workspace catalog in `pnpm-workspace.yaml` pins Effect 4.2.1,
+including Effect UI, and Alchemy 2.0.0-beta.85.
 
-Use Bun `1.4.2` and install from the repository root with `bun install`. The
-root catalog pins Effect `4.2.0`, which includes Effect UI (`effect/ui`), and
-Alchemy `2.0.0-beta.85`. Cloudflare and GitHub providers come from
-`@alchemy.run/cloudflare` and `@alchemy.run/github`. Domain uses
-`@alchemy.run/domain`. Do not copy APIs from a newer Alchemy release.
+## Install
+
+1. Export `HUGE_ICONS_TOKEN` and `MOTION_TOKEN` for the private registries in
+   `.npmrc`. Keep the tokens out of version control.
+2. Run `pnpm install --frozen-lockfile` at the repository root. The prepare
+   script installs the Git hooks and patches TypeScript and Oxlint.
+
+## Open the studio
+
+Run `pnpm run dev:web` and open the local URL Vite prints. Select the main
+monitor to open the portfolio. The dev server reads production by default. Use
+an isolated backend before submitting notes or changing photos.
 
 The applications and shared packages have separate responsibilities.
 
-- `apps/web` is the Effect UI portfolio. The build prerenders its initial HTML,
-  and the browser hydrates it.
+- `apps/web` prerenders the studio with published content. The browser hydrates
+  the room, draws its canvas sprites, and subscribes to live updates.
 - `apps/jakes-cats` is the Effect UI Cats site. Its Worker renders each request
   with the existing visitor cookie, and the browser hydrates it.
 - `apps/discord` is the owner-only bot, presence source, and website CMS.
@@ -28,12 +39,12 @@ The applications and shared packages have separate responsibilities.
 - `packages/assets` owns the R2 asset tooling and generated manifest.
 - `packages/ui` retains shared React primitives. Neither site uses React.
 
-Use `bun run dev:web` for the portfolio alone. Its Vite proxy defaults to
-`https://presence.artisann.dev`. `PUBLIC_PORTFOLIO_API_URL` selects another
-validated API origin, including an explicitly port-qualified loopback origin.
-This command does not start a local Portfolio backend or storage emulator. The
-default proxy reads live galleries. Any authenticated write sent through that
-proxy changes the configured backend's data.
+The Vite proxy defaults to `https://presence.artisann.dev`.
+`PUBLIC_PORTFOLIO_API_URL` selects another validated API origin, including an
+explicitly port-qualified loopback origin. This command does not start a local
+Portfolio backend or storage emulator. The default proxy reads live galleries.
+Any authenticated write sent through that proxy changes the configured backend's
+data.
 
 The portfolio build requires a successful published content read. An unavailable
 or invalid response fails the build instead of embedding seed data. Deploy the
@@ -41,8 +52,8 @@ backend before building the website during the cutover. CI builds through
 `apps/web/scripts/with-seed-content.ts`, which serves the compiled seed document
 on `127.0.0.1:4319`, so the CI check never reads the deployed backend.
 
-`bun run dev` also starts the Discord bot. Do not use it for safe verification
-or when another bot process is running. `bun run discord` loads `.env.discord`
+`pnpm run dev` also starts the Discord bot. Do not use it for safe verification
+or when another bot process is running. `pnpm run discord` loads `.env.discord`
 and can change production content and photos. A missing Turnstile site key or
 `PUBLIC_NOTES_COMPOSER` value other than `enabled` disables the note composer.
 
@@ -50,41 +61,47 @@ The website renders the Traks analytics snippet only when `TRAKS_SITE_KEY` is
 set at build time. Leave it unset for untracked local builds.
 
 `TYPESAFE_API_KEY` lets the Jev lint rules send paid model requests during
-`bun run check` and `bun run lint`. Without it they skip locally, but CI fails.
-The key is an OpenRouter key, so also set
-`TYPESAFE_BASE_URL=https://openrouter.ai/api`. Bun does not pass `.env` to the
-linter on its own; run `env -u CI bun --env-file=.env run lint`. Commits strip
-the key before linting, so only manual lints and CI spend requests.
+`pnpm run check` and `pnpm run lint`. Without it they skip locally, but CI
+fails. The key is an OpenRouter key, so also set
+`TYPESAFE_BASE_URL=https://openrouter.ai/api`. Export both variables only for
+manual runs that need those rules. The commit hook removes the key before
+linting.
+
+## Update studio art
+
+1. Export the changed sprite views from Pencil as PNG files. Run
+   `pnpm --dir packages/assets run import:sprites /absolute/path/to/exports`.
+   The importer checks that each lossless WebP keeps the original dimensions and
+   visible pixels. Remove retired files from `packages/assets/images/sprites/`.
+2. Run `pnpm --dir packages/assets run generate` and commit the updated manifest
+   with the images.
+3. Run `pnpm --dir packages/assets run verify`. The website serves the images
+   from its own origin under the manifest's hashed paths so canvas can read the
+   pixels. The social preview still uses the configured assets host.
 
 ## Deploy only with separate approval
 
 Production deployment and data migration require separate approval. Local
 implementation and verification do not authorize either action.
 
-After explicit production approval, `bun run deploy --yes` deploys the presence
+After explicit production approval, `pnpm run deploy --yes` deploys the presence
 stack, portfolio website, and Cats stack with `--stage prod`. The Discord
 container is separate. Coolify deploys it from GitHub webhooks. Follow the
 release order below instead of treating this command as a migration.
 
 The shared deployment token is minted by `stacks/github.ts` and stored by the
-admin bootstrap, `bun run deploy:github`. A policy edit does not update an
+admin bootstrap, `pnpm run deploy:github`. A policy edit does not update an
 already-stored Actions secret. Re-run the approved bootstrap to apply it. The
 bootstrap also copies `WORKFLOW_SECRET_NAMES`, including registry tokens, Worker
 secrets, `TRAKS_SITE_KEY`, and `TYPESAFE_API_KEY`, into Actions secrets. Values
 come from the shell or `.env`, otherwise `.env.discord`. Missing values or
 disagreement between the files fail the bootstrap. Never print these values.
 
-Do not append `--help` or `--dry-run` to `bun run deploy`. Its task runs several
-deployment commands, and extra arguments do not protect earlier commands. For an
-approved plan, use `bun run plan`. For stack-specific previews, invoke
-`deploy:presence`, `deploy:website`, or `deploy:cats` directly with `--dry-run`.
-A preview is not permission to deploy.
-
-## Update the domain list
-
-Edit `DOMAINS` in `apps/web/src/PortfolioPage.ts` to change **Domain list**. The
-section appears below **Personal records** in the desktop sidebar and mobile
-layout. The domain list is static and is not managed by the Discord CMS.
+Do not append `--help` or `--dry-run` to `pnpm run deploy`. Its task runs
+several deployment commands, and extra arguments do not protect earlier
+commands. For an approved plan, use `pnpm run plan`. For stack-specific
+previews, invoke `deploy:presence`, `deploy:website`, or `deploy:cats` directly
+with `--dry-run`. A preview is not permission to deploy.
 
 ## jakes.cat
 
@@ -94,7 +111,7 @@ one, sees the heart count, browses the most-hearted cats at `/top`, and leaves
 anonymous comments on `/photos/<id>`. Visitors are identified by an HttpOnly
 `jc_visitor` cookie, so a second heart from the same browser does not count. It
 is its own Alchemy stack (`JakesCats`) with its own deploy command;
-`bun run deploy` includes it, and `bun run deploy:cats --yes` still works
+`pnpm run deploy` includes it, and `pnpm run deploy:cats --yes` still works
 standalone.
 
 In production the website Worker answers on both `jakes.cat` and
@@ -108,7 +125,7 @@ overlapping requests of at most 35 words, with at most two in flight and an
 eight-second total deadline. A flagged comment or unavailable moderation service
 prevents the write.
 
-`bun run dev:cats` starts the Cats Alchemy development stack. Do not use it as
+`pnpm run dev:cats` starts the Cats Alchemy development stack. Do not use it as
 an isolated mutation check. Its by-name `PHOTOS` binding can read the live R2
 bucket, and uploads call the configured Portfolio photo owner. The default
 `PORTFOLIO_ORIGIN` is `https://presence.artisann.dev`. It must use HTTPS unless
@@ -183,11 +200,10 @@ Cats uses `GET /api/deck`, `GET /api/top`, `GET /api/photo/:id`,
 `jc_visitor`. Invalid or missing managed photo IDs return `404`. Public
 responses never include visitor IDs.
 
-The portfolio uses Effect UI Queries and Cats uses Effect UI Subscriptions, both
-for Domain watches at `/api/domain`. Portfolio selects `PublishedContent`, keyed
-`site-content`, with `{ content, revision }`. Cats selects `PhotoCounts`, keyed
-by managed photo key, with `{ likes }`. Neither endpoint exposes raw aggregate
-state or privileged commands. Contracts are defined in
+The portfolio watches `PublishedContent` at `/api/domain`, keyed `site-content`,
+with `{ content, revision }`. Cats selects `PhotoCounts`, keyed by managed photo
+key, with `{ likes }`. Neither endpoint exposes raw aggregate state or
+privileged commands. Contracts are defined in
 `packages/portfolio-domain/src/portfolio.api.ts`,
 `packages/cats-domain/src/cats.api.ts`, `packages/presence/src/http-server.ts`,
 and `apps/jakes-cats/src/server/http.ts`.
@@ -225,12 +241,11 @@ it by hand.
 Run locally against configured resources with:
 
 ```sh
-bun run discord   # bun --no-env-file --env-file=.env.discord apps/discord/src/main.ts
+pnpm run discord
 ```
 
-The container entrypoint runs `bun --no-env-file apps/discord/dist/main.js`:
-automatic `.env` loading is disabled and compose injects `../../.env.discord`
-through the process environment instead.
+The container runs `node apps/discord/dist/main.js`. Compose injects
+`../../.env.discord` through the process environment.
 
 Startup fails fast and names any missing or invalid variable without printing
 its value. Only one process may run against a namespace — stop a running local
@@ -270,8 +285,8 @@ interactive review buttons.
       environment and saved deployment secrets, including GitHub Actions.
       Otherwise, a later deployment can restore the old value.
     - Deploy both backend stacks with the replacement:
-      `bun run deploy:presence --yes` and `bun run deploy:cats --yes`. A failed
-      deployment leaves that backend's rotation unverified.
+      `pnpm run deploy:presence --yes` and `pnpm run deploy:cats --yes`. A
+      failed deployment leaves that backend's rotation unverified.
     - Replace the bot's `.env.discord` or container runtime value and the
       `Authorization` header in every installed Shortcut. Restart the bot with
       the new environment.
@@ -298,13 +313,10 @@ docker compose -f apps/discord/compose.yaml up -d --build              # run on 
 docker compose -f apps/discord/compose.yaml logs -f discord            # inspect startup
 ```
 
-`apps/discord/Dockerfile` pins `oven/bun:1.4.2`, installs with
-`--frozen-lockfile --ignore-scripts`, bundles the app inside Linux, and ships a
-runtime stage containing only production dependencies, the app manifest and
-`apps/discord/dist`. Both dependency stages install with
-`--filter @artisann-port/discord`, so unrelated workspaces that need private
-registries (for example the Hugeicons tarball used by `apps/web`/`packages/ui`)
-are never fetched and no `.npmrc`/registry credential is required in the build.
+The Discord image uses `node:24-bookworm-slim`. Corepack selects the pinned pnpm
+version. The build installs the bot and its workspace dependencies with
+`--frozen-lockfile --ignore-scripts`. The runtime installs only production
+dependencies. Neither stage needs a private registry token.
 
 Bot photos use bounded binary HTTP requests to Portfolio's photo owner. Neither
 bot nor Cats uses the Cloudflare management API to mutate photos.
@@ -317,15 +329,17 @@ its preview does not depend on the temporary Discord attachment URL.
 Project previews use each app’s Open Graph image. The app add/edit modal accepts
 optional approved image hostnames, one per line. Blank input clears these
 approvals. Projects do not require screenshot uploads. Use `/experience` and
-`/facts` to add, edit, or remove work history and personal facts.
+approvals. Use `/experience` and `/facts` to update the stored CMS document. The
+monitor shows the work history and project descriptions in
+`apps/web/src/studio/resume.ts`.
 
 Portfolio content uses the public `PublishedContent` Domain watch, keyed
-`site-content`. HTTP content and photo reads also refresh every 60 seconds.
-GitHub and weather refresh every 15 minutes. Failed connections retain the
-current content. Cats watches the public `PhotoCounts` view for the current
-photo. Neither public Domain API exposes commands, raw aggregate state, private
-decisions, or visitor IDs. Mutation routes enforce their own authorization,
-moderation, and rate limits before calling internal commands.
+`site-content`. The shelf reads photos when it opens. GitHub and weather refresh
+every 15 minutes. Failed connections retain the current content. Cats watches
+the public `PhotoCounts` view for the current photo. Neither public Domain API
+exposes commands, raw aggregate state, private decisions, or visitor IDs.
+Mutation routes enforce their own authorization, moderation, and rate limits
+before calling internal commands.
 
 Owned clients use `/api` HTTP contracts and `/api/domain` watches. The old
 `/rpc`, `/rpc/writer`, `/rpc/notes`, and TanStack server-function transports are
@@ -342,7 +356,7 @@ consistent.
 `sharp` is external to the bundle and loaded from its installed Linux native
 package, so **build on the machine that will run the image** (or with an
 explicit matching `--platform`); macOS native modules are never copied in. The
-runtime runs as the unprivileged `bun` user with a read-only root filesystem, a
+runtime runs as the unprivileged `node` user with a read-only root filesystem, a
 `tmpfs` `/tmp`, all capabilities dropped, `no-new-privileges`, `init: true` and
 `stop_grace_period: 30s`.
 
@@ -387,13 +401,13 @@ Complete these release gates before production handoff.
    other requests to PortfolioBackend. Preserve `PORT_GITHUB_TOKEN` and its
    cron. CatsBackend needs the existing D1, its R2 binding for reads, Images,
    rate limiter, and configured Portfolio photo owner.
-5. Deploy the backend stacks with `bun run deploy:presence --yes` and
-   `bun run deploy:cats --yes`. These commands install the capture-capable
+5. Deploy the backend stacks with `pnpm run deploy:presence --yes` and
+   `pnpm run deploy:cats --yes`. These commands install the capture-capable
    adapters and Cats D1 migrations. Confirm capture is installed before taking
    baselines. Source authority remains active during import.
-6. Deploy the portfolio with `bun run deploy:website --yes`. Cats' stack deploys
-   its Effect UI website and backend together. Deploy the HTTP-client bot
-   separately through Coolify. Replace the old process with exactly one new
+6. Deploy the portfolio with `pnpm run deploy:website --yes`. Cats' stack
+   deploys its Effect UI website and backend together. Deploy the HTTP-client
+   bot separately through Coolify. Replace the old process with exactly one new
    process. Do not leave an old RPC bot running. Do not stop all writes for the
    import. Existing clients can receive brief retryable errors during release.
    Refresh pre-cutover browser tabs instead of restoring the removed RPC routes.
@@ -433,7 +447,7 @@ Use `Content-Type: application/json` for JSON bodies.
 Portfolio controls use the Portfolio API origin, normally
 `https://presence.artisann.dev`. Cats controls use its API origin, normally
 `https://jakes.cat`. Identical paths do not select the same model. There is no
-root migration script. `bun run deploy` does not call these routes.
+root migration script. `pnpm run deploy` does not call these routes.
 
 Status and exports are private. Portfolio snapshots contain content and private
 decision IDs. Cats exports contain visitor IDs and comments. Keep backups,
@@ -605,21 +619,20 @@ TypeScript 7 and `@effect/tsgo`. These commands are verification instructions,
 not recorded pass results.
 
 ```sh
-bun run test --run
-bun run check
-bun run --cwd apps/discord build
-bun run --cwd apps/web build
-bun run --cwd apps/jakes-cats build
+pnpm run test --run
+pnpm run check
+pnpm --dir packages/assets run verify
+node apps/web/scripts/with-seed-content.ts pnpm run build
 docker build -f apps/discord/Dockerfile -t artisann-discord .
 docker compose -f apps/discord/compose.yaml config --quiet
 ```
 
-Use `bun run test --run <path>` for a scoped check. Confirm that the runner
+Use `pnpm run test --run <path>` for a scoped check. Confirm that the runner
 reports the expected test files. `passWithNoTests` can otherwise hide a bad
 path. Do not run the bot as a test. Do not expand compose configuration into
 logs. Portfolio builds read the configured API, so isolated builds need an
-isolated read endpoint. Browser checks must use headless `agent-browser` with a
-unique session and isolated mutation resources.
+isolated read endpoint. Use isolated storage for browser checks that submit
+data.
 
 Local checks do not establish live Discord access, Turnstile configuration,
 Cloudflare hibernation, deployed service bindings, or production convergence.

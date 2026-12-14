@@ -39,6 +39,12 @@ export const PresenceSong = Schema.Struct({
 
 export type PresenceSong = typeof PresenceSong.Type;
 
+/** Previous distinct tracks kept by the presence Durable Object, newest first. */
+export const MAX_PRESENCE_HISTORY = 5;
+
+/** A positive UNIX epoch timestamp in milliseconds. */
+export const EpochMillis = Schema.Int.check(Schema.isGreaterThan(0));
+
 /** Everything the portfolio needs to render the online and music widgets. */
 export const PresenceSnapshot = Schema.Struct({
     status: Schema.NullOr(DiscordStatus),
@@ -48,6 +54,20 @@ export const PresenceSnapshot = Schema.Struct({
     updatedAt: Schema.NullOr(Schema.NonEmptyString),
     /** `true` when the snapshot is older than the freshness window. */
     stale: Schema.Boolean,
+    /**
+     * Track start reported by Discord (`activity.timestamps.start`). Present
+     * only while the song is `playing` or `paused`; a paused song keeps the
+     * value last reported while it played.
+     */
+    startedAt: Schema.optionalKey(EpochMillis),
+    /** Track end reported by Discord (`activity.timestamps.end`), same rules as `startedAt`. */
+    endsAt: Schema.optionalKey(EpochMillis),
+    /** When the bot first observed the current song paused. Present only while `paused`. */
+    pausedAt: Schema.optionalKey(EpochMillis),
+    /** Up to {@link MAX_PRESENCE_HISTORY} previous distinct tracks, newest first. */
+    history: Schema.optionalKey(
+        Schema.Array(PresenceSong).check(Schema.isMaxLength(MAX_PRESENCE_HISTORY)),
+    ),
 });
 
 export type PresenceSnapshot = typeof PresenceSnapshot.Type;

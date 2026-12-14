@@ -4,14 +4,9 @@ import { BrowserRouter, HtmlHydrate } from "effect/ui/html";
 import * as Layer from "effect/Layer";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { App } from "./App.ts";
-import { AppRoute, routerUrl } from "./routes.ts";
+import { AppRoute } from "./routes.ts";
 
 const hydrate = () => {
-    const start = routerUrl(location.pathname, location.search);
-
-    if (start !== location.pathname + location.search)
-        history.replaceState(history.state, "", start + location.hash);
-
     // SAFETY: src/entry.server.ts writes this script from the rendered page's state.
     const state = JSON.parse(
         document.getElementById("state")?.textContent ?? "{}",

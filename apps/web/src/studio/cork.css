@@ -1,0 +1,473 @@
+/* Typed so `--px` resolves once on `.cork` against the board's container. */
+@property --px {
+    syntax: "<length>";
+    inherits: true;
+    initial-value: 1px;
+}
+
+/* One `--px` is one pixel of the 576×384 Corkboard-empty.webp at the board's current size. */
+.cork {
+    --px: max(0.55px, min(calc(100cqw / 576), calc(100cqh / 384)));
+    --wood: #5b3417;
+    --paper: #fff4d6;
+
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    color: #3a1f0c;
+    font-family: "Pixelify Sans", system-ui, sans-serif;
+    border-style: solid;
+    border-width: calc(16 * var(--px)) calc(16 * var(--px)) calc(20 * var(--px));
+    border-image-source: var(--board);
+    border-image-slice: 16 16 20 fill;
+    border-image-repeat: round;
+    image-rendering: pixelated;
+    user-select: text;
+    -webkit-user-select: text;
+}
+
+.cork :focus-visible {
+    outline: 2px solid #2b1608;
+    outline-offset: 2px;
+}
+
+.cork-header {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 6px 12px;
+    padding: calc(8 * var(--px)) calc(10 * var(--px)) calc(4 * var(--px));
+}
+
+.cork-heading {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.cork-title {
+    font-size: max(16px, calc(22 * var(--px)));
+    font-weight: 600;
+    line-height: 1.1;
+    text-shadow: 0 1px 0 rgb(255 228 186 / 0.55);
+}
+
+.cork-status {
+    color: #4a2a12;
+    font-size: max(12px, calc(12.5 * var(--px)));
+    text-shadow: 0 1px 0 rgb(255 228 186 / 0.45);
+}
+
+.cork-add,
+.cork-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 36px;
+    padding: 2px 12px;
+    border: 2px solid var(--wood);
+    color: #3a1f0c;
+    font-size: max(13px, calc(14 * var(--px)));
+    font-weight: 600;
+    background: var(--paper);
+    box-shadow: 0 2px 0 var(--wood);
+}
+
+.cork-add {
+    padding-left: 3px;
+}
+
+.cork-add:active,
+.cork-button:active:not(:disabled) {
+    translate: 0 2px;
+    box-shadow: none;
+}
+
+.cork-button.is-primary {
+    color: var(--paper);
+    background: var(--wood);
+}
+
+.cork-button:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+}
+
+.cork-sticky-icon {
+    display: block;
+    flex: none;
+    width: max(28px, calc(30 * var(--px)));
+    height: max(28px, calc(30 * var(--px)));
+    background: var(--sticky) no-repeat;
+    background-size: 800% 300%;
+    background-position: calc(var(--col) * 100% / 7) calc(var(--row) * 50%);
+}
+
+.cork-sticky-icon.is-large {
+    width: 56px;
+    height: 56px;
+}
+
+.cork-body {
+    /* Smallest sticky width; columns stretch past it, so stickies stay large on every board size. */
+    --note: clamp(140px, calc(114 * var(--px)), 224px);
+
+    flex: 1;
+    min-height: 0;
+    padding: calc(4 * var(--px)) calc(8 * var(--px)) calc(10 * var(--px));
+    overflow: hidden auto;
+    overscroll-behavior: contain;
+    scroll-padding-block: calc(var(--note) * 0.12);
+    scrollbar-color: #8a5a33 transparent;
+    scrollbar-width: thin;
+    isolation: isolate;
+}
+
+/* A loose grid keeps every sticky reachable; per-note offsets, sizes and tilts make it read as pinned by hand. */
+.cork-notes {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(var(--note), 1fr));
+    gap: calc(var(--note) * 0.02) calc(var(--note) * 0.05);
+    margin: 0;
+    padding: calc(var(--note) * 0.12) calc(var(--note) * 0.14) calc(var(--note) * 0.16);
+    list-style: none;
+}
+
+/* Newer stickies sit on top (`--z`), overlapping older ones only at their tape and margins. */
+.cork-pin {
+    container: note / inline-size;
+    z-index: var(--z, 0);
+    place-self: center;
+    width: calc(100% * (0.95 + 0.05 * var(--ds, 1)));
+    aspect-ratio: 1;
+    translate: calc(var(--dx, 0) * 9%) calc(var(--dy, 0) * 11%);
+    rotate: var(--tilt);
+    filter: drop-shadow(0 2px 0 rgb(60 30 10 / 0.35));
+    transition:
+        rotate 160ms ease,
+        scale 160ms ease,
+        filter 160ms ease,
+        opacity 160ms ease;
+}
+
+/* The focused sticky stays lifted, so the note just read is easy to find again. */
+.cork-pin:has(> button.cork-note:focus) {
+    z-index: 1000;
+    rotate: 0deg;
+    scale: 1.05;
+    filter: drop-shadow(0 5px 0 rgb(60 30 10 / 0.3));
+}
+
+@media (hover: hover) {
+    .cork-pin:has(> button.cork-note:hover) {
+        z-index: 1001;
+        rotate: 0deg;
+        scale: 1.05;
+        filter: drop-shadow(0 5px 0 rgb(60 30 10 / 0.3));
+    }
+}
+
+/* The sticky being read is off the board while the reader shows it. */
+.cork-pin.is-lifted {
+    opacity: 0;
+}
+
+.cork-pin:has(> .is-pending) {
+    animation: cork-pin-in 420ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes cork-pin-in {
+    from {
+        opacity: 0;
+        scale: 1.2;
+    }
+}
+
+.cork-note,
+.cork-sticky,
+.cork-skeleton {
+    background: var(--sticky) no-repeat;
+    background-size: 800% 300%;
+    background-position: calc(var(--col) * 100% / 7) calc(var(--row, 0) * 50%);
+}
+
+.cork-note {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    height: 100%;
+    padding: 21% 12% 16% 10%;
+    color: var(--note-ink);
+    text-align: left;
+}
+
+/* Sizes are in `cqi` of the sticky, so the hand scales with it; `--lines` is how many lines fit above the name. */
+.cork-note-body {
+    --hand: 12.6cqi;
+    --lines: 4;
+
+    display: -webkit-box;
+    flex: 0 1 auto;
+    min-height: 0;
+    overflow: hidden;
+    font-family: "Caveat", cursive;
+    font-size: var(--hand);
+    line-height: 1.02;
+    white-space: pre-line;
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: var(--lines);
+}
+
+.is-short > .cork-note-body {
+    --hand: 15cqi;
+    --lines: 3;
+}
+.is-long > .cork-note-body {
+    --hand: 10cqi;
+    --lines: 5;
+}
+
+/* Small stickies keep long notes at a readable size and leave the rest to the reader. */
+@container note (max-width: 170px) {
+    .is-long > .cork-note-body {
+        --hand: 11cqi;
+        --lines: 4;
+    }
+}
+
+.cork-note-name {
+    margin-top: auto;
+    overflow: hidden;
+    font-family: "Caveat", cursive;
+    font-size: max(13px, 8.5cqi);
+    font-weight: 600;
+    line-height: 1.1;
+    text-align: right;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.cork-pending {
+    position: absolute;
+    top: 4%;
+    left: 10%;
+    font-size: max(10px, 5cqi);
+    font-weight: 600;
+    letter-spacing: 0.02em;
+}
+
+.cork-note.is-pending {
+    outline: 2px dashed rgb(58 31 12 / 0.45);
+    outline-offset: -5px;
+}
+
+.cork-message .cork-note {
+    gap: 6px;
+}
+
+.cork-link {
+    align-self: flex-start;
+    min-height: 24px;
+    color: var(--note-ink);
+    font-size: 13px;
+    font-weight: 600;
+    text-decoration: underline;
+}
+
+.cork-skeleton {
+    animation: cork-breathe 1.4s ease-in-out infinite alternate;
+}
+
+@keyframes cork-breathe {
+    to {
+        opacity: 0.55;
+    }
+}
+
+/* Dialogs stay inside the board, so the room around it keeps its own layout. */
+
+.cork-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    display: grid;
+    place-items: safe center;
+    padding: calc(10 * var(--px));
+    overflow: auto;
+    overscroll-behavior: contain;
+    grid-template-columns: minmax(0, 1fr);
+    background: rgb(46 24 8 / 0.5);
+}
+
+.cork-scrim {
+    position: absolute;
+    inset: 0;
+}
+
+.cork-overlay > .cork-sticky {
+    position: relative;
+}
+
+.cork-sticky {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    color: var(--note-ink);
+    filter: drop-shadow(0 3px 0 rgb(46 24 8 / 0.45));
+}
+
+.cork-reader {
+    width: min(100%, 360px);
+    aspect-ratio: 1;
+    padding: min(19%, 70px) min(10%, 36px) min(14%, 50px) min(9%, 32px);
+    animation: cork-take-down 230ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes cork-take-down {
+    from {
+        opacity: 0;
+        scale: 0.7;
+        rotate: var(--tilt);
+    }
+}
+
+.cork-reader-body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    font-family: "Caveat", cursive;
+    font-size: clamp(20px, calc(24 * var(--px)), 30px);
+    line-height: 1.05;
+    white-space: pre-line;
+    overflow-wrap: anywhere;
+}
+
+.cork-reader-date {
+    font-size: 12px;
+}
+.cork-reader .cork-button {
+    align-self: flex-end;
+}
+
+.cork-composer {
+    width: min(100%, 440px);
+    padding: min(18%, 78px) min(9%, 40px) min(12%, 52px) min(9%, 40px);
+}
+
+.cork-form-title {
+    font-size: 18px;
+    font-weight: 600;
+}
+
+.cork-form-text {
+    font-size: 13px;
+    line-height: 1.3;
+}
+
+.cork-field {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.cork-label {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.cork-count {
+    font-variant-numeric: tabular-nums;
+    font-weight: 400;
+}
+
+.cork-input {
+    width: 100%;
+    padding: 2px 6px;
+    border: 0;
+    border-bottom: 2px dashed rgb(107 69 18 / 0.6);
+    color: #3a1f0c;
+    font:
+        600 20px/1.1 "Caveat",
+        cursive;
+    background: rgb(255 255 255 / 0.35);
+}
+
+.cork-input::placeholder {
+    color: rgb(58 31 12 / 0.7);
+}
+.cork-input:disabled {
+    opacity: 0.6;
+}
+.cork-button:disabled {
+    opacity: 0.65;
+}
+
+.cork-textarea {
+    resize: none;
+}
+
+.cork-turnstile {
+    display: flex;
+    justify-content: center;
+    min-height: 65px;
+    max-width: 100%;
+}
+
+.cork-feedback {
+    min-height: 1.3em;
+    color: #6d2522;
+    font-size: 13px;
+    line-height: 1.3;
+}
+
+.cork-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+}
+
+/* Phones: roomier dialogs. */
+@container (max-width: 420px) {
+    .cork-composer {
+        padding: 19% 7% 12% 6%;
+    }
+}
+
+/* Short landscape boards: tighter header and stickies so a full row still shows. */
+@container (max-height: 300px) {
+    .cork-header {
+        padding-block: 2px;
+    }
+    .cork-title {
+        font-size: 15px;
+    }
+    .cork-body {
+        --note: clamp(112px, calc(116 * var(--px)), 150px);
+    }
+    .cork-composer {
+        padding-top: 12%;
+        gap: 4px;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .cork-pin {
+        transition: none;
+    }
+    .cork-pin:has(> .is-pending),
+    .cork-reader,
+    .cork-skeleton {
+        animation: none;
+    }
+}

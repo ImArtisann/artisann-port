@@ -1,0 +1,988 @@
+/* Typed so `--u` resolves to pixels on `.zen`; untyped, `100cqw` would re-resolve against the inner panel container. */
+@property --u {
+    syntax: "<length>";
+    inherits: true;
+    initial-value: 1px;
+}
+
+/* One `--u` is one pixel of the 1470×620 Pencil screenshot at the monitor's current size. */
+.zen {
+    --u: clamp(0.62px, calc(100cqw / 1470), 1.25px);
+    --k: var(--u);
+    --gap: max(2px, calc(5 * var(--u)));
+    --panel: #0f1217;
+    --card: #13181f;
+    --line: #232a33;
+    --text: #edf0f6;
+    --muted: #99a4b5;
+    --link: #65aeff;
+
+    position: relative;
+    display: grid;
+    grid-template-columns: calc(207 * var(--u)) minmax(0, 1fr);
+    grid-template-rows: max(30px, calc(55 * var(--u))) minmax(0, 1fr);
+    width: 100%;
+    height: 100%;
+    overflow: clip;
+    color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-size: max(12px, calc(16 * var(--u)));
+    line-height: 1.35;
+    background: linear-gradient(165deg, #2a2135 0%, #251e30 40%, #211b2b 72%, #33212e 100%);
+    user-select: text;
+    -webkit-user-select: text;
+}
+
+.zen :focus-visible {
+    outline: 2px solid #c9a0ff;
+    outline-offset: 2px;
+}
+
+.zen-crop {
+    display: inline-block;
+    flex: none;
+    width: calc(var(--w) * var(--k));
+    height: calc(var(--h) * var(--k));
+    background-image: var(--sheet);
+    background-repeat: no-repeat;
+    background-size: calc(1470 * var(--k)) calc(620 * var(--k));
+    background-position: calc(var(--x) * -1 * var(--k)) calc(var(--y) * -1 * var(--k));
+}
+
+.zen-sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+
+.zen-muted {
+    color: var(--muted);
+}
+
+/* Chrome */
+
+.zen-chrome {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    gap: calc(8 * var(--u));
+    min-width: 0;
+    padding-inline: calc(17 * var(--u)) calc(14 * var(--u));
+}
+
+.zen-chrome .zen-crop,
+.zen-tab .zen-crop,
+.zen-sidebar-foot .zen-crop {
+    mix-blend-mode: lighten;
+}
+
+.zen-sidebar-toggle {
+    margin-left: calc(80 * var(--u));
+}
+
+.zen-history {
+    display: flex;
+    gap: calc(10 * var(--u));
+}
+
+.zen-chrome-button {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: max(24px, calc(34 * var(--u)));
+    height: max(24px, calc(34 * var(--u)));
+    border-radius: calc(7 * var(--u));
+}
+
+.zen-chrome-button:hover:not(:disabled) {
+    background: rgb(255 255 255 / 0.07);
+}
+.zen-chrome-button:disabled {
+    opacity: 0.35;
+    cursor: default;
+}
+
+.zen-chrome-button.is-loading .zen-crop {
+    animation: zen-spin 0.9s linear infinite;
+}
+
+@keyframes zen-spin {
+    to {
+        rotate: 1turn;
+    }
+}
+
+.zen-address {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: calc(14 * var(--u));
+    min-width: 0;
+    height: max(24px, calc(36 * var(--u)));
+    margin-inline: calc(44 * var(--u)) calc(40 * var(--u));
+    padding-inline: calc(16 * var(--u));
+    border-radius: calc(10 * var(--u));
+    color: #ddd7e5;
+    font-size: max(12px, calc(15.5 * var(--u)));
+    background: #2f2a3a;
+}
+
+.zen-address-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.zen-star {
+    margin-left: auto;
+}
+.zen-download {
+    margin-right: calc(16 * var(--u));
+}
+
+/* Sidebar */
+
+.zen-sidebar {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding: 0 calc(13 * var(--u)) calc(10 * var(--u)) calc(12 * var(--u));
+}
+
+.zen-pins {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: calc(9 * var(--u));
+}
+
+.zen-pin {
+    display: grid;
+    place-items: center;
+    height: max(34px, calc(58 * var(--u)));
+    border-radius: calc(10 * var(--u));
+    background: #393142;
+}
+
+.zen-pin:hover {
+    background: #41394b;
+}
+.zen-pin[aria-current="page"] {
+    box-shadow: inset 0 0 0 2px #8f74c9;
+}
+
+.zen-space {
+    margin: calc(27 * var(--u)) 0 calc(14 * var(--u)) calc(6 * var(--u));
+    color: #ada2ba;
+    font-size: max(11px, calc(14.5 * var(--u)));
+    font-weight: 600;
+}
+
+.zen-tabs {
+    display: flex;
+    flex-direction: column;
+    gap: calc(5 * var(--u));
+    margin: 0;
+    padding: 0 0 calc(17 * var(--u));
+    list-style: none;
+    border-bottom: 2px solid rgb(255 255 255 / 0.06);
+}
+
+.zen-tab {
+    display: flex;
+    align-items: center;
+    gap: calc(14 * var(--u));
+    width: 100%;
+    height: max(30px, calc(49 * var(--u)));
+    padding-left: calc(14 * var(--u));
+    border-radius: calc(10 * var(--u));
+    color: #d4cbe0;
+    font-size: max(12px, calc(17.5 * var(--u)));
+    font-weight: 500;
+}
+
+.zen-tab:hover {
+    background: rgb(255 255 255 / 0.05);
+}
+
+.zen-tab[aria-current="page"] {
+    color: #fff;
+    font-weight: 700;
+    background: #443d4c;
+}
+
+.zen-weather {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    column-gap: calc(9 * var(--u));
+    margin-top: auto;
+    padding: calc(12 * var(--u)) calc(6 * var(--u));
+    font-variant-numeric: tabular-nums;
+}
+.zen-thermometer {
+    grid-row: span 2;
+    width: calc(32 * var(--u));
+    aspect-ratio: 9 / 11;
+    background: center / contain no-repeat;
+    image-rendering: pixelated;
+}
+.zen-city {
+    color: #c0b3cf;
+    font-size: max(11px, calc(14 * var(--u)));
+}
+.zen-temperature {
+    font-size: max(12px, calc(17 * var(--u)));
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.zen-sidebar-foot {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding-top: calc(10 * var(--u));
+    padding-inline: calc(9 * var(--u)) calc(10 * var(--u));
+}
+
+/* Panel */
+
+.zen-panel {
+    container: zen-panel / inline-size;
+    min-width: 0;
+    min-height: 0;
+    margin: 0 calc(8 * var(--u)) calc(10 * var(--u)) 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+    border-radius: calc(10 * var(--u));
+    background: var(--panel);
+    box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.05);
+    scrollbar-color: #2b323b transparent;
+    scrollbar-width: thin;
+}
+
+.zen-page {
+    display: flex;
+    flex-direction: column;
+    gap: calc(30 * var(--u));
+    width: min(100% - 32px, calc(1012 * var(--u)));
+    margin-inline: auto;
+    padding-block: calc(25 * var(--u)) calc(28 * var(--u));
+}
+
+.zen-loading {
+    padding-top: calc(40 * var(--u));
+    text-align: center;
+}
+
+.zen-note {
+    padding: calc(8 * var(--u)) calc(12 * var(--u));
+    border-radius: calc(8 * var(--u));
+    color: #e6d6ff;
+    font-size: max(12px, calc(14 * var(--u)));
+    background: rgb(143 116 201 / 0.16);
+}
+
+.zen-profile {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: calc(18 * var(--u));
+}
+
+.zen-avatar {
+    border-radius: 50%;
+}
+
+.zen-profile-text {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: calc(4 * var(--u));
+    min-width: min(100%, 12em);
+}
+
+.zen-name {
+    font-size: max(18px, calc(28 * var(--u)));
+    font-weight: 700;
+    line-height: 1.15;
+}
+
+.zen-tagline {
+    color: #9aa6b7;
+    font-size: max(12px, calc(16 * var(--u)));
+}
+
+.zen-socials {
+    display: flex;
+    flex-wrap: wrap;
+    gap: calc(4 * var(--u)) calc(18 * var(--u));
+    margin: calc(4 * var(--u)) 0 0;
+    padding: 0;
+    list-style: none;
+    font-size: max(12px, calc(15 * var(--u)));
+}
+
+.zen-socials a {
+    display: inline-block;
+    padding-block: calc(4 * var(--u));
+    color: var(--link);
+    text-decoration: none;
+    overflow-wrap: anywhere;
+}
+
+.zen-socials a:hover {
+    text-decoration: underline;
+}
+
+.zen-button {
+    display: inline-flex;
+    align-items: center;
+    gap: calc(12 * var(--u));
+    min-height: 32px;
+    height: calc(42 * var(--u));
+    padding-inline: calc(16 * var(--u));
+    border: 1px solid #2c333b;
+    border-radius: calc(8 * var(--u));
+    color: #ebeef4;
+    font-size: max(12px, calc(15.5 * var(--u)));
+    font-weight: 600;
+    text-decoration: none;
+    white-space: nowrap;
+    background: #1f252b;
+}
+
+.zen-profile > .zen-button {
+    align-self: flex-start;
+    margin-top: calc(17 * var(--u));
+}
+.zen-button:hover {
+    background: #262d34;
+}
+
+.zen-heading {
+    margin-bottom: calc(14 * var(--u));
+    font-size: max(13px, calc(18.5 * var(--u)));
+    font-weight: 700;
+}
+
+.zen-text-button {
+    color: var(--link);
+    font-weight: 600;
+    text-decoration: underline;
+}
+
+/* Repositories */
+
+.zen-repos {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, calc(440 * var(--u))), 1fr));
+    gap: calc(12 * var(--u));
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.zen-repo {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: calc(8 * var(--u)) calc(16 * var(--u));
+    height: 100%;
+    padding: calc(20 * var(--u)) calc(26 * var(--u)) calc(20 * var(--u)) calc(24 * var(--u));
+    border: 1px solid var(--line);
+    border-radius: calc(10 * var(--u));
+    text-decoration: none;
+    background: var(--card);
+}
+
+.zen-repo:hover {
+    border-color: #384352;
+}
+.zen-repo:hover .zen-repo-name {
+    text-decoration: underline;
+}
+
+.zen-repo-title {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: calc(12 * var(--u));
+    min-width: 0;
+}
+
+.zen-repo-name {
+    overflow-wrap: anywhere;
+    color: var(--link);
+    font-size: max(13px, calc(21 * var(--u)));
+    font-weight: 700;
+}
+
+.zen-badge {
+    padding: 0 calc(10 * var(--u));
+    border: 1px solid #3b434d;
+    border-radius: 999px;
+    color: #9fa9b6;
+    font-size: max(11px, calc(14 * var(--u)));
+    line-height: 1.6;
+}
+
+.zen-repo-description {
+    grid-column: 1;
+    color: var(--muted);
+    font-size: max(12px, calc(16 * var(--u)));
+}
+
+.zen-repo-arrow {
+    grid-row: 1 / span 2;
+    grid-column: 2;
+    align-self: center;
+}
+
+/* Projects */
+
+.zen-projects {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, calc(440 * var(--u))), 1fr));
+    gap: calc(12 * var(--u));
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.zen-project {
+    display: flex;
+    flex-direction: column;
+    gap: calc(6 * var(--u));
+    padding: calc(20 * var(--u)) calc(24 * var(--u));
+    border: 1px solid var(--line);
+    border-radius: calc(10 * var(--u));
+    background: var(--card);
+}
+
+.zen-project-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: calc(6 * var(--u)) calc(12 * var(--u));
+}
+
+.zen-project-name {
+    font-size: max(13px, calc(21 * var(--u)));
+    font-weight: 700;
+    line-height: 1.25;
+}
+
+.zen-project-name a {
+    display: inline-flex;
+    align-items: center;
+    gap: calc(10 * var(--u));
+    color: var(--link);
+    text-decoration: none;
+}
+
+.zen-project-name a:hover {
+    text-decoration: underline;
+}
+
+.zen-badge.is-live {
+    border-color: #1f5b37;
+    color: #7fdc98;
+}
+
+.zen-project-meta {
+    color: #c7cfdb;
+    font-size: max(12px, calc(16 * var(--u)));
+}
+
+.zen-project-stack,
+.zen-project-text {
+    color: var(--muted);
+    font-size: max(12px, calc(15 * var(--u)));
+}
+
+.zen-points {
+    display: flex;
+    flex-direction: column;
+    gap: calc(6 * var(--u));
+    margin: calc(4 * var(--u)) 0 0;
+    padding-left: 1.1em;
+    color: #c7cfdb;
+    font-size: max(12px, calc(15 * var(--u)));
+    line-height: 1.45;
+}
+
+.zen-points li::marker {
+    color: #6f7a8a;
+}
+
+/* Contributions */
+
+.zen-heat {
+    padding: calc(24 * var(--u)) calc(28 * var(--u)) calc(14 * var(--u));
+    border: 1px solid var(--line);
+    border-radius: calc(10 * var(--u));
+}
+
+.zen-heat.is-dim .zen-heat-halves {
+    opacity: 0.45;
+}
+
+.zen-heat-halves {
+    display: flex;
+    gap: var(--gap);
+}
+
+.zen-heat-half {
+    flex: var(--weeks) 1 0%;
+    min-width: 0;
+}
+
+.zen-heat-months {
+    display: grid;
+    grid-template-columns: repeat(var(--weeks), minmax(0, 1fr));
+    min-height: 1.3em;
+    margin-bottom: calc(10 * var(--u));
+    color: #acb4c2;
+    font-size: max(10px, calc(14 * var(--u)));
+}
+
+.zen-heat-months span {
+    white-space: nowrap;
+}
+
+.zen-heat-grid {
+    display: grid;
+    grid-template-rows: repeat(7, auto);
+    grid-auto-columns: minmax(0, 1fr);
+    grid-auto-flow: column;
+    gap: var(--gap);
+}
+
+.zen-cell {
+    display: block;
+    aspect-ratio: 1;
+    border-radius: max(2px, calc(3 * var(--u)));
+    background: #1d242c;
+}
+
+.zen-cell[data-level="FIRST_QUARTILE"] {
+    background: #13402a;
+}
+.zen-cell[data-level="SECOND_QUARTILE"] {
+    background: #0e6c36;
+}
+.zen-cell[data-level="THIRD_QUARTILE"] {
+    background: #25a34b;
+}
+.zen-cell[data-level="FOURTH_QUARTILE"] {
+    background: #4cd36a;
+}
+.zen-cell.is-upcoming {
+    background: #151a20;
+}
+.zen-cell.is-empty {
+    background: none;
+}
+
+.zen-legend {
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    gap: calc(5 * var(--u));
+    margin-top: calc(12 * var(--u));
+    color: #949fad;
+    font-size: max(10px, calc(14 * var(--u)));
+}
+
+.zen-legend .zen-cell {
+    width: max(9px, calc(14 * var(--u)));
+}
+.zen-legend .zen-cell:first-of-type {
+    margin-left: calc(4 * var(--u));
+}
+.zen-legend .zen-cell:last-of-type {
+    margin-right: calc(4 * var(--u));
+}
+
+.zen-heat-status {
+    margin-top: calc(12 * var(--u));
+    color: var(--muted);
+}
+
+@container zen-panel (max-width: 520px) {
+    .zen-heat {
+        padding: 14px;
+    }
+    .zen-heat-halves {
+        flex-direction: column;
+        gap: 14px;
+    }
+}
+
+/* Resume */
+
+.zen-card {
+    margin: 0;
+    padding: 0 calc(28 * var(--u));
+    border: 1px solid var(--line);
+    border-radius: calc(10 * var(--u));
+    list-style: none;
+}
+
+.zen-job {
+    display: flex;
+    flex-direction: column;
+    gap: calc(6 * var(--u));
+    padding-block: calc(22 * var(--u));
+}
+
+.zen-job + .zen-job {
+    border-top: 1px solid #1f252d;
+}
+
+.zen-job-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: calc(4 * var(--u)) calc(14 * var(--u));
+}
+
+.zen-job-company {
+    font-size: max(14px, calc(21 * var(--u)));
+}
+
+.zen-job-years {
+    margin-left: auto;
+    color: #c0bad3;
+    font-size: max(12px, calc(17 * var(--u)));
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.zen-job-title {
+    padding-left: calc(41 * var(--u));
+    color: var(--muted);
+    font-size: max(12px, calc(17 * var(--u)));
+}
+
+.zen-job .zen-points {
+    padding-left: calc(41 * var(--u) + 1.1em);
+}
+
+.zen-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: calc(8 * var(--u));
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.zen-chips li {
+    padding: calc(6 * var(--u)) calc(14 * var(--u));
+    border: 1px solid #2a313a;
+    border-radius: 999px;
+    color: #c9d1dc;
+    font-size: max(12px, calc(15 * var(--u)));
+}
+
+.zen-chips a {
+    color: var(--link);
+    text-decoration: none;
+}
+.zen-chips a:hover {
+    text-decoration: underline;
+}
+
+.zen-groups {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, calc(300 * var(--u))), 1fr));
+    gap: calc(18 * var(--u)) calc(28 * var(--u));
+    padding: calc(20 * var(--u)) calc(24 * var(--u));
+    border: 1px solid var(--line);
+    border-radius: calc(10 * var(--u));
+}
+
+.zen-group {
+    display: flex;
+    flex-direction: column;
+    gap: calc(10 * var(--u));
+}
+
+.zen-group-heading {
+    margin: 0;
+    color: #acb4c2;
+    font-size: max(12px, calc(14.5 * var(--u)));
+    font-weight: 600;
+}
+
+/* Blog */
+
+.zen-blog {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: calc(18 * var(--u));
+    padding-top: calc(80 * var(--u));
+    text-align: center;
+}
+
+/* Blocky and jakes.cat */
+
+.zen-app {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: calc(20 * var(--u));
+}
+
+.zen-app-header {
+    display: flex;
+    align-items: center;
+    gap: calc(20 * var(--u));
+    width: 100%;
+}
+
+.zen-app-tile {
+    --k: calc(var(--u) * 1.6);
+
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: calc(96 * var(--u));
+    height: calc(96 * var(--u));
+    min-width: 56px;
+    min-height: 56px;
+    border-radius: calc(16 * var(--u));
+    background: #393142;
+}
+
+.zen-app-description {
+    max-width: 60ch;
+    color: #c7cfdb;
+    font-size: max(13px, calc(18 * var(--u)));
+}
+
+.zen-app-preview {
+    width: min(100%, calc(720 * var(--u)));
+    margin: 0;
+}
+
+.zen-app-preview img {
+    display: block;
+    width: 100%;
+    height: auto;
+    border: 1px solid var(--line);
+    border-radius: calc(10 * var(--u));
+    background: var(--card);
+}
+
+/* Sidebar hidden from the chrome toggle */
+
+.zen.is-bare {
+    grid-template-columns: 0 minmax(0, 1fr);
+}
+.zen.is-bare .zen-sidebar {
+    visibility: hidden;
+}
+.zen.is-bare .zen-panel {
+    margin-left: calc(8 * var(--u));
+}
+
+/* Short landscape monitors keep the desktop layout and drop decoration first. */
+@container (min-width: 930px) and (max-height: 680px) {
+    .zen-page:has(.zen-heat) {
+        gap: calc(14 * var(--u));
+        padding-block: calc(14 * var(--u));
+    }
+    .zen-page:has(.zen-heat) .zen-heading {
+        margin-bottom: calc(7 * var(--u));
+    }
+    .zen-repo {
+        padding: calc(9 * var(--u)) calc(16 * var(--u));
+        row-gap: calc(3 * var(--u));
+    }
+    .zen-heat {
+        padding-block: calc(10 * var(--u));
+    }
+}
+
+@container (max-height: 360px) {
+    .zen-space,
+    .zen-sidebar-foot {
+        display: none;
+    }
+
+    .zen-pins {
+        margin-bottom: 8px;
+    }
+    .zen-tabs {
+        padding-bottom: 0;
+        border-bottom: 0;
+    }
+    .zen-weather {
+        padding-block: 4px;
+    }
+    .zen-page {
+        gap: 18px;
+        padding-block: 14px 18px;
+    }
+}
+
+/* Phones: the sidebar becomes a strip of pins and tabs under the address bar. */
+@container (max-width: 560px) {
+    .zen,
+    .zen.is-bare {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: 40px auto minmax(0, 1fr);
+    }
+
+    .zen-chrome {
+        gap: 4px;
+        padding-inline: 10px 8px;
+    }
+
+    .zen-sidebar-toggle,
+    .zen-download,
+    .zen-menu,
+    .zen-star {
+        display: none;
+    }
+
+    .zen-address {
+        margin-inline: 6px 0;
+        padding-inline: 10px;
+        gap: 8px;
+    }
+
+    .zen-sidebar,
+    .zen.is-bare .zen-sidebar {
+        visibility: visible;
+        flex-direction: row;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+        padding: 0 8px 8px;
+        overflow: visible;
+    }
+
+    .zen-weather {
+        position: absolute;
+        inset: auto 0 0;
+        display: flex;
+        justify-content: center;
+        gap: 7px;
+        height: 28px;
+        padding: 0;
+    }
+    .zen-thermometer {
+        width: 15px;
+    }
+
+    .zen-pins {
+        display: flex;
+        flex: none;
+        gap: 6px;
+    }
+    .zen-pin {
+        width: 40px;
+        height: 36px;
+    }
+
+    .zen-space,
+    .zen-sidebar-foot {
+        display: none;
+    }
+
+    .zen-tabs {
+        flex: 1;
+        flex-direction: row;
+        gap: 4px;
+        min-width: 0;
+        padding: 0 0 0 6px;
+        border-bottom: 0;
+        border-left: 2px solid rgb(255 255 255 / 0.06);
+    }
+
+    .zen-tabs li {
+        flex: 1 1 auto;
+        min-width: 0;
+    }
+
+    .zen-tab {
+        justify-content: center;
+        height: 36px;
+        padding-inline: 8px;
+        gap: 6px;
+        font-size: 13px;
+    }
+
+    .zen-tab span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .zen-panel,
+    .zen.is-bare .zen-panel {
+        margin: 0 6px 28px;
+    }
+
+    .zen-page {
+        width: calc(100% - 28px);
+        padding-block: 16px 20px;
+        gap: 22px;
+    }
+    .zen-blog {
+        padding-top: 24px;
+    }
+    .zen-project {
+        padding: 14px;
+    }
+    .zen-card {
+        padding-inline: 14px;
+    }
+    .zen-groups {
+        padding: 14px;
+    }
+    .zen-job {
+        padding-block: 16px;
+    }
+    .zen-job-title {
+        padding-left: 0;
+    }
+    .zen-job .zen-points {
+        padding-left: 1.1em;
+    }
+}
+
+/* 320–420px: the three tabs drop their icons so all five destinations fit without scrolling. */
+@container (max-width: 420px) {
+    .zen-tab {
+        padding-inline: 4px;
+        font-size: 12.5px;
+    }
+    .zen-tab .zen-crop {
+        display: none;
+    }
+}
+
+@container (max-width: 400px) {
+    .zen-lights {
+        display: none;
+    }
+    .zen-history {
+        gap: 4px;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .zen-chrome-button.is-loading .zen-crop {
+        animation: none;
+        opacity: 0.6;
+    }
+}

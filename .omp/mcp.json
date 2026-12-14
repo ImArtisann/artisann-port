@@ -3,8 +3,8 @@
     "mcpServers": {
         "hugeicons": {
             "type": "stdio",
-            "command": "bunx",
-            "args": ["-y", "@hugeicons/mcp-server@0.2.2"]
+            "command": "pnpm",
+            "args": ["dlx", "@hugeicons/mcp-server@0.2.2"]
         }
     }
 }

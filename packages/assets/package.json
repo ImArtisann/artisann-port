@@ -9,21 +9,24 @@
         "./urls": "./src/urls.ts"
     },
     "scripts": {
-        "build": "bun run scripts/generate-manifest.ts",
-        "generate": "bun run scripts/generate-manifest.ts",
-        "verify": "bun run scripts/generate-manifest.ts --check",
-        "upload": "bun run generate && bun run scripts/upload.ts",
-        "upload:plan": "bun run scripts/upload.ts --plan",
+        "build": "node scripts/generate-manifest.ts",
+        "generate": "node scripts/generate-manifest.ts",
+        "verify": "node scripts/generate-manifest.ts --check",
+        "import:sprites": "node scripts/import-sprites.ts",
+        "upload": "pnpm run generate && node --env-file-if-exists=.env scripts/upload.ts",
+        "upload:plan": "node --env-file-if-exists=.env scripts/upload.ts --plan",
         "deploy": "alchemy deploy",
         "destroy": "alchemy destroy"
     },
     "devDependencies": {
         "@alchemy.run/cloudflare": "catalog:",
         "@artisann-port/typescript-config": "workspace:*",
-        "@types/bun": "catalog:",
+        "@effect/platform-node": "catalog:",
+        "@types/node": "catalog:",
         "alchemy": "catalog:",
         "aws4fetch": "catalog:",
         "effect": "catalog:",
-        "image-size": "catalog:"
+        "image-size": "catalog:",
+        "sharp": "catalog:"
     }
 }

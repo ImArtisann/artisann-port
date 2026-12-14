@@ -2,13 +2,13 @@
 <html class="dark">
     <head>
         <meta charset="UTF-8" />
-        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
         <title>Artisann | Developer &amp; Automation Architect</title>
         <link rel="canonical" href="https://www.artisann.dev/" />
         <meta property="og:url" content="https://www.artisann.dev/" />
         <meta
             name="description"
-            content="Artisann — a developer and automation architect in Dallas. Projects, open source, and a little about me."
+            content="Explore Jake’s pixel-art studio in Dallas. Browse projects, see what’s playing, meet Milo and Luna, or pin a visitor note."
         />
         <meta property="og:type" content="website" />
         <meta property="og:site_name" content="Artisann" />
@@ -36,27 +36,20 @@
             name="twitter:image:alt"
             content="Artisann — developer and automation architect in Dallas, with two pixel-art cats on a dark background."
         />
-        <meta name="theme-color" content="#111214" />
+        <meta name="theme-color" content="#201f31" />
         <link rel="icon" href="/favicon.ico" sizes="any" />
         <script
             defer
             src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit"
         ></script>
         <!--traks-->
-        <script>
-            try {
-                const dark = localStorage.getItem("theme") !== "light";
-                document.documentElement.classList.toggle("dark", dark);
-                document
-                    .querySelector('meta[name="theme-color"]')
-                    ?.setAttribute("content", dark ? "#111214" : "#F5F6F7");
-            } catch {}
-        </script>
-        <!--note-styles-->
         <link rel="stylesheet" href="/src/styles.css" />
     </head>
     <body>
         <!--app-html-->
+        <noscript
+            >Turn on JavaScript to explore Jake’s studio, or email hello@artisann.dev.</noscript
+        >
         <script type="module" src="/src/main.ts"></script>
     </body>
 </html>

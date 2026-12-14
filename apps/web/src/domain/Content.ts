@@ -2,40 +2,14 @@ import { SiteContent } from "@artisann-port/portfolio-domain/content";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-export const ProjectKind = Schema.Literals(["apps", "openSource"]);
-
-export type ProjectKind = typeof ProjectKind.Type;
-
 /** A `PublishedContent` state: the site's content and the revision that published it. */
 export const PublishedState = Schema.Struct({ content: SiteContent, revision: Schema.Finite });
 
 export type PublishedState = typeof PublishedState.Type;
 
-/** Content as one source delivered it, with the time it arrived. */
-export interface ContentReading {
-    readonly content: SiteContent;
-    readonly receivedAt: number;
-}
-
 /** Both content transports carry the authority's monotonic `updatedAt`. */
 export const isOlderContent = (current: SiteContent, next: SiteContent): boolean =>
     current.updatedAt !== null && (next.updatedAt === null || next.updatedAt < current.updatedAt);
-
-/**
- * The content the page shows: the content it was rendered with, replaced by each reading in the
- * order it arrived unless that reading is older. An equal `updatedAt` is the authority's latest
- * word, so it applies.
- */
-export const currentContent = (
-    initial: SiteContent,
-    readings: ReadonlyArray<ContentReading>,
-): SiteContent =>
-    readings
-        .toSorted((first, second) => first.receivedAt - second.receivedAt)
-        .reduce(
-            (current, { content }) => (isOlderContent(current, content) ? current : content),
-            initial,
-        );
 
 /**
  * One read of a polled source: content older than the newest it delivered so far is replaced by

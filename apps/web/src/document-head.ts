@@ -7,8 +7,6 @@ export interface DocumentHeadSettings {
     readonly traksSiteKey: string;
     /** `PUBLIC_ASSETS_HOST`, a host or an origin; empty means the default assets host. */
     readonly assetsHost: string;
-    /** The notes' own stylesheet, written inline so the first paint has it. */
-    readonly noteStyles: string;
 }
 
 const escapeCharacter = (character: string) => {
@@ -32,9 +30,8 @@ const SOCIAL_ASSET = requireAssetPath("opengraph/site.png");
 
 /**
  * Fills `index.html`'s build-time parts: the social image on the configured assets host, Traks'
- * queue stub and script when the build has a site key, and the notes' styles. The rest of the
- * head is static there because a crawler reads it without running the page, and Turnstile
- * finds its own static script tag.
+ * queue stub and script when the build has a site key. The other tags are static so crawlers
+ * can read them and Turnstile can find its script.
  */
 export const fillDocumentHead = (html: string, settings: DocumentHeadSettings): string => {
     const socialImage = assetUrl(
@@ -56,6 +53,5 @@ export const fillDocumentHead = (html: string, settings: DocumentHeadSettings): 
         .replaceAll("__SOCIAL_IMAGE__", escape(socialImage))
         .replaceAll("__SOCIAL_IMAGE_WIDTH__", String(width))
         .replaceAll("__SOCIAL_IMAGE_HEIGHT__", String(height))
-        .replace("<!--traks-->", () => traks)
-        .replace("<!--note-styles-->", () => `<style>${settings.noteStyles}</style>`);
+        .replace("<!--traks-->", () => traks);
 };

@@ -1,0 +1,194 @@
+.cat-view {
+    position: absolute;
+    inset: 0;
+    background-color: #ede4d9;
+    user-select: none;
+    -webkit-user-select: none;
+    overflow: clip;
+}
+.pet-floor,
+.cat-view img {
+    pointer-events: none;
+}
+.pet-floor {
+    position: absolute;
+    inset: 15% 0 0;
+    background-size: max(260vw, 380dvh) max(223vw, 326dvh);
+    background-position: 50% 71%;
+    border-top: 2.5dvh solid #fff9ef;
+    box-shadow: inset 0 2dvh 4dvh #65351747;
+}
+.chair-foot {
+    width: 80vmin;
+    right: calc(50% + 23vmin);
+    bottom: 62%;
+}
+.desk-foot {
+    width: 225vmin;
+    left: calc(50% - 130vmin);
+    bottom: 73%;
+}
+.cat-view img {
+    filter: drop-shadow(0 1vmin 0.7vmin #502f224a);
+}
+@media (max-aspect-ratio: 4/5) {
+    .cat-view .chair-foot {
+        right: calc(100% - 30vmin);
+        bottom: 77%;
+    }
+    .cat-view .desk-foot {
+        left: calc(100% - 208vmin);
+        bottom: 79%;
+    }
+}
+.perched {
+    background-color: #a7b1be;
+}
+.perched .pet-floor {
+    inset: 33% -6% -8%;
+    border: 0;
+    background-size: 174% 209%;
+    background-position: 93% 0;
+    image-rendering: pixelated;
+    box-shadow: none;
+}
+.pet {
+    --side: 0;
+    --frame: 0;
+    --reach: 68%;
+    display: block;
+    position: absolute;
+    top: 55%;
+    left: 50%;
+    translate: -50% -50%;
+    font-size: min(1.37vw, 0.86dvh);
+    touch-action: none;
+    cursor: none;
+    -webkit-tap-highlight-color: transparent;
+}
+.pet[data-sleeping] {
+    --reach: 50%;
+    font-size: min(1.4vw, 1.23dvh);
+    top: 61%;
+}
+.pet[data-pair] {
+    --reach: calc(31% + var(--side) * 35%);
+    font-size: min(1.06vw, 1.07dvh);
+}
+.pet[data-pose="Luna-belly"] {
+    --reach: 57%;
+    font-size: min(1.46vw, 0.81dvh);
+}
+.pet::before {
+    content: "";
+    position: absolute;
+    inset: 87% -9% -5%;
+    background: radial-gradient(ellipse, #3d212994, #41232e38 55%, transparent 71%);
+}
+.pet[data-pose="Luna-belly"]::before {
+    inset: 4% -4% -5% -10%;
+}
+.pet .fur,
+.stroke,
+.purr {
+    position: absolute;
+    pointer-events: none;
+    image-rendering: pixelated;
+    background-repeat: no-repeat;
+}
+.fur {
+    width: 96em;
+    height: 96em;
+    top: 50%;
+    left: 50%;
+    translate: -50% -50%;
+    background-size: 500% 1100%;
+    background-position: calc(var(--frame) * 25%) calc((var(--row) + var(--side)) * 10%);
+    filter: drop-shadow(0.5em 1.2em 0.4em #36233140);
+}
+.stroke,
+.purr {
+    background-image: var(--hand);
+    background-size: 300% 100%;
+    width: clamp(50px, 15em, 120px);
+    aspect-ratio: 1;
+    filter: drop-shadow(0 0.5em 0.2em #4f28334a);
+}
+.stroke {
+    left: var(--paw-x, var(--reach));
+    top: var(--paw-y, 12%);
+    translate: -12% -38%;
+}
+.pet[data-pose="Luna-belly"] .stroke {
+    top: var(--paw-y, 52%);
+}
+.pet[data-pose="Milo-Luna-cuddle"] .stroke {
+    top: var(--paw-y, calc(15% + var(--side) * 28%));
+}
+.purr {
+    visibility: hidden;
+    top: 3%;
+    left: var(--reach);
+    translate: -50% -76%;
+    background-position: 100% 0;
+}
+.pet.purring .purr {
+    visibility: visible;
+}
+.pet.purring .stroke {
+    background-position: 50% 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+    .pet:not(:hover, :focus-visible, .purring) .stroke {
+        animation: invite 3.4s ease-in-out infinite;
+    }
+    .pet.purring .stroke {
+        animation: scritch 310ms ease-in-out infinite alternate;
+    }
+    .pet.purring .purr {
+        animation: happy 540ms ease-out both;
+    }
+    .pet[data-sleeping] .fur {
+        animation: breathing 3.6s ease-in-out infinite;
+        transform-origin: 50% 66%;
+    }
+    .pet[data-pose$="-walk"] .fur {
+        animation: approach 420ms ease-out;
+        transform-origin: 50% 80%;
+    }
+}
+@keyframes invite {
+    45%,
+    62% {
+        transform: translate(-1em, 0.7em) rotate(-8deg);
+    }
+}
+@keyframes scritch {
+    to {
+        transform: translate(0.9em, 0.6em) rotate(8deg);
+    }
+}
+@keyframes happy {
+    from {
+        transform: scale(0.4);
+        opacity: 0;
+    }
+    24%,
+    62% {
+        opacity: 1;
+    }
+    to {
+        transform: translateY(-6em);
+        opacity: 0;
+    }
+}
+@keyframes breathing {
+    50% {
+        transform: scaleY(1.025);
+    }
+}
+@keyframes approach {
+    from {
+        transform: scale(0.86);
+    }
+}

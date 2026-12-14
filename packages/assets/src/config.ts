@@ -19,7 +19,7 @@ export interface AssetEntry {
     readonly bytes: number;
 }
 
-/** Directory inside this package that `bun run generate` walks, recursively. */
+/** Directory inside this package that `pnpm run generate` walks, recursively. */
 export const ASSET_SOURCE_DIRECTORY = "images";
 
 /**

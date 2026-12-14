@@ -30,7 +30,7 @@ const ignorePatterns = [
     "packages/backend/.agents/**",
     "packages/backend/.claude/**",
     "packages/backend/skills-lock.json",
-    "bun.lock",
+    "pnpm-lock.yaml",
     "tools/oxlint/**",
     ".agent/**",
     ".agents/**",
@@ -62,14 +62,14 @@ export default defineConfig({
     run: {
         tasks: {
             "dev:all": {
-                command: "bun run --parallel dev:web discord",
+                command: 'concurrently --kill-others-on-fail "pnpm run dev:web" "pnpm run discord"',
                 cache: false,
             },
             "deploy:all": {
                 command: [
-                    "bun run deploy:presence --yes",
-                    "bun run deploy:website --yes",
-                    "bun run deploy:cats --yes",
+                    "pnpm run deploy:presence --yes",
+                    "pnpm run deploy:website --yes",
+                    "pnpm run deploy:cats --yes",
                 ],
                 cache: false,
             },

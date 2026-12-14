@@ -3,7 +3,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import { decodeDiscordPresence, findSongCandidate, presenceStatus } from "../src/activity.ts";
-import type { DiscordPresence } from "../src/activity.ts";
+import type { DiscordActivity, DiscordPresence } from "../src/activity.ts";
 import { mergePresence, withFreshness } from "../src/presence.ts";
 import type { PresenceSnapshot } from "../src/schema.ts";
 
@@ -221,5 +221,143 @@ describe("freshness window", () => {
 
         expect(snapshot.stale).toBe(true);
         expect(snapshot.song).toEqual(previous.song);
+    });
+});
+
+describe("track timing and history", () => {
+    const listening = (
+        url: string,
+        timestamps: DiscordActivity["timestamps"],
+        paused = false,
+    ): DiscordPresence => ({
+        status: "online",
+        activities: [
+            {
+                name: "YouTube Music",
+                type: 2,
+                details: "Song",
+                state: "Artist",
+                details_url: url,
+                timestamps,
+                assets: paused ? { small_text: "Paused" } : null,
+            },
+        ],
+    });
+
+    const start = Date.parse("2026-09-08T02:58:00.000Z");
+    const end = Date.parse("2026-09-08T03:02:00.000Z");
+    const url = "https://music.youtube.com/watch?v=timed";
+
+    it("carries Discord's raw Gateway timestamps into the playing snapshot", async () => {
+        const presence = await Effect.runPromise(
+            decodeDiscordPresence({
+                user: { id: "200000000000000002" },
+                status: "online",
+                client_status: { desktop: "online" },
+                activities: [
+                    {
+                        name: "YouTube Music",
+                        type: 2,
+                        details: "Song",
+                        state: "Artist",
+                        details_url: url,
+                        timestamps: { start, end },
+                    },
+                ],
+            }),
+        );
+
+        const snapshot = mergePresence(Option.none(), presence, observedAt);
+
+        expect(snapshot).toMatchObject({ playback: "playing", startedAt: start, endsAt: end });
+        expect(snapshot.pausedAt).toBeUndefined();
+    });
+
+    it("never invents timing: seconds values, inverted ends, and missing stamps are dropped", () => {
+        const seconds = mergePresence(
+            Option.none(),
+            listening(url, { start: start / 1000 }),
+            observedAt,
+        );
+
+        expect(seconds.startedAt).toBeUndefined();
+
+        const inverted = mergePresence(
+            Option.none(),
+            listening(url, { start, end: start }),
+            observedAt,
+        );
+
+        expect(inverted.startedAt).toBe(start);
+        expect(inverted.endsAt).toBeUndefined();
+
+        const missing = mergePresence(Option.none(), listening(url, null), observedAt);
+        expect(Object.keys(missing)).not.toContain("startedAt");
+        expect(Object.keys(missing)).not.toContain("endsAt");
+        expect(Object.keys(missing)).not.toContain("pausedAt");
+    });
+
+    it("retains the playing timestamps on pause and keeps the first observed pause time", () => {
+        const playing = mergePresence(Option.none(), listening(url, { start, end }), observedAt);
+        const pausedAt = new Date(observedAt.getTime() + 5_000);
+        const paused = mergePresence(Option.some(playing), listening(url, null, true), pausedAt);
+
+        expect(paused).toMatchObject({
+            playback: "paused",
+            startedAt: start,
+            endsAt: end,
+            pausedAt: pausedAt.getTime(),
+        });
+
+        const later = mergePresence(
+            Option.some(paused),
+            listening(url, null, true),
+            new Date(end + 60_000),
+        );
+
+        expect(later.pausedAt).toBe(pausedAt.getTime());
+        expect(later.startedAt).toBe(start);
+    });
+
+    it("drops timing when music stops and records the previous track in history", () => {
+        const playing = mergePresence(
+            Option.some(previous),
+            listening(url, { start, end }),
+            observedAt,
+        );
+
+        expect(playing.history).toEqual([previous.song]);
+
+        const stopped = mergePresence(
+            Option.some(playing),
+            { status: "online", activities: [] },
+            observedAt,
+        );
+
+        expect(stopped).toEqual({
+            status: "online",
+            song: playing.song,
+            playback: "last-played",
+            updatedAt: observedAt.toISOString(),
+            stale: false,
+            history: [previous.song],
+        });
+    });
+
+    it("drops timing but keeps history once the snapshot is stale", () => {
+        const playing = mergePresence(
+            Option.some(previous),
+            listening(url, { start, end }),
+            observedAt,
+        );
+
+        expect(withFreshness(playing, new Date("2026-09-08T03:02:31.000Z"))).toEqual({
+            status: null,
+            song: playing.song,
+            playback: "last-played",
+            updatedAt: observedAt.toISOString(),
+            stale: true,
+            history: [previous.song],
+        });
     });
 });

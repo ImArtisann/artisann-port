@@ -1,204 +1,446 @@
-@import "tailwindcss";
-@import "@fontsource-variable/geist";
-@source "./**/*.ts";
-
-@custom-variant dark (&:is(.dark *));
-
-@theme inline {
-    --color-note: var(--note);
-    --color-note-foreground: var(--note-foreground);
-    --color-note-muted-foreground: var(--note-muted-foreground);
-    --color-note-fold: var(--note-fold);
-    --font-heading: var(--font-sans);
-    --color-ring: var(--ring);
-    --color-input: var(--input);
-    --color-border: var(--border);
-    --color-destructive: var(--destructive);
-    --color-accent-foreground: var(--accent-foreground);
-    --color-accent: var(--accent);
-    --color-muted-foreground: var(--muted-foreground);
-    --color-muted: var(--muted);
-    --color-secondary-foreground: var(--secondary-foreground);
-    --color-secondary: var(--secondary);
-    --color-primary-foreground: var(--primary-foreground);
-    --color-primary: var(--primary);
-    --color-popover-foreground: var(--popover-foreground);
-    --color-popover: var(--popover);
-    --color-card-foreground: var(--card-foreground);
-    --color-card: var(--card);
-    --color-foreground: var(--foreground);
-    --color-background: var(--background);
-    --radius-sm: calc(var(--radius) * 0.6);
-    --radius-md: calc(var(--radius) * 0.8);
-    --radius-lg: var(--radius);
-    --radius-xl: 0.75rem;
-    --font-sans: "Geist Variable", sans-serif;
-}
+@import "@fontsource/pixelify-sans/latin-500.css";
+@import "@fontsource/pixelify-sans/latin-600.css";
+@import "@fontsource/caveat/latin-600.css";
 
 :root {
-    color-scheme: light;
-    --note: #f0f0eb;
-    --note-foreground: #202328;
-    --note-muted-foreground: #5d626b;
-    --note-fold: #d7d9d3;
-    --background: #f5f6f7;
-    --foreground: #202328;
-    --card: #ffffff;
-    --card-foreground: #202328;
-    --popover: #ffffff;
-    --popover-foreground: #202328;
-    --primary: #30353c;
-    --primary-foreground: #ffffff;
-    --secondary: #e5e7eb;
-    --secondary-foreground: #30353c;
-    --muted: #e5e7eb;
-    --muted-foreground: #5d626b;
-    --accent: #e5e7eb;
-    --accent-foreground: #202328;
-    --destructive: oklch(0.577 0.245 27.325);
-    --border: #cdd1d7;
-    --input: #cdd1d7;
-    --ring: #5d626b;
-    --radius: 0.625rem;
+    --ink: #232136;
+    --cream: #ffeec7;
+    --mint: #96f2d7;
+    --pixel: "Pixelify Sans", ui-monospace, monospace;
+    --gutter: clamp(14px, 2.4vmin, 32px);
+    --left: max(var(--gutter), env(safe-area-inset-left));
+    --right: max(var(--gutter), env(safe-area-inset-right));
+    --top: max(var(--gutter), env(safe-area-inset-top));
+    --bottom: max(var(--gutter), env(safe-area-inset-bottom));
+    font: 500 18px/1.35 var(--pixel);
+    color: var(--cream);
+    background: #201f31;
+    -webkit-text-size-adjust: 100%;
 }
-
-.dark {
-    color-scheme: dark;
-    --note: #292c31;
-    --note-foreground: #f4f5f6;
-    --note-muted-foreground: #bbc0c7;
-    --note-fold: #41464e;
-    --background: #111214;
-    --foreground: #f4f5f6;
-    --card: #1b1d20;
-    --card-foreground: #f4f5f6;
-    --popover: #1b1d20;
-    --popover-foreground: #f4f5f6;
-    --primary: #eceef1;
-    --primary-foreground: #1b1d20;
-    --secondary: #292c31;
-    --secondary-foreground: #eceef1;
-    --muted: #292c31;
-    --muted-foreground: #b0b4bb;
-    --accent: #292c31;
-    --accent-foreground: #f4f5f6;
-    --destructive: oklch(0.704 0.191 22.216);
-    --border: #363a40;
-    --input: #363a40;
-    --ring: #b0b4bb;
+* {
+    box-sizing: border-box;
 }
-
-@layer base {
-    * {
-        @apply border-border outline-ring/50;
+body,
+h1,
+h2,
+h3,
+h4,
+p {
+    margin: 0;
+}
+button {
+    background: none;
+    border: 0;
+    padding: 0;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+}
+button:disabled {
+    cursor: default;
+}
+button,
+summary {
+    touch-action: manipulation;
+}
+a {
+    color: inherit;
+    text-underline-offset: 0.18em;
+}
+:focus-visible {
+    outline: 3px solid var(--mint);
+    outline-offset: 3px;
+}
+::selection {
+    background: var(--mint);
+    color: var(--ink);
+}
+[hidden] {
+    display: none !important;
+}
+.sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+    overflow: hidden;
+    white-space: nowrap;
+}
+.studio {
+    position: relative;
+    width: 100%;
+    height: 100dvh;
+    overflow: hidden;
+}
+studio-scene,
+.viewport,
+.world {
+    position: absolute;
+    inset: 0;
+    display: block;
+}
+studio-scene {
+    isolation: isolate;
+    user-select: none;
+    -webkit-user-select: none;
+}
+.viewport {
+    touch-action: none;
+    overflow: clip;
+    cursor: grab;
+}
+.viewport.dragging,
+.viewport.dragging * {
+    cursor: grabbing;
+}
+.world {
+    --turn: 0deg;
+    --elevation: 30deg;
+    right: auto;
+    bottom: auto;
+    transform-origin: 0 0;
+}
+.room,
+.residents {
+    pointer-events: none;
+}
+.room,
+.room > *,
+.resident {
+    position: absolute;
+    top: 0;
+    left: 0;
+    transform-origin: 0 0;
+}
+.room {
+    --tilt: calc(90deg - var(--elevation));
+    --billboard: rotateZ(calc(45deg - var(--turn))) scale3d(0.707107, 0.707107, 0.866025)
+        rotateX(calc(-1 * var(--tilt)));
+    --sin: sin(calc(var(--turn) - 45deg));
+    --cos: cos(calc(var(--turn) - 45deg));
+    --reverse: max(0, -1 * cos(var(--turn)));
+    --projection: translate(746px, 643.5px) scale(var(--room-fit, 1)) rotateX(var(--tilt))
+        rotateZ(calc(var(--turn) - 45deg)) scale3d(1.414214, 1.414214, 1.154701)
+        translate3d(358px, -350px, calc(210px * var(--reverse) * var(--reverse) - 250.5px));
+}
+.world :is(canvas, .resident) {
+    --base: translate(-50%, calc(-50% - var(--foot, 0px)));
+}
+.world img {
+    image-rendering: pixelated;
+}
+.world canvas:not([data-pose]) {
+    visibility: hidden;
+}
+.plane {
+    background-repeat: no-repeat;
+}
+.resident {
+    width: max-content;
+}
+.cat-name {
+    display: none;
+    position: absolute;
+    bottom: 87%;
+    left: 50%;
+    width: 132px;
+    height: 63px;
+    padding-top: 12px;
+    background-size: 100% 100%;
+    image-rendering: pixelated;
+    color: var(--mint);
+    text-align: center;
+    font-size: 19px;
+    transform-origin: bottom center;
+    transform: translateX(-50%) scale(calc(1 / var(--scale, 1)));
+}
+.cat:focus-visible + .cat-name {
+    display: block;
+}
+.cat {
+    display: block;
+    pointer-events: auto;
+    touch-action: none;
+    cursor: pointer;
+    filter: drop-shadow(1px 5px 2px #4c2e324f);
+}
+@media (pointer: coarse), (max-width: 800px) {
+    .cat {
+        box-sizing: content-box;
+        border: max(0px, calc(24px / var(--scale, 1) - 19px)) solid transparent;
     }
-    body {
-        @apply bg-background text-foreground;
+}
+.cat:focus-visible,
+.cat:active {
+    filter: brightness(1.16) drop-shadow(0 3px 3px #49301cb3);
+}
+.chair {
+    filter: drop-shadow(2px 5px 3px #281a3052);
+}
+.album {
+    position: absolute;
+    left: 12px;
+    top: 17px;
+    width: 27px;
+    height: 34px;
+    pointer-events: none;
+}
+.world :is(.target, .face) {
+    touch-action: none;
+    pointer-events: auto;
+    cursor: pointer;
+}
+.world .plane.lit {
+    filter: brightness(1.22) saturate(1.16);
+}
+.world .wall-art.lit {
+    box-shadow: inset 0 0 0 4px var(--mint);
+    background-color: #96f2d722;
+}
+.world .plane:is(:focus-visible, :active) {
+    box-shadow: inset 0 0 0 4px var(--mint);
+}
+.world .fixture.lit {
+    filter: brightness(1.25);
+}
+@media (prefers-reduced-motion: no-preference) {
+    .working-hand[data-pose="Jake-keys"] {
+        animation: keystroke 2.8s steps(2, end) infinite;
+    }
+    .working-hand[data-pose="Jake-mouse"] {
+        animation: mouse-drift 5.6s ease-in-out infinite;
+    }
+    studio-scene[inert] .working-hand {
+        animation-play-state: paused;
+    }
+    .cat-name {
+        animation: name-in 130ms ease-out;
+    }
+    .world :is(.target, .face, .cat) {
+        transition:
+            filter 120ms,
+            box-shadow 120ms,
+            background-color 120ms;
+    }
+    .directory summary::after {
+        transition: transform 150ms;
     }
 }
-
-@keyframes portfolio-slide {
+@keyframes keystroke {
+    0%,
+    8%,
+    22%,
+    35%,
+    50%,
+    82%,
+    96% {
+        translate: 0 0;
+    }
+    4%,
+    16%,
+    28%,
+    40%,
+    89% {
+        translate: 0 -3px;
+    }
+}
+@keyframes mouse-drift {
+    0%,
+    30%,
+    64%,
+    100% {
+        translate: 0 0;
+    }
+    37%,
+    53% {
+        translate: 3px -1px;
+    }
+    44% {
+        translate: 2px -2px;
+    }
+}
+@keyframes name-in {
     from {
         opacity: 0;
-        transform: translateX(var(--slide-from, 20px));
-    }
-    to {
-        opacity: 1;
-        transform: translateX(0);
+        translate: 0 4px;
     }
 }
-.portfolio-slide {
-    animation: portfolio-slide 250ms ease-out;
+.directory,
+.turn-controls,
+.zoom-controls,
+.pan-controls {
+    position: absolute;
+    z-index: 3;
 }
-
-/*
- * Typography transferred from the Pencil frames (mobile 390 / desktop 1440).
- * Each role carries the reference line box in px so DOM geometry matches the design.
- * Constant across both families: caption 14/19.6 (cards, widgets), image-caption 14/18
- * (media placeholder labels), title 20/26 (card titles), project 24/31, display 32/35.
- * Split families (mobile -> lg): aside 14/19.6 -> 13/18.2 (sidebar + footer only),
- * label 16/24 -> 14/21, subheading 20/26 -> 16/20.8, heading 20/26 -> 18/23.4,
- * wordmark 22/26 -> 24/29.
- * The mobile values live in the theme; the desktop values are re-declared once at the
- * shared `lg` breakpoint, so `text-caption` and friends stay single, honest utilities.
- */
-@theme {
-    --text-caption: 0.875rem;
-    --text-caption--line-height: 1.225rem;
-    --text-aside: 0.875rem;
-    --text-aside--line-height: 1.225rem;
-    --text-image-caption: 0.875rem;
-    --text-image-caption--line-height: 1.125rem;
-    --text-label: 1rem;
-    --text-label--line-height: 1.5rem;
-    --text-subheading: 1.25rem;
-    --text-subheading--line-height: 1.625rem;
-    --text-heading: 1.25rem;
-    --text-heading--line-height: 1.625rem;
-    --text-wordmark: 1.375rem;
-    --text-wordmark--line-height: 1.625rem;
-    --text-title: 1.25rem;
-    --text-title--line-height: 1.625rem;
-    --text-project: 1.5rem;
-    --text-project--line-height: 1.9375rem;
-    --text-display: 2rem;
-    --text-display--line-height: 2.1875rem;
+.directory {
+    right: var(--right);
+    top: var(--top);
 }
-
-@layer base {
-    /* 64rem is the shared `lg` breakpoint: the desktop half of the type scale. */
-    @media (width >= 64rem) {
-        :root {
-            --text-aside: 0.8125rem;
-            --text-aside--line-height: 1.1375rem;
-            --text-label: 0.875rem;
-            --text-label--line-height: 1.3125rem;
-            --text-subheading: 1rem;
-            --text-subheading--line-height: 1.3rem;
-            --text-heading: 1.125rem;
-            --text-heading--line-height: 1.4375rem;
-            --text-wordmark: 1.5rem;
-            --text-wordmark--line-height: 1.8125rem;
-        }
+.directory summary,
+.back,
+.turn-controls,
+.zoom-controls,
+.directory nav {
+    background: var(--ink);
+    color: var(--cream);
+    border: 2px solid #9892ac;
+    border-radius: 6px;
+    box-shadow: 0 3px 6px #10101b40;
+}
+.directory summary,
+.back {
+    direction: ltr;
+    font: 600 18px/1.2 var(--pixel);
+    cursor: pointer;
+    padding: 10px 16px;
+    min-height: 46px;
+}
+.directory summary {
+    list-style: none;
+}
+.directory summary::-webkit-details-marker {
+    display: none;
+}
+.directory summary::after {
+    content: "";
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    margin: 0 0 4px 13px;
+    border: solid var(--mint);
+    border-width: 0 3px 3px 0;
+    transform: rotate(45deg);
+}
+.directory[open] summary::after {
+    transform: rotate(225deg);
+    margin-bottom: 0;
+}
+.directory nav {
+    position: absolute;
+    top: calc(100% + 8px);
+    right: 0;
+    width: 218px;
+    max-height: calc(100dvh - 96px);
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding: 7px;
+}
+.directory nav button {
+    display: block;
+    text-align: left;
+    padding: 9px 12px;
+    width: 100%;
+    min-height: 44px;
+}
+.turn-controls,
+.zoom-controls {
+    bottom: var(--bottom);
+    right: var(--right);
+    display: flex;
+}
+.turn-controls {
+    right: calc(var(--right) + 170px);
+}
+.turn-controls button {
+    width: 85px;
+    height: 44px;
+    font-size: 16px;
+    touch-action: none;
+}
+.turn-controls button + button {
+    border-left: 1px solid #56516f;
+}
+.zoom-controls button {
+    width: 46px;
+    height: 44px;
+    font-size: 25px;
+}
+.zoom-controls [data-camera="Home"] {
+    width: 63px;
+    font-size: 16px;
+    border-inline: 1px solid #56516f;
+}
+.pan-controls {
+    left: var(--left);
+    bottom: var(--bottom);
+    display: none;
+    grid-template-columns: repeat(3, 44px);
+    touch-action: none;
+}
+.pan-controls button {
+    width: 44px;
+    height: 44px;
+    touch-action: none;
+    -webkit-touch-callout: none;
+}
+.pan-controls button:first-child {
+    grid-column: 2 / 4;
+}
+.pan-controls span {
+    display: block;
+    width: 100%;
+    height: 100%;
+    background-size: 1124px 344px;
+    background-position: -800px -276px;
+    image-rendering: pixelated;
+    pointer-events: none;
+}
+[data-camera="ArrowUp"] span {
+    background-position: -800px -228px;
+}
+[data-camera="ArrowLeft"] span {
+    background-position: -752px -276px;
+}
+[data-camera="ArrowRight"] span {
+    background-position: -848px -276px;
+}
+.pan-controls button:active {
+    translate: 0 2px;
+    filter: brightness(0.82);
+}
+@media (hover: hover) {
+    .directory summary:hover,
+    .back:hover,
+    .turn-controls button:hover,
+    .zoom-controls button:hover,
+    .directory nav button:hover {
+        background-color: #38354f;
+        color: var(--mint);
     }
-
-    html {
-        scroll-behavior: smooth;
-        scroll-padding-top: 24px;
-        scrollbar-color: var(--muted-foreground) var(--background);
+    .viewport:not(.dragging) .cat:hover {
+        filter: brightness(1.15) drop-shadow(0 4px 3px #49301cb3);
     }
-    body {
-        min-height: 100svh;
-        font-family: var(--font-sans);
-        font-synthesis: none;
-        -webkit-font-smoothing: antialiased;
+    .viewport:not(.dragging) .cat:hover + .cat-name {
+        display: block;
     }
-    a {
-        text-underline-offset: 4px;
+}
+@media (pointer: coarse), (max-width: 800px) {
+    .turn-controls {
+        right: var(--right);
+        bottom: calc(var(--bottom) + 56px);
     }
-    a:hover {
-        text-decoration-line: underline;
+    .turn-controls button {
+        width: 77.5px;
+        font-size: 14px;
     }
-    :focus-visible {
-        outline: 2px solid var(--ring);
-        outline-offset: 4px;
+    .pan-controls {
+        display: grid;
     }
-    ::selection {
-        color: var(--background);
-        background: var(--foreground);
+    .directory summary,
+    .back {
+        font-size: 16px;
+        padding-inline: 12px;
     }
-    button:not(:disabled) {
-        cursor: pointer;
+}
+@media (max-width: 360px), (max-height: 430px) {
+    .zoom-controls button {
+        width: 40px;
     }
-    @media (prefers-reduced-motion: reduce) {
-        html {
-            scroll-behavior: auto;
-        }
-        *,
-        *::before,
-        *::after {
-            animation-duration: 0.01ms !important;
-            transition-duration: 0.01ms !important;
-        }
+    .zoom-controls [data-camera="Home"] {
+        width: 57px;
+    }
+    .turn-controls button {
+        width: 68.5px;
+        font-size: 13px;
     }
 }

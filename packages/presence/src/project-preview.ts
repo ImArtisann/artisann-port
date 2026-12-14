@@ -1,3 +1,4 @@
+import { readMetaElements } from "./html-rewriter.ts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -14,8 +15,7 @@ import { projectPreviewUrl } from "./projects.ts";
 /** The subset of Cloudflare's Cache API used by project previews; a miss is `None`. */
 export interface ProjectImageCache {
     match(request: Request): Promise<Option.Option<Pick<Response, "body" | "headers" | "status">>>;
-    // Bun adds constructor-only Response methods that standard clone results do not have.
-    put(request: Request, response: ReturnType<Response["clone"]>): Promise<void>;
+    put(request: Request, response: Response): Promise<void>;
 }
 
 class PreviewError extends Schema.TaggedError<PreviewError, { readonly brand: unique symbol }>()(
@@ -138,23 +138,17 @@ export const extractOpenGraphImage = Effect.fn("ProjectPreview.parseHtml")(funct
     let secureImage = Option.none<string>();
     yield* Effect.tryPromise({
         try: () =>
-            new HTMLRewriter()
-                .on("meta", {
-                    element(element) {
-                        const property = element.getAttribute("property")?.toLowerCase();
-                        const content = element.getAttribute("content")?.trim();
+            readMetaElements(html, (element) => {
+                const property = element.getAttribute("property")?.toLowerCase();
+                const content = element.getAttribute("content")?.trim();
 
-                        if (!content) return;
+                if (!content) return;
 
-                        if (property === "og:image" && Option.isNone(image))
-                            image = Option.some(content);
+                if (property === "og:image" && Option.isNone(image)) image = Option.some(content);
 
-                        if (property === "og:image:secure_url" && Option.isNone(secureImage))
-                            secureImage = Option.some(content);
-                    },
-                })
-                .transform(new Response(html))
-                .arrayBuffer(),
+                if (property === "og:image:secure_url" && Option.isNone(secureImage))
+                    secureImage = Option.some(content);
+            }),
         catch: () => new PreviewError({ message: "Could not parse project Open Graph metadata" }),
     });
     const result = Option.orElse(secureImage, () => image);

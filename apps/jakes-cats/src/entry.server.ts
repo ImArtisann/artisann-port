@@ -16,7 +16,7 @@ import { document } from "virtual:effect/ui/document";
 import type { PageStatus } from "#domain/PageStatus";
 import { App, type AppModel } from "./App.ts";
 import { classifyDocumentRequest } from "./document/DocumentRequest.ts";
-import { AppRoute, resolveAppUrl, routerUrl } from "./routes.ts";
+import { AppRoute, resolveAppUrl } from "./routes.ts";
 
 /**
  * Longer than the API client's own 15 second timeout, so a slow backend fails the page with a
@@ -129,7 +129,7 @@ const renderPage = Effect.fn("CatsPage.render")(function* (
     const rendered = yield* HtmlServer.renderToHtml(App, { route }, { budget: RENDER_BUDGET }).pipe(
         Effect.provide(
             Layer.merge(
-                Router.static({ routes: AppRoute, url: routerUrl(url.pathname, url.search) }),
+                Router.static({ routes: AppRoute, url: url.pathname + url.search }),
                 Layer.succeed(HttpClient.HttpClient, client),
             ),
         ),

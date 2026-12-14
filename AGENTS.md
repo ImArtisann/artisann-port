@@ -10,7 +10,8 @@ and rollout. Read it before changing either backend or the bot.
 
 ## Project overview
 
-Bun workspace (`apps/*`, `packages/*`) with catalog-pinned dependencies.
+pnpm workspace (`apps/*`, `packages/*`) with dependencies pinned in
+`pnpm-workspace.yaml`.
 
 | Path                        | Role                                                                                               |
 | --------------------------- | -------------------------------------------------------------------------------------------------- |
@@ -23,12 +24,12 @@ Bun workspace (`apps/*`, `packages/*`) with catalog-pinned dependencies.
 | `packages/assets`           | R2 bucket, content-addressed image manifest, upload tooling.                                       |
 | `packages/ui`               | Retained React/shadcn primitives. Neither frontend uses React.                                     |
 
-`bun run dev:web` defaults to the deployed API at
+`pnpm run dev:web` defaults to the deployed API at
 `https://presence.artisann.dev`. It starts no local Portfolio storage emulator.
-`bun run dev` also starts Discord. Bot commands and authenticated photo requests
-can mutate production. `bun run dev:cats` is not isolated either: its by-name R2
-binding and configured Portfolio photo owner can address production resources.
-Never use these defaults for mutation smoke tests.
+`pnpm run dev` also starts Discord. Bot commands and authenticated photo
+requests can mutate production. `pnpm run dev:cats` is not isolated either: its
+by-name R2 binding and configured Portfolio photo owner can address production
+resources. Never use these defaults for mutation smoke tests.
 
 ## Architecture and data flow
 
@@ -165,7 +166,7 @@ explicit.
   Other stacks bind the bucket by name. They must not provision its lifecycle.
 - `stacks/github.ts` owns repository settings, the zone-scoped deployment token,
   and workflow secrets. Re-running the separately approved
-  `bun run deploy:github` applies stored secret or policy changes.
+  `pnpm run deploy:github` applies stored secret or policy changes.
 
 Coolify deploys the bot separately. Root `deploy` does not deploy the bot or run
 either migration. Never append `--help` or `--dry-run` to root `deploy`. Use the
@@ -173,50 +174,50 @@ stack-specific scripts for approved previews.
 
 ## Key directories
 
-| Path                              | Purpose                                                                                                              |
-| --------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `apps/web/src`                    | Effect UI portfolio: `PortfolioPage.ts`, feature folders, `queries/`, `domain/`, entries, and the `worker.ts` proxy. |
-| `apps/web/src/lib`                | Typed HTTP client, native presence stream, build-time content, shuffle helpers.                                      |
-| `apps/discord/src`                | Bot configuration, commands, CMS, notes, photos, presence, and HTTP clients.                                         |
-| `apps/jakes-cats/src`             | Effect UI `App.ts`, `routes.ts`, `pages/`, feature folders, `queries/`, `domain/` contracts, and entries.            |
-| `apps/jakes-cats/src/server`      | Effect services, HTTP routes, migration, storage projections, and backend Worker.                                    |
-| `packages/portfolio-domain/src`   | Pure Portfolio model, content schema, public API, content, notes, and photo operations.                              |
-| `packages/cats-domain/src`        | Pure Cats model, public counts API, and privileged internal commands.                                                |
-| `packages/presence/src`           | Browser-safe contracts, native class host, PortfolioBackend, services, and migration adapters.                       |
-| `packages/assets`                 | Manifest, `images/`, and R2 upload scripts.                                                                          |
-| `packages/ui`                     | Retained shadcn primitives and `cn`.                                                                                 |
-| `tools/oxlint/{effect,anti-slop}` | Local oxlint plugins. Do not lint this tree.                                                                         |
-| `stacks`                          | Alchemy stacks outside the main deploy graph.                                                                        |
+| Path                              | Purpose                                                                                                   |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `apps/web/src`                    | Effect UI studio, `Studio.ts`, `studio/`, `queries/`, `domain/`, entries, and the `worker.ts` proxy.      |
+| `apps/web/src/lib`                | Typed HTTP client, native presence stream, build-time content, shuffle helpers.                           |
+| `apps/discord/src`                | Bot configuration, commands, CMS, notes, photos, presence, and HTTP clients.                              |
+| `apps/jakes-cats/src`             | Effect UI `App.ts`, `routes.ts`, `pages/`, feature folders, `queries/`, `domain/` contracts, and entries. |
+| `apps/jakes-cats/src/server`      | Effect services, HTTP routes, migration, storage projections, and backend Worker.                         |
+| `packages/portfolio-domain/src`   | Pure Portfolio model, content schema, public API, content, notes, and photo operations.                   |
+| `packages/cats-domain/src`        | Pure Cats model, public counts API, and privileged internal commands.                                     |
+| `packages/presence/src`           | Browser-safe contracts, native class host, PortfolioBackend, services, and migration adapters.            |
+| `packages/assets`                 | Manifest, `images/`, and R2 upload scripts.                                                               |
+| `packages/ui`                     | Retained shadcn primitives and `cn`.                                                                      |
+| `tools/oxlint/{effect,anti-slop}` | Local oxlint plugins. Do not lint this tree.                                                              |
+| `stacks`                          | Alchemy stacks outside the main deploy graph.                                                             |
 
 ## Development commands
 
-Run from the repository root with Bun `1.4.2`.
+Run from the repository root with Node.js 22.18 or later and pnpm 10.22.0.
 
 ```sh
-bun install                         # lefthook and effect-tsgo patch
-bun run dev:web                     # portfolio Vite; default proxy is live
-bun run dev:cats                    # Alchemy dev; photo resources can be live
-bun run dev                         # portfolio plus Discord; not safe verification
-bun run discord                     # bot using .env.discord
-bun run check                       # vp check
-bun run lint                        # vp lint
-bun run integrity                   # fail on weakened checks vs the default branch
-bun run format                      # vp fmt
-bun run test                        # vp test, single run
-bun run test --run path/to/file.ts  # scoped, from root
-bun run build                       # recursive workspace builds
+pnpm install                         # lefthook and effect-tsgo patch
+pnpm run dev:web                     # portfolio Vite; default proxy is live
+pnpm run dev:cats                    # Alchemy dev; photo resources can be live
+pnpm run dev                         # portfolio plus Discord; not safe verification
+pnpm run discord                     # bot using .env.discord
+pnpm run check                       # vp check
+pnpm run lint                        # vp lint
+pnpm run integrity                   # fail on weakened checks vs the default branch
+pnpm run format                      # vp fmt
+pnpm run test                        # vp test, single run
+pnpm run test --run path/to/file.ts  # scoped, from root
+pnpm run build                       # recursive workspace builds
 ```
 
 Production commands require explicit separate approval.
 
 ```sh
-bun run deploy:presence --yes        # native host and PortfolioBackend, prod
-bun run deploy:website --yes         # Effect UI portfolio, prod
-bun run deploy:cats --yes            # CatsBackend and Effect UI website, prod
-bun run deploy --yes                # the three stacks, not migration or bot
-bun run plan                        # root portfolio stack plan
-bun run login                       # GitHub admin profile configuration
-bun run deploy:github               # admin bootstrap and stored secrets
+pnpm run deploy:presence --yes        # native host and PortfolioBackend, prod
+pnpm run deploy:website --yes         # Effect UI portfolio, prod
+pnpm run deploy:cats --yes            # CatsBackend and Effect UI website, prod
+pnpm run deploy --yes                # the three stacks, not migration or bot
+pnpm run plan                        # root portfolio stack plan
+pnpm run login                       # GitHub admin profile configuration
+pnpm run deploy:github               # admin bootstrap and stored secrets
 ```
 
 `packages/presence`'s own `deploy` script does not specify `--stage prod`. Use
@@ -226,10 +227,11 @@ run `destroy` as an upgrade step.
 Asset operations are unchanged. `upload` mutates the configured bucket.
 
 ```sh
-bun run --cwd packages/assets generate
-bun run --cwd packages/assets verify
-bun run --cwd packages/assets upload:plan
-bun run --cwd packages/assets upload
+pnpm --dir packages/assets run import:sprites /absolute/path/to/exports
+pnpm --dir packages/assets run generate
+pnpm --dir packages/assets run verify
+pnpm --dir packages/assets run upload:plan
+pnpm --dir packages/assets run upload
 ```
 
 Safe local verification does not start Discord or mutate remote storage. Builds
@@ -237,11 +239,9 @@ can read the configured Portfolio API. Use isolated configuration for mutation
 tests. These are commands to run, not claims that they passed.
 
 ```sh
-bun run test --run
-bun run check
-bun run --cwd apps/discord build
-bun run --cwd apps/web build
-bun run --cwd apps/jakes-cats build
+pnpm run test --run
+pnpm run check
+node apps/web/scripts/with-seed-content.ts pnpm run build
 docker build -f apps/discord/Dockerfile -t artisann-discord .
 docker compose -f apps/discord/compose.yaml config --quiet
 ```
@@ -305,7 +305,7 @@ provides.
 
 ### Effect, errors, async
 
-Effect **4.2.0**. Use Effect 4 paths such as `effect/http/*` and
+Effect **4.2.1**. Use Effect 4 paths such as `effect/http/*` and
 `effect/socket/*`. Do not use Effect 3 paths.
 
 - Named functions: `Effect.fn("Name")`. Service methods: `Effect.withSpan`.
@@ -326,9 +326,9 @@ Effect **4.2.0**. Use Effect 4 paths such as `effect/http/*` and
   each failure and restarts on a fixed 5 s or capped-backoff cadence:
   `superviseForever` in `apps/discord/src/supervise.ts`, the presence reconnect
   in `apps/web/src/lib/presence-client.ts` (doubling to a 30 s cap), and the
-  content watch in `apps/web/src/queries/WatchPublishedContent.ts`.
-  `no-unbounded-retry` rejects a forever `Schedule` retry, so do not replace
-  these supervisors with one.
+  content watch in `apps/web/src/studio/content.ts`. `no-unbounded-retry`
+  rejects a forever `Schedule` retry, so do not replace these supervisors with
+  one.
 
 ### Dependency injection
 
@@ -387,10 +387,10 @@ composition root provides everything.
 
 ### Web UI
 
-Tailwind v4 utilities. Preserve `data-design-node` and `data-portfolio-section`
-in `apps/web/src/PortfolioPage.ts` and the feature components under `widgets/`,
-`gallery/`, `notes/`, and `components/`. Keep a real static Turnstile script tag
-in `apps/web/index.html` pointing to
+The portfolio renders `Studio.ts` with CSS and canvas sprites. The client
+registers the room, music, and petting elements before hydration. The asset
+manifest supplies same-origin, content-addressed WebP paths. Keep a real static
+Turnstile script tag in `apps/web/index.html` pointing to
 `https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit`. Dynamic
 injection fails with "Could not find Turnscript tag." The composer requires both
 a public site key and `PUBLIC_NOTES_COMPOSER=enabled`.
@@ -402,7 +402,7 @@ filled in by `apps/web/src/document-head.ts` at build time. Its queue stub and
 The key accepts the registered domain, subdomains, and localhost. Custom events
 use `window.traks(name, props?, value?)`.
 
-Preserve the incumbent design, initial HTML, metadata, routes, accessibility,
+Preserve the studio interactions, initial HTML, metadata, routes, accessibility,
 loading states, and failure states. Portfolio stays prerendered. Cats stays
 request-rendered with `private, no-store` HTML and `jc_visitor` propagation.
 Effect UI's experimental server rendering and hydration are accepted risks, not
@@ -436,9 +436,9 @@ Authority and migration adapters include these files.
 Application composition starts in these files.
 
 - `apps/discord/src/main.ts` and its typed HTTP client layers.
-- `apps/web/index.html`, `src/PortfolioPage.ts`, `src/main.ts`,
-  `src/entry.server.ts`, `src/worker.ts`, `src/lib/api-client.ts`,
-  `src/lib/presence-client.ts`, `src/lib/site-content.ts`.
+- `apps/web/index.html`, `src/Studio.ts`, `src/main.ts`, `src/entry.server.ts`,
+  `src/worker.ts`, `src/lib/api-client.ts`, `src/lib/presence-client.ts`,
+  `src/lib/site-content.ts`.
 - `apps/jakes-cats/index.html`, `src/App.ts`, `src/routes.ts`, `src/main.ts`,
   `src/entry.server.ts`, `src/worker.ts`.
 
@@ -459,21 +459,20 @@ Application composition starts in these files.
 
 **Generated**
 
-- `packages/assets/src/manifest.gen.ts` —
-  `bun run --cwd packages/assets generate`. Root `bun run build` rewrites it.
+- `packages/assets/src/manifest.gen.ts` — `pnpm --dir packages/assets generate`.
+  Root `pnpm run build` rewrites it.
 
 ## Runtime and tooling preferences
 
-- **Bun 1.4.2** is the runtime and runner. Workers run on workerd. CI also
-  installs Node 24 for setup only (`engines.node >= 22.12.0`).
-- Never hand-symlink dependencies. `bun install` already links workspaces.
-- Shared versions go in the root `catalog` block. Packages reference
-  `"catalog:"`. Do not pin a second copy.
+- **pnpm 10.22.0** manages the workspace. Node.js 22.18 or later runs tooling
+  and Discord. CI and Docker use Node.js 24. Workers run on workerd.
+- Never hand-symlink dependencies. `pnpm install` links workspaces.
+- Share dependency versions in the `pnpm-workspace.yaml` catalog. Reference them
+  with `"catalog:"`.
 - **vite-plus (`vp`)** owns run, lint, format, and test. Do not add ESLint,
   Prettier, Vitest, or `tsc` scripts.
-- `bun --no-env-file` is deliberate on `dev:web`, `discord`, and the Docker
-  entrypoint. Root `.env` holds Cloudflare/GitHub credentials. The bot never
-  reads the repo `.env`; it uses `.env.discord` or compose `env_file`.
+- Root `.env` holds Cloudflare and GitHub credentials. Only pass `.env.discord`
+  to the bot. Do not source root `.env` for development or Discord.
 - Root TypeScript is `7.0.2` with `@effect/tsgo`. Do not add a separate
   TypeScript 6 policy or checker for either frontend.
 - Alchemy core and the split Cloudflare, GitHub, and Domain packages use
@@ -485,7 +484,7 @@ Application composition starts in these files.
 - Private registries: `.npmrc` needs `HUGE_ICONS_TOKEN` / `MOTION_TOKEN` for a
   full install. Discord Docker uses `--filter @artisann-port/discord` so those
   tokens are not required.
-- `sharp` is `--external` in the bot bundle. Build the image on the target
+- The bot bundle keeps `sharp` external. Build the image on the target
   architecture. Do not copy macOS `node_modules`.
 - Secrets are runtime-only. Never a build `ARG`/`ENV`. Do not print secret
   values or expanded compose config.
@@ -547,12 +546,12 @@ the root `vite.config.ts` `test` block (`passWithNoTests: true`). No
 `vitest.config`, no Jest, no `bun:test`, no per-package `test` script.
 
 ```sh
-bun run test                                          # whole workspace
-bun run test --run apps/jakes-cats/__tests__/migration-service.test.ts
-bun x --no-install vp test watch                      # watch
+pnpm run test                                          # whole workspace
+pnpm run test --run apps/jakes-cats/__tests__/migration-service.test.ts
+pnpm exec vp test watch                      # watch
 ```
 
-Always run from the **repo root**. `bun run --cwd apps/web test` fails.
+Always run from the **repo root**. `pnpm --dir apps/web test` fails.
 `passWithNoTests: true` exits 0 on a typo'd path — check `Test Files N passed`.
 
 Tests live only in `__tests__/`.
@@ -561,8 +560,8 @@ Tests live only in `__tests__/`.
   ownership and reconciliation, content migration, and schemas.
 - `apps/discord/__tests__/`: commands, CMS, notes, HTTP clients, presence, and
   configuration.
-- `apps/web/__tests__/`: component Stories and Plays, server rendering, the
-  Worker request path, native presence, and content loading.
+- `apps/web/__tests__/`: the prerendered studio, metadata, Worker routes, native
+  presence, and content loading.
 - `apps/jakes-cats/__tests__/`: HTTP boundaries, upload authorization,
   moderation, hearts, comments, and online migration against the real Domain
   model; Effect UI Stories, Scenes and Plays; the Worker loaded through Vite.
@@ -585,7 +584,7 @@ modules (`HtmlPlay`, `TestHost`), not React or Atom SSR. No jsdom or Testing
 Library.
 
 No coverage thresholds. Pre-commit formats and lints staged files without Jev
-credentials. Pre-push runs `bun run integrity`. CI: `check` → `integrity` (pull
+credentials. Pre-push runs `pnpm run integrity`. CI: `check` → `integrity` (pull
 requests) → `test` → `build`.
 
 Local tests and browser checks do not prove live Discord, Turnstile, Cloudflare

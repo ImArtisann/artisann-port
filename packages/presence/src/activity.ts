@@ -24,6 +24,12 @@ import type { PresencePlayback, PresenceSong, PresenceStatus } from "./schema.ts
  */
 const Nullable = Schema.optional(Schema.NullOr(Schema.String));
 
+/** Discord activity timestamps: UNIX milliseconds, either key may be absent. */
+const DiscordActivityTimestamps = Schema.Struct({
+    start: Schema.optional(Schema.NullOr(Schema.Finite)),
+    end: Schema.optional(Schema.NullOr(Schema.Finite)),
+});
+
 const DiscordActivityAssets = Schema.Struct({
     large_image: Nullable,
     large_text: Nullable,
@@ -44,6 +50,7 @@ export const DiscordActivity = Schema.Struct({
     details_url: Nullable,
     state: Nullable,
     assets: Schema.optional(Schema.NullOr(DiscordActivityAssets)),
+    timestamps: Schema.optional(Schema.NullOr(DiscordActivityTimestamps)),
 });
 
 export type DiscordActivity = typeof DiscordActivity.Type;
@@ -74,6 +81,10 @@ export function presenceStatus(presence: DiscordPresence): PresenceStatus {
 export interface SongCandidate {
     readonly song: PresenceSong;
     readonly playback: Extract<PresencePlayback, "playing" | "paused">;
+    /** Discord's `timestamps.start`, when it is a plausible UNIX millisecond value. */
+    readonly startedAt: Option.Option<number>;
+    /** Discord's `timestamps.end`, kept only when it falls after `startedAt`. */
+    readonly endsAt: Option.Option<number>;
 }
 
 /**
@@ -110,6 +121,29 @@ const decodePauseIcon = Schema.decodeUnknownOption(
     Schema.String.check(Schema.isIncluding("pause")),
 );
 
+/**
+ * Discord activity timestamps are UNIX milliseconds. Anything earlier than
+ * 2001-09-09 (10^12 ms) is a seconds value or garbage, never a real track time,
+ * so it is dropped rather than reinterpreted.
+ */
+const MIN_EPOCH_MILLIS = 1_000_000_000_000;
+
+const decodeEpochMillis = Schema.decodeUnknownOption(
+    Schema.Int.check(Schema.isGreaterThanOrEqualTo(MIN_EPOCH_MILLIS)),
+);
+
+/** Discord's track start and end; an end at or before the start is dropped. */
+function timingOf(activity: DiscordActivity): Pick<SongCandidate, "startedAt" | "endsAt"> {
+    const startedAt = decodeEpochMillis(activity.timestamps?.start);
+
+    const endsAt = Option.filter(
+        decodeEpochMillis(activity.timestamps?.end),
+        (end) => !Option.exists(startedAt, (start) => end <= start),
+    );
+
+    return { startedAt, endsAt };
+}
+
 function songFromActivity(activity: DiscordActivity): Option.Option<SongCandidate> {
     return Option.all({
         listening: decodeListeningActivity(activity),
@@ -127,6 +161,7 @@ function songFromActivity(activity: DiscordActivity): Option.Option<SongCandidat
                 ),
             },
             playback: playbackOf(activity),
+            ...timingOf(activity),
         })),
     );
 }

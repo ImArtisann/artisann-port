@@ -186,7 +186,8 @@ describe("the portfolio Worker", () => {
         expect(html).toMatch(/<html lang="en"[^>]* class="dark">/u);
 
         for (const record of ["341", "497", "539"]) expect(html).toContain(record);
-        expect(html).toContain('data-portfolio-section="page-grid"');
+        expect(html).toContain("<studio-scene");
+        expect(html).toContain('aria-label="Studio destinations"');
         expect(html).toContain('<script type="application/json" id="state">');
         expectTitleFirst(html);
         const head = await send("/", { method: "HEAD" }, portfolio);
@@ -260,7 +261,7 @@ describe("the dev server", () => {
             expect(page.body).toContain('<link rel="stylesheet" href="/src/styles.css" />');
             expect(page.body).toContain('<script type="module" src="/@vite/client"></script>');
             expect(page.body).toContain('<script type="module" src="/src/main.ts"></script>');
-            expect(page.body).toContain('data-portfolio-section="page-grid"');
+            expect(page.body).toContain("<studio-scene");
             expectTitleFirst(page.body);
         } finally {
             http.close();

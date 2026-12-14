@@ -31,8 +31,8 @@
                     "effect/Path#Path",
                     "effect/Path#layer",
                     "@effect/platform-browser/BrowserRuntime#runMain",
-                    "@effect/platform-bun/BunRuntime#runMain",
-                    "@effect/platform-bun/BunSocket#layerWebSocketConstructor",
+                    "@effect/platform-node/NodeRuntime#runMain",
+                    "@effect/platform-node/NodeSocket#layerWebSocketConstructor",
                     "effect/ui"
                 ]
             }

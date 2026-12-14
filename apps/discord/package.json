@@ -4,20 +4,21 @@
     "private": true,
     "type": "module",
     "scripts": {
-        "build": "bun build --target=bun --external sharp src/main.ts --outdir dist",
-        "start": "bun --no-env-file dist/main.js"
+        "build": "esbuild src/main.ts --bundle --platform=node --format=esm --target=node22.18 --external:sharp --outfile=dist/main.js",
+        "start": "node dist/main.js"
     },
     "dependencies": {
-        "@artisann-port/assets": "workspace:*",
-        "@artisann-port/presence": "workspace:*",
-        "@artisann-port/portfolio-domain": "workspace:*",
-        "@effect/platform-bun": "catalog:",
-        "dfx": "1.1.0",
-        "effect": "catalog:",
-        "sharp": "0.35.5"
+        "sharp": "catalog:"
     },
     "devDependencies": {
+        "@artisann-port/assets": "workspace:*",
+        "@artisann-port/portfolio-domain": "workspace:*",
+        "@artisann-port/presence": "workspace:*",
         "@artisann-port/typescript-config": "workspace:*",
-        "@types/bun": "catalog:"
+        "@effect/platform-node": "catalog:",
+        "@types/node": "catalog:",
+        "dfx": "1.1.2",
+        "effect": "catalog:",
+        "esbuild": "0.28.2"
     }
 }
