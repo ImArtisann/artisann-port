@@ -98,11 +98,15 @@ const executeSigned = (client: AwsClient, request: HttpClientRequest.HttpClientR
         Effect.map((response) => HttpClientResponse.fromWeb(request, response)),
     );
 
-const discardBody = (response: HttpClientResponse.HttpClientResponse) =>
-    Stream.runHead(response.stream).pipe(
-        Effect.catchReason("HttpClientError", "EmptyBodyError", () => Effect.succeedNone),
+const discardBody = (response: HttpClientResponse.HttpClientResponse) => {
+    if (response.request.method === "HEAD" || response.status === 204 || response.status === 205) {
+        return Effect.void;
+    }
+
+    return Stream.runHead(response.stream).pipe(
         Effect.mapError((error) => new UploadError({ message: error.message })),
     );
+};
 
 const s3Transport = Effect.fn("Assets.s3Transport")(function* (bucketName: string) {
     const credentials = Option.all({

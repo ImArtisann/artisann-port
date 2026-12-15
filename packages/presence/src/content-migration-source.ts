@@ -299,18 +299,18 @@ const snapshot = Effect.fn("ContentMigration.snapshot")(function* (
 export class ContentSourceJournal {
     constructor(private readonly storage: DurableObjectStorageLike) {}
 
+    /**
+     * The Durable Object transaction makes the control check and dependent writes atomic.
+     * Use its handle throughout: `this.storage` would bypass the transaction on KV storage.
+     */
     private transaction<A>(
-        effect: (
-            storage: DurableObjectTransactionLike,
-        ) => Effect.Effect<A, ContentMigrationFailure>,
+        effect: (txn: DurableObjectTransactionLike) => Effect.Effect<A, ContentMigrationFailure>,
     ) {
         // The body runs inside the native transaction callback, with this fiber's services.
         return Effect.context<never>().pipe(
             Effect.flatMap((context) =>
                 call(() =>
-                    this.storage.transaction((storage) =>
-                        Effect.runPromiseWith(context)(effect(storage)),
-                    ),
+                    this.storage.transaction((txn) => Effect.runPromiseWith(context)(effect(txn))),
                 ),
             ),
         );
@@ -327,28 +327,28 @@ export class ContentSourceJournal {
         ) => Effect.Effect<A, ContentMigrationFailure>,
         decision = Option.none<ContentDecision>(),
     ) {
-        return this.transaction((storage) =>
+        return this.transaction((txn) =>
             Effect.gen(function* () {
-                const control = yield* readControl(storage);
+                const control = yield* readControl(txn);
 
                 if (!allowsLegacyWrites(control)) {
                     return yield* new ContentMigrationFailure({ reason: "fenced" });
                 }
 
-                const result = yield* mutation(storage);
+                const result = yield* mutation(txn);
 
                 if (Option.isSome(control)) {
                     const sequence = control.value.sequence + 1;
-                    const next = yield* snapshot(storage);
+                    const next = yield* snapshot(txn);
                     yield* call(() =>
-                        storage.put(entryKey(sequence), {
+                        txn.put(entryKey(sequence), {
                             epoch: control.value.epoch,
                             sequence,
                             snapshot: next,
                             decision: Option.getOrNull(decision),
                         } satisfies ContentMigrationRecord),
                     );
-                    yield* call(() => storage.put(CONTROL_KEY, { ...control.value, sequence }));
+                    yield* call(() => txn.put(CONTROL_KEY, { ...control.value, sequence }));
                 }
 
                 return result;
@@ -357,20 +357,20 @@ export class ContentSourceJournal {
     }
 
     prepare(epoch: SourcePosition["epoch"]) {
-        return this.transaction((storage) =>
+        return this.transaction((txn) =>
             Effect.gen(function* () {
                 if (!isPreparationEpoch(epoch)) {
                     return yield* new ContentMigrationFailure({ reason: "invalid" });
                 }
 
-                const existing = yield* readControl(storage);
+                const existing = yield* readControl(txn);
 
                 if (Option.isSome(existing)) {
                     if (existing.value.epoch !== epoch)
                         return yield* new ContentMigrationFailure({ reason: "conflict" });
 
                     const baseline = yield* call(() =>
-                        storage.get<ContentMigrationRecord>(BASELINE_KEY),
+                        txn.get<ContentMigrationRecord>(BASELINE_KEY),
                     );
 
                     if (Option.isNone(baseline))
@@ -382,13 +382,13 @@ export class ContentSourceJournal {
                 const baseline = {
                     epoch,
                     sequence: 0,
-                    snapshot: yield* snapshot(storage),
+                    snapshot: yield* snapshot(txn),
                     decision: null,
                 } satisfies ContentMigrationRecord;
 
-                yield* call(() => storage.put(BASELINE_KEY, baseline));
+                yield* call(() => txn.put(BASELINE_KEY, baseline));
                 yield* call(() =>
-                    storage.put(CONTROL_KEY, {
+                    txn.put(CONTROL_KEY, {
                         epoch,
                         sequence: 0,
                         mode: "legacy",
@@ -400,11 +400,11 @@ export class ContentSourceJournal {
         );
     }
 
-    readonly status = this.transaction((storage) =>
+    readonly status = this.transaction((txn) =>
         Effect.gen(function* () {
             return {
-                control: Option.getOrNull(yield* readControl(storage)),
-                snapshot: yield* snapshot(storage),
+                control: Option.getOrNull(yield* readControl(txn)),
+                snapshot: yield* snapshot(txn),
             } satisfies ContentMigrationStatus;
         }),
     );
@@ -419,20 +419,20 @@ export class ContentSourceJournal {
     );
 
     entries(after: Revision, take: MigrationPageSize) {
-        return this.transaction((storage) =>
+        return this.transaction((txn) =>
             Effect.gen(function* () {
                 if (!Number.isSafeInteger(after) || after < 0 || !isPageSize(take)) {
                     return yield* new ContentMigrationFailure({ reason: "invalid" });
                 }
 
-                const stored = yield* readControl(storage);
+                const stored = yield* readControl(txn);
 
                 if (Option.isNone(stored))
                     return yield* new ContentMigrationFailure({ reason: "not-prepared" });
                 const control = stored.value;
 
                 const rows = yield* call(() =>
-                    storage.list<ContentMigrationRecord>({
+                    txn.list<ContentMigrationRecord>({
                         prefix: ENTRY_PREFIX,
                         startAfter: entryKey(after),
                         limit: take,
@@ -462,7 +462,7 @@ export class ContentSourceJournal {
      * journal entries covers every decision the frozen source can hold.
      */
     decisions(after: ContentDecisionPage["cursor"], take: MigrationPageSize) {
-        return this.transaction((storage) =>
+        return this.transaction((txn) =>
             Effect.gen(function* () {
                 if (
                     (after !== null &&
@@ -471,26 +471,26 @@ export class ContentSourceJournal {
                 )
                     return yield* new ContentMigrationFailure({ reason: "invalid" });
 
-                if (Option.isNone(yield* readControl(storage)))
+                if (Option.isNone(yield* readControl(txn)))
                     return yield* new ContentMigrationFailure({ reason: "not-prepared" });
 
-                return yield* scanDecisions(storage, take, [], 0, after);
+                return yield* scanDecisions(txn, take, [], 0, after);
             }),
         );
     }
 
     fence(position: SourcePosition) {
-        return this.transaction((storage) =>
+        return this.transaction((txn) =>
             Effect.gen(function* () {
-                const control = yield* controlAt(storage, position);
-                const state = yield* snapshot(storage);
+                const control = yield* controlAt(txn, position);
+                const state = yield* snapshot(txn);
 
                 if (state.publishedRevision !== state.revision)
                     return yield* new ContentMigrationFailure({ reason: "unavailable" });
 
                 if (isLegacyMode(control.mode)) {
                     const fenced: ContentMigrationControl = { ...control, mode: "fenced" };
-                    yield* call(() => storage.put(CONTROL_KEY, fenced));
+                    yield* call(() => txn.put(CONTROL_KEY, fenced));
                 }
 
                 return {
@@ -504,16 +504,16 @@ export class ContentSourceJournal {
     }
 
     complete(position: SourcePosition) {
-        return this.transaction((storage) =>
+        return this.transaction((txn) =>
             Effect.gen(function* () {
-                const control = yield* controlAt(storage, position);
+                const control = yield* controlAt(txn, position);
 
                 if (isLegacyMode(control.mode)) {
                     return yield* new ContentMigrationFailure({ reason: "conflict" });
                 }
 
                 const completed: ContentMigrationControl = { ...control, mode: "domain" };
-                yield* call(() => storage.put(CONTROL_KEY, completed));
+                yield* call(() => txn.put(CONTROL_KEY, completed));
 
                 return completed;
             }),
