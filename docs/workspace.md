@@ -170,8 +170,9 @@ explicit.
 - `packages/assets/alchemy.run.ts` owns the existing assets bucket and domain.
   Other stacks bind the bucket by name. They must not provision its lifecycle.
 - `stacks/github.ts` owns repository settings, the zone-scoped deployment token,
-  and workflow secrets. Re-running the separately approved
-  `pnpm run deploy:github` applies stored secret or policy changes.
+  the `VisitorNotes` Turnstile widget, and workflow secrets. Re-running the
+  separately approved `pnpm run deploy:github` applies stored secret or policy
+  changes.
 
 Coolify deploys the bot separately. Root `deploy` does not deploy the bot or run
 either migration. Never append `--help` or `--dry-run` to root `deploy`. Use the

@@ -24,12 +24,6 @@ export default Alchemy.Stack(
         const zone = Cloudflare.Zone.Zone.lookup({ name: portfolioDomain });
         const www = `www.${portfolioDomain}`;
 
-        yield* Cloudflare.Turnstile.Widget("VisitorNotes", {
-            name: "Portfolio visitor notes",
-            domains: ["127.0.0.1", "artisann.dev", portfolioDomain, "localhost"],
-            mode: "managed",
-        }).pipe(Alchemy.RemovalPolicy.retain());
-
         // The apex already routes to Site. Only www is a Worker custom domain.
         const site = yield* Cloudflare.Website.Vite("Site", {
             ...websiteProps,

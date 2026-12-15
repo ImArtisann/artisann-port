@@ -96,26 +96,37 @@ notes submit.
 
 Before the first deployment from this repo to `jak.es`, preview the existing
 Actions token with `pnpm run deploy:token --dry-run`. After separate approval,
-run `pnpm run deploy:token` to grant access to the `jak.es` zone and the visitor
-notes widget. This updates `DeploymentToken` in the existing
-`ArtisannPortfolioGitHub/live_root` stage without replacing the token or
-rewriting repository secrets. Stop if the plan proposes a replacement.
+run `pnpm run deploy:token` to grant access to the `jak.es` zone. This updates
+`DeploymentToken` in the existing `ArtisannPortfolioGitHub/live_root` stage
+without replacing the token or rewriting repository secrets. Stop if the plan
+proposes a replacement. The token has no Turnstile permission, because
+Cloudflare grants Turnstile access only for a whole account.
+
+The same admin stage manages the `VisitorNotes` Turnstile widget. Routine
+deployments never touch it. Before the first `jak.es` website deployment, check
+in the Cloudflare dashboard that the widget named `Portfolio visitor notes`
+carries the `PUBLIC_TURNSTILE_SITE_KEY` from `.github/workflows/deploy.yml`.
+Preview with `pnpm run deploy:turnstile --dry-run`. After separate approval, run
+`pnpm run deploy:turnstile` so the widget accepts `jak.es`. Its first run takes
+over the oldest widget with that exact name without `--adopt`. If
+`JakesStudio/prod` still tracks `VisitorNotes`, the next website deployment
+forgets it and keeps the widget.
 
 `pnpm run deploy:website` updates `JakesStudio/prod/Site` in place. Keep the
-`jak.es/*` route, `www.jak.es` custom domain, `ApexDns`, `CanonicalDomain`, and
-`VisitorNotes`. Do not use `--adopt`. The previous static build's `Site/Build`
-tracked the root `dist/` directory. Use a clean checkout for the first
-deployment because Alchemy removes that old local build output.
-`pnpm run deploy:redirects` keeps the existing `ArtisannPortfolio/prod/Website`
-attachment without publishing another site build. Each redirect stack owns its
-zone's entire dynamic redirect ruleset. Review other rules before changes.
+`jak.es/*` route, `www.jak.es` custom domain, `ApexDns`, and `CanonicalDomain`.
+Do not use `--adopt`. The previous static build's `Site/Build` tracked the root
+`dist/` directory. Use a clean checkout for the first deployment because Alchemy
+removes that old local build output. `pnpm run deploy:redirects` keeps the
+existing `ArtisannPortfolio/prod/Website` attachment without publishing another
+site build. Each redirect stack owns its zone's entire dynamic redirect ruleset.
+Review other rules before changes.
 
 The full admin bootstrap, `pnpm run deploy:github`, manages the repository, the
-deployment token, and GitHub Actions secrets. The bootstrap also copies
-`WORKFLOW_SECRET_NAMES`, including registry tokens, Worker secrets,
-`TRAKS_SITE_KEY`, and `TYPESAFE_API_KEY`, into Actions secrets. Values come from
-the shell or `.env`, otherwise `.env.discord`. Missing values or disagreement
-between the files fail the bootstrap. Never print these values.
+deployment token, the `VisitorNotes` widget, and GitHub Actions secrets. The
+bootstrap also copies `WORKFLOW_SECRET_NAMES`, including registry tokens, Worker
+secrets, `TRAKS_SITE_KEY`, and `TYPESAFE_API_KEY`, into Actions secrets. Values
+come from the shell or `.env`, otherwise `.env.discord`. Missing values or
+disagreement between the files fail the bootstrap. Never print these values.
 
 Do not append `--help` or `--dry-run` to `pnpm run deploy`. Its task runs
 several deployment commands, and extra arguments do not protect earlier

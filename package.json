@@ -23,6 +23,7 @@
         "build": "pnpm -r run build",
         "deploy:github": "alchemy deploy stacks/github.ts --stage live_root --profile admin",
         "deploy:token": "alchemy deploy stacks/github.ts --stage live_root --profile admin --include DeploymentToken",
+        "deploy:turnstile": "alchemy deploy stacks/github.ts --stage live_root --profile admin --include VisitorNotes",
         "deploy:presence": "alchemy deploy packages/presence/alchemy.run.ts --stage prod",
         "prepare": "lefthook install && effect-tsgo patch --typescript --oxlint"
     },

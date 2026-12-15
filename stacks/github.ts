@@ -9,6 +9,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
+import { portfolioDomain } from "./portfolio.ts";
 
 const OWNER = "ImArtisann";
 
@@ -72,10 +73,10 @@ const workflowSecrets = Effect.gen(function* () {
 });
 
 /**
- * One-shot stack for https://github.com/ImArtisann/artisann-port: converges the
- * repository settings, mints a scoped Cloudflare deployment token, and stores it
- * plus the workflow values from `.env` / `.env.discord` as GitHub Actions secrets.
- * Deploy with `pnpm run deploy:github` after `pnpm run login`.
+ * One-shot admin stack for https://github.com/ImArtisann/artisann-port: converges the
+ * repository settings and the visitor notes Turnstile widget, mints a scoped Cloudflare
+ * deployment token, and stores it plus the workflow values from `.env` / `.env.discord`
+ * as GitHub Actions secrets. Deploy with `pnpm run deploy:github` after `pnpm run login`.
  */
 export default Alchemy.Stack(
     "ArtisannPortfolioGitHub",
@@ -133,6 +134,14 @@ export default Alchemy.Stack(
             return yield* Effect.die(new Error('Cloudflare zone "jakes.cat" was not found'));
         }
 
+        // Turnstile permissions cover a whole account, so the widget stays with the admin
+        // profile and the Actions deployment token gets no Turnstile access.
+        yield* Cloudflare.Turnstile.Widget("VisitorNotes", {
+            name: "Portfolio visitor notes",
+            domains: ["127.0.0.1", "artisann.dev", portfolioDomain, "localhost"],
+            mode: "managed",
+        }).pipe(Alchemy.RemovalPolicy.retain());
+
         const apiToken = yield* Cloudflare.ApiToken.AccountApiToken("DeploymentToken", {
             accountId,
             policies: [
@@ -147,7 +156,6 @@ export default Alchemy.Stack(
                         "Queues Write",
                         "Account Settings Write",
                         "Workers Tail Read",
-                        "Turnstile Sites Write",
                     ],
                     resources: { [`com.cloudflare.api.account.${accountId}`]: "*" },
                 },
