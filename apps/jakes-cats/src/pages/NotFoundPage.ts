@@ -4,6 +4,8 @@ import { Html } from "effect/ui/html";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+const isPhotoPath = Schema.is(Schema.String.check(Schema.isStartingWith("/photos/")));
+
 export const NotFoundPageProps = Schema.Struct({ path: Schema.String });
 
 export type NotFoundPageProps = typeof NotFoundPageProps.Type;
@@ -18,9 +20,6 @@ export const NotFoundPage = Html.component({
     init: () => ({}),
     update: {},
     head: ({ props }) =>
-        SiteHead(
-            props.path.startsWith("/photos/") ? "A cat · Jake's Cats" : "Jake's Cats",
-            Option.none(),
-        ),
+        SiteHead(isPhotoPath(props.path) ? "A cat · Jake's Cats" : "Jake's Cats", Option.none()),
     view: (h) => NotFound(h),
 });

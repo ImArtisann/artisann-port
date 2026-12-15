@@ -8,7 +8,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Duration from "effect/Duration";
 import { RateLimiter } from "dfx/RateLimit";
-import type { ContentWriterAction } from "@artisann-port/presence/content-writer";
+import type { ContentWriterAction, NoteId } from "@artisann-port/presence/content-writer";
 import { SiteContent } from "@artisann-port/portfolio-domain/content";
 import { ContentWriteError } from "@artisann-port/presence/api-errors";
 import {
@@ -21,7 +21,7 @@ import {
 } from "./portfolio-client.ts";
 
 export interface NoteApproval {
-    readonly id: string;
+    readonly id: NoteId;
     readonly name: Option.Option<string>;
     readonly body: string;
     readonly submittedAt: string;
@@ -36,9 +36,9 @@ export interface BotContentClientService {
         approval: NoteApproval,
     ) => Effect.Effect<"approved" | "already-approved", BotStorageError | ContentValidationError>;
     readonly rejectNote: (
-        id: string,
+        id: NoteId,
     ) => Effect.Effect<"rejected" | "already-rejected" | "already-approved", BotStorageError>;
-    readonly deleteNote: (id: string) => Effect.Effect<"deleted" | "not-found", BotStorageError>;
+    readonly deleteNote: (id: NoteId) => Effect.Effect<"deleted" | "not-found", BotStorageError>;
 }
 
 const siteContent = Schema.decodeUnknownEffect(SiteContent);
@@ -59,9 +59,11 @@ export class BotContentClient extends Context.Service<BotContentClient, BotConte
             return yield* boundedApiOperation("loadContent", clients.contentState);
         });
 
-        const apply = (operation: string, action: ContentWriterAction, limited: boolean) =>
+        // A rejection never touches site content; every other action rewrites the
+        // published KV document, which accepts one write per second.
+        const apply = (operation: string, action: ContentWriterAction) =>
             Effect.gen(function* () {
-                if (limited)
+                if (action.action !== "reject")
                     yield* rateLimiter.maybeWait("kv:site-content", Duration.seconds(1), 1);
 
                 return yield* clients.applyContent(action);
@@ -147,17 +149,13 @@ export class BotContentClient extends Context.Service<BotContentClient, BotConte
         ) {
             return yield* writePermit.withPermits(1)(
                 Effect.gen(function* () {
-                    const result = yield* apply(
-                        "approveNote",
-                        {
-                            action: "approve",
-                            id: approval.id,
-                            name: Option.getOrNull(approval.name),
-                            body: approval.body,
-                            submittedAt: approval.submittedAt,
-                        },
-                        true,
-                    );
+                    const result = yield* apply("approveNote", {
+                        action: "approve",
+                        id: approval.id,
+                        name: Option.getOrNull(approval.name),
+                        body: approval.body,
+                        submittedAt: approval.submittedAt,
+                    });
 
                     if (result.outcome === "already-rejected") {
                         return yield* new ContentValidationError({
@@ -189,10 +187,10 @@ export class BotContentClient extends Context.Service<BotContentClient, BotConte
             );
         });
 
-        const rejectNote = Effect.fn("BotContentClient.rejectNote")(function* (id: string) {
+        const rejectNote = Effect.fn("BotContentClient.rejectNote")(function* (id: NoteId) {
             return yield* writePermit.withPermits(1)(
                 Effect.gen(function* () {
-                    const result = yield* apply("rejectNote", { action: "reject", id }, false);
+                    const result = yield* apply("rejectNote", { action: "reject", id });
 
                     if (
                         result.outcome !== "rejected" &&
@@ -222,10 +220,10 @@ export class BotContentClient extends Context.Service<BotContentClient, BotConte
             );
         });
 
-        const deleteNote = Effect.fn("BotContentClient.deleteNote")(function* (id: string) {
+        const deleteNote = Effect.fn("BotContentClient.deleteNote")(function* (id: NoteId) {
             return yield* writePermit.withPermits(1)(
                 Effect.gen(function* () {
-                    const result = yield* apply("deleteNote", { action: "delete", id }, true);
+                    const result = yield* apply("deleteNote", { action: "delete", id });
 
                     if (
                         (result.outcome !== "deleted" && result.outcome !== "not-found") ||

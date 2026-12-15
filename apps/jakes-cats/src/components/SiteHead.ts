@@ -19,10 +19,7 @@ export const SiteHead = (title: string, photo: Option.Option<DeckPhoto>) => {
         onSome: ({ key, url }) => ({
             image: url,
             alt: "A cat",
-            url: Option.match(photoPagePath(key), {
-                onNone: () => SITE_URL,
-                onSome: (page) => `${SITE_URL}${page}`,
-            }),
+            url: `${SITE_URL}${photoPagePath(key)}`,
         }),
     });
 

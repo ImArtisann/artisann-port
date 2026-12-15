@@ -28,13 +28,11 @@ export const NoteApproval = Schema.Union([UnclaimedNote, ClaimedNote, ApprovedNo
 
 export type NoteApproval = typeof NoteApproval.Type;
 
-const UNCLAIMED = UnclaimedNote.make({});
-
-const CLAIMED = ClaimedNote.make({});
-
-const APPROVED = ApprovedNote.make({});
-
-const APPROVAL_FROM_STORED = { none: UNCLAIMED, claimed: CLAIMED, approved: APPROVED };
+const APPROVAL_FROM_STORED = {
+    none: UnclaimedNote.make({}),
+    claimed: ClaimedNote.make({}),
+    approved: ApprovedNote.make({}),
+};
 
 const STORED_APPROVAL = { Unclaimed: "none", Claimed: "claimed", Approved: "approved" } as const;
 
@@ -143,7 +141,7 @@ const APPROVAL_RULES: Record<NoteApproval["_tag"], ApprovalRules> = {
 export class NoteReview extends Domain.Aggregate("NoteReview", {
     id: NoteReviewId,
     state: NoteReviewState,
-    initial: { queued: false, approval: UNCLAIMED, finalDecisions: [] },
+    initial: { queued: false, approval: UnclaimedNote.make({}), finalDecisions: [] },
     commands: [
         ConfirmNoteReviewQueued,
         ClaimNoteApproval,
@@ -204,10 +202,13 @@ export class NoteReview extends Domain.Aggregate("NoteReview", {
     },
     evolve: {
         NoteReviewQueued: (state) => ({ ...state, queued: true }),
-        NoteApprovalClaimed: (state): NoteReviewState => ({ ...state, approval: CLAIMED }),
+        NoteApprovalClaimed: (state): NoteReviewState => ({
+            ...state,
+            approval: ClaimedNote.make({}),
+        }),
         NoteApprovalSettled: (state, event): NoteReviewState => ({
             ...state,
-            approval: event.approved ? APPROVED : UNCLAIMED,
+            approval: event.approved ? ApprovedNote.make({}) : UnclaimedNote.make({}),
         }),
         NoteRejected: (state) => recordDecision(state, "rejected"),
         NoteDeleted: (state) => recordDecision(state, "deleted"),

@@ -20,12 +20,28 @@ import { DEFAULT_ASSETS_HOST } from "@artisann-port/assets/config";
 import { isPortfolioApiOrigin } from "@artisann-port/presence/config";
 import { ApplicationId, ChannelId, GuildId, UserId, WebhookId } from "./discord-schema.ts";
 
+/** Every environment variable the bot reads; startup failures name one of these, never a value. */
+export const BotVariable = Schema.Literals([
+    "DISCORD_BOT_TOKEN",
+    "DISCORD_BOT_CLIENT_ID",
+    "DISCORD_SERVER_ID",
+    "DISCORD_USER_ID",
+    "DISCORD_NOTES_CHANNEL_ID",
+    "DISCORD_NOTES_WEBHOOK_ID",
+    "DISCORD_NOTES_WEBHOOK_URL",
+    "CONTENT_WRITER_TOKEN",
+    "PORTFOLIO_API_URL",
+    "ASSETS_HOST",
+]);
+
+export type BotVariable = typeof BotVariable.Type;
+
 /** Startup refused a variable. `issue` is a fixed phrase, never the value. */
 export class BotConfigError extends Schema.TaggedError<
     BotConfigError,
     { readonly brand: unique symbol }
 >()("Discord.BotConfigError", {
-    variable: Schema.String,
+    variable: BotVariable,
     issue: Schema.String,
 }) {}
 
@@ -79,14 +95,14 @@ const rawConfig = Config.all({
  * the value into the failure.
  */
 const decodeVariable =
-    <A>(variable: string, schema: Schema.Codec<A, string>, issue: string) =>
+    <A>(variable: BotVariable, schema: Schema.Codec<A, string>, issue: string) =>
     (value: string): Effect.Effect<A, BotConfigError> =>
         Schema.is(schema)(value)
             ? Effect.succeed(value)
             : Effect.fail(new BotConfigError({ variable, issue }));
 
 /** A required secret: present and non-empty. Failures name only the variable. */
-const requiredSecret = (variable: string, issue: string) =>
+const requiredSecret = (variable: BotVariable, issue: string) =>
     Effect.gen(function* () {
         const secret = yield* Config.Redacted(variable);
 

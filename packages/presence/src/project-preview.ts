@@ -1,4 +1,4 @@
-import { readMetaElements } from "./html-rewriter.ts";
+import { readMetaProperties } from "./html-rewriter.ts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -25,7 +25,23 @@ class PreviewError extends Schema.TaggedError<PreviewError, { readonly brand: un
     },
 ) {}
 
-const MAX_REDIRECTS = 3;
+/** What a preview fetch may spend on a project site before it gives up. */
+const PREVIEW_LIMITS = {
+    redirects: 3,
+    htmlBytes: 1_048_576,
+    imageBytes: 5_242_880,
+    duration: "20 seconds",
+} as const;
+
+/** Image media types a preview may serve; anything else is refused rather than proxied. */
+const isPreviewImageType = Schema.is(
+    Schema.Literals(["image/png", "image/jpeg", "image/webp", "image/avif", "image/gif"]),
+);
+
+/** The methods the preview route answers; any other method gets 405 naming them. */
+const PreviewMethod = Schema.Literals(["GET", "HEAD"]);
+
+const isPreviewMethod = Schema.is(PreviewMethod);
 
 /**
  * `url` without its fragment, when it is HTTPS on the default port, carries no
@@ -61,7 +77,7 @@ const fetchHop = (
     HttpClient.HttpClient
 > =>
     Effect.gen(function* () {
-        if (redirects > MAX_REDIRECTS) {
+        if (redirects > PREVIEW_LIMITS.redirects) {
             return yield* new PreviewError({ message: "Too many project preview redirects" });
         }
 
@@ -134,24 +150,15 @@ const readBounded = Effect.fn("ProjectPreview.readBody")(function* (
 export const extractOpenGraphImage = Effect.fn("ProjectPreview.parseHtml")(function* (
     html: Uint8Array<ArrayBuffer>,
 ) {
-    let image = Option.none<string>();
-    let secureImage = Option.none<string>();
-    yield* Effect.tryPromise({
-        try: () =>
-            readMetaElements(html, (element) => {
-                const property = element.getAttribute("property")?.toLowerCase();
-                const content = element.getAttribute("content")?.trim();
-
-                if (!content) return;
-
-                if (property === "og:image" && Option.isNone(image)) image = Option.some(content);
-
-                if (property === "og:image:secure_url" && Option.isNone(secureImage))
-                    secureImage = Option.some(content);
-            }),
+    const properties = yield* Effect.tryPromise({
+        try: () => readMetaProperties(html),
         catch: () => new PreviewError({ message: "Could not parse project Open Graph metadata" }),
     });
-    const result = Option.orElse(secureImage, () => image);
+
+    const result = Option.orElse(
+        Option.fromUndefinedOr(properties.get("og:image:secure_url")),
+        () => Option.fromUndefinedOr(properties.get("og:image")),
+    );
 
     if (Option.isNone(result))
         return yield* new PreviewError({ message: "Project has no Open Graph image" });
@@ -183,7 +190,7 @@ const downloadPreview = Effect.fn("ProjectPreview.download")(function* (app: Dep
         return yield* new PreviewError({ message: "Project did not return HTML" });
     }
 
-    const html = yield* readBounded(pageResponse.response, 1_048_576);
+    const html = yield* readBounded(pageResponse.response, PREVIEW_LIMITS.htmlBytes);
     const imageReference = yield* extractOpenGraphImage(html);
     const imageHosts = [...new Set([...page.hosts, ...app.ogImageHosts])];
 
@@ -199,16 +206,13 @@ const downloadPreview = Effect.fn("ProjectPreview.download")(function* (app: Dep
     const image = yield* fetchApproved(imageUrl.value, imageHosts);
     const contentType = image.response.headers["content-type"]?.split(";")[0]?.trim();
 
-    if (
-        !contentType ||
-        !["image/png", "image/jpeg", "image/webp", "image/avif", "image/gif"].includes(contentType)
-    ) {
+    if (!isPreviewImageType(contentType)) {
         return yield* new PreviewError({
             message: "Open Graph URL did not return a supported image",
         });
     }
 
-    const bytes = yield* readBounded(image.response, 5_242_880);
+    const bytes = yield* readBounded(image.response, PREVIEW_LIMITS.imageBytes);
 
     return new Response(bytes, {
         headers: {
@@ -226,8 +230,11 @@ export const projectPreviewResponse = Effect.fn("ProjectPreview.respond")(functi
     cache: ProjectImageCache,
     content: SiteContent,
 ) {
-    if (request.method !== "GET" && request.method !== "HEAD") {
-        return new Response(null, { status: 405, headers: { allow: "GET, HEAD" } });
+    if (!isPreviewMethod(request.method)) {
+        return new Response(null, {
+            status: 405,
+            headers: { allow: PreviewMethod.literals.join(", ") },
+        });
     }
 
     const path = new URL(request.url).pathname;
@@ -241,7 +248,7 @@ export const projectPreviewResponse = Effect.fn("ProjectPreview.respond")(functi
     const response = Option.isSome(existing)
         ? existing.value
         : yield* downloadPreview(app).pipe(
-              Effect.timeout("20 seconds"),
+              Effect.timeout(PREVIEW_LIMITS.duration),
               Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
               Effect.provideService(HttpClient.TracerPropagationEnabled, false),
               Effect.tap((image) => Effect.tryPromise(() => cache.put(key, image.clone()))),

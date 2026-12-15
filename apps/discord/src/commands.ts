@@ -31,8 +31,9 @@ import { DiscordGateway, interactionsSync, runIx } from "dfx/gateway";
 import type { DiscordRESTError } from "dfx/DiscordREST";
 import type { DefinitionNotFound } from "dfx/Interactions/handlers";
 import * as Discord from "dfx/types";
-import { PHOTO_TAGS } from "@artisann-port/presence/photos";
-import { BotConfig } from "./config.ts";
+import { PHOTO_TAGS, PhotoTag } from "@artisann-port/presence/photos";
+import { BotConfig, BotVariable } from "./config.ts";
+import { NotInstalledStatus } from "./discord-schema.ts";
 import { BotContentClient } from "./content-client.ts";
 import { BotPhotoClient } from "./photo-client.ts";
 import { cmsEntryFlow, handleCmsComponent, handleCmsModal, recordsFlow, usesFlow } from "./cms.ts";
@@ -53,7 +54,7 @@ import { superviseForever } from "./supervise.ts";
 export class CommandsStartupError extends Schema.TaggedError<
     CommandsStartupError,
     { readonly brand: unique symbol }
->()("Discord.CommandsStartupError", { stage: Schema.String, reason: Schema.String }) {}
+>()("Discord.CommandsStartupError", { stage: BotVariable, reason: Schema.String }) {}
 
 /** Answer for an interaction whose required option Discord did not send. */
 const MISSING_OPTION = ephemeralResponse("That command was missing required input.");
@@ -315,7 +316,7 @@ const photosCommand = Ix.guild(
             const invocation = commandInvocation(helper.data);
 
             const tag = Option.flatMap(stringOption(invocation, "tag"), (value) =>
-                Option.fromNullishOr(PHOTO_TAGS.find((candidate) => candidate === value)),
+                Schema.decodeUnknownOption(PhotoTag)(value),
             );
 
             if (Option.isNone(tag)) return MISSING_OPTION;
@@ -505,7 +506,7 @@ export const syncConfiguredGuild = Effect.gen(function* () {
         );
 
         if (
-            channel.type !== 0 ||
+            channel.type !== Discord.ChannelTypes.GUILD_TEXT ||
             !("guild_id" in channel) ||
             channel.guild_id !== config.serverId
         ) {
@@ -518,9 +519,7 @@ export const syncConfiguredGuild = Effect.gen(function* () {
         return;
     }
 
-    const status = restStatus(outcome.failure);
-
-    if (Option.exists(status, (code) => code === 403 || code === 404)) {
+    if (Option.exists(restStatus(outcome.failure), Schema.is(NotInstalledStatus))) {
         yield* Effect.logWarning(
             "Commands: the bot is not installed in the configured guild yet; " +
                 "invite it and the commands register on GUILD_CREATE",

@@ -3,7 +3,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import { AcceptComment } from "@artisann-port/cats-domain/accept-comment.command";
+import { AcceptComment, type CommentBody } from "@artisann-port/cats-domain/accept-comment.command";
 import { HeartPhoto } from "@artisann-port/cats-domain/heart-photo.command";
 import { Photo } from "@artisann-port/cats-domain/photo.aggregate";
 import { PhotoIndex } from "@artisann-port/cats-domain/photo-index.projection";
@@ -46,7 +46,7 @@ export interface HeartsOperations {
     readonly register: (
         key: string,
         tag: PhotoTag,
-        uploadedAt: string,
+        uploadedAt: DateTime.Utc,
     ) => Effect.Effect<void, HeartsError>;
     /** The photo's newest comments, at most `MAX_COMMENTS_PER_PHOTO` of them. */
     readonly commentsFor: (
@@ -56,7 +56,7 @@ export interface HeartsOperations {
     readonly addComment: (
         key: CatPhotoKey,
         visitorId: VisitorId,
-        body: string,
+        body: CommentBody,
     ) => Effect.Effect<PhotoComment, HeartsError>;
 }
 
@@ -313,13 +313,16 @@ export class HeartsService extends Context.Service<HeartsService, HeartsOperatio
             const register = Effect.fn("Hearts.register")(function* (
                 key: string,
                 tag: PhotoTag,
-                uploadedAt: string,
+                uploadedAt: DateTime.Utc,
             ) {
                 const createdAt = DateTime.formatIso(yield* DateTime.now);
 
                 const written = yield* Effect.tryPromise({
                     try: () =>
-                        db.prepare(PHOTOS_REGISTER_SQL).bind(key, tag, uploadedAt, createdAt).run(),
+                        db
+                            .prepare(PHOTOS_REGISTER_SQL)
+                            .bind(key, tag, DateTime.formatIso(uploadedAt), createdAt)
+                            .run(),
                     catch: failure("register"),
                 });
 
@@ -349,7 +352,7 @@ export class HeartsService extends Context.Service<HeartsService, HeartsOperatio
                 addComment: Effect.fn("Hearts.addComment")(function* (
                     key: CatPhotoKey,
                     visitorId: VisitorId,
-                    body: string,
+                    body: CommentBody,
                 ) {
                     return yield* (yield* active).addComment(key, visitorId, body);
                 }),

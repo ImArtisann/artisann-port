@@ -56,13 +56,14 @@ import {
     PROJECTION_RETRY_MS,
     PROJECTION_TIMEOUT_MS,
     sameNoteContent,
-    type ContentWriterAction,
+    ContentWriterAction,
     type ContentWriterResult,
     type ContentWriterState,
     type ApproveAction,
     type ContentWriterEnv,
     type DeleteNoteAction,
     type DurableObjectStateLike,
+    type RejectAction,
     type ReplaceAction,
 } from "./content-writer.ts";
 import {
@@ -75,17 +76,12 @@ import type { EffectRunner } from "./effect-runner.ts";
 
 const STATE_KEY = "state";
 
-/** A final decision on a note, recorded as a storage marker. */
-type MarkedDecision = "rejected" | "deleted";
+const markerKey = (decision: ContentDecision["decision"], id: ContentDecision["id"]) =>
+    `${decision}:${id}`;
 
-/** A persisted decision marker: only the note id and the decision, never the note text. */
-interface DecisionMarker {
-    readonly id: string;
-    readonly decision: string;
-}
-
-/** The storage key of one note's marker for one decision: `<decision>:<id>`. */
-const markerKey = (decision: MarkedDecision, id: string) => `${decision}:${id}`;
+type PublishedChange =
+    | { readonly outcome: "updated" | "approved" }
+    | { readonly outcome: "deleted"; readonly id: DeleteNoteAction["id"] };
 
 const equivalentNotes = Schema.toEquivalence(SiteContent.fields.notes);
 
@@ -249,7 +245,7 @@ export const ContentWriterBehavior = <Base extends new (...args: any[]) => Conte
         getState(): Promise<ContentWriterState> {
             return this.#run(
                 Effect.gen({ self: this }, function* () {
-                    return yield* this.#toWriterState(yield* this.#ensureState());
+                    return yield* this.#toWriterState(yield* this.#readOrBootstrapFromKv());
                 }),
             );
         }
@@ -258,7 +254,7 @@ export const ContentWriterBehavior = <Base extends new (...args: any[]) => Conte
             return this.#run(
                 encodeMigrationRpcAnswer(
                     Effect.gen({ self: this }, function* () {
-                        yield* this.#ensureState();
+                        yield* this.#readOrBootstrapFromKv();
 
                         return yield* this.#journal.prepare(epoch);
                     }),
@@ -270,7 +266,7 @@ export const ContentWriterBehavior = <Base extends new (...args: any[]) => Conte
             return this.#run(
                 encodeMigrationRpcAnswer(
                     Effect.gen({ self: this }, function* () {
-                        yield* this.#ensureState();
+                        yield* this.#readOrBootstrapFromKv();
 
                         return yield* this.#journal.status;
                     }),
@@ -295,7 +291,7 @@ export const ContentWriterBehavior = <Base extends new (...args: any[]) => Conte
                 encodeMigrationRpcAnswer(
                     Effect.gen({ self: this }, function* () {
                         yield* this.#pump();
-                        const current = yield* this.#readStored();
+                        const current = yield* this.#readAndCanonicalizeState();
 
                         if (
                             Option.isNone(current) ||
@@ -305,14 +301,14 @@ export const ContentWriterBehavior = <Base extends new (...args: any[]) => Conte
                             return yield* new ContentMigrationFailure({ reason: "unavailable" });
                         }
 
-                        return yield* this.#journal.fence(epoch, sequence);
+                        return yield* this.#journal.fence({ epoch, sequence });
                     }),
                 ),
             );
         }
 
         migrationComplete(epoch: SourcePosition["epoch"], sequence: SourcePosition["sequence"]) {
-            return this.#run(encodeMigrationRpcAnswer(this.#journal.complete(epoch, sequence)));
+            return this.#run(encodeMigrationRpcAnswer(this.#journal.complete({ epoch, sequence })));
         }
 
         apply(action: ContentWriterAction): Promise<WriterAnswer> {
@@ -329,20 +325,19 @@ export const ContentWriterBehavior = <Base extends new (...args: any[]) => Conte
                 if (!(yield* this.#journal.isLegacy))
                     return yield* new ContentWriterRefusal({ kind: "unavailable" });
 
-                if (action.action === "replace") return yield* this.#replace(action);
-
-                if (action.action === "approve") return yield* this.#approve(action);
-
-                if (action.action === "delete") return yield* this.#deleteNote(action);
-
-                return yield* this.#reject(action);
+                return yield* ContentWriterAction.match(action, {
+                    replace: (edit) => this.#replace(edit),
+                    approve: (approval) => this.#approve(approval),
+                    reject: (rejection) => this.#reject(rejection),
+                    delete: (deletion) => this.#deleteNote(deletion),
+                });
             });
         }
 
         /** CAS whole-document replace. Notes are preserved exactly, or refused. */
         #replace(action: ReplaceAction) {
             return Effect.gen({ self: this }, function* () {
-                const stored = yield* this.#ensureState();
+                const stored = yield* this.#readOrBootstrapFromKv();
 
                 if (action.revision !== stored.revision)
                     return yield* new ContentWriterRefusal({ kind: "conflict" });
@@ -368,30 +363,28 @@ export const ContentWriterBehavior = <Base extends new (...args: any[]) => Conte
                         document,
                         dirty: true,
                     },
-                    "updated",
+                    { outcome: "updated" },
                 );
             });
         }
 
+        #hasDecision(decision: ContentDecision["decision"], id: ContentDecision["id"]) {
+            return native("storage.get", () =>
+                this.writerState.storage.get<ContentDecision>(markerKey(decision, id)),
+            ).pipe(Effect.map(Option.isSome));
+        }
+
         #approve(action: ApproveAction) {
             return Effect.gen({ self: this }, function* () {
-                const stored = yield* this.#ensureState();
+                const stored = yield* this.#readOrBootstrapFromKv();
 
-                const marker = yield* native("storage.get", () =>
-                    this.writerState.storage.get<DecisionMarker>(markerKey("rejected", action.id)),
-                );
-
-                if (Option.isSome(marker)) {
+                if (yield* this.#hasDecision("rejected", action.id)) {
                     // A rejected submission is final: answered without publishing,
                     // without mutating anything.
                     return yield* this.#respond("already-rejected", stored);
                 }
 
-                const deleted = yield* native("storage.get", () =>
-                    this.writerState.storage.get<DecisionMarker>(markerKey("deleted", action.id)),
-                );
-
-                if (Option.isSome(deleted)) {
+                if (yield* this.#hasDecision("deleted", action.id)) {
                     // A deleted note is final: a stale or retried approval of its id
                     // must never append it back to the document.
                     return yield* this.#respond("not-found", stored);
@@ -404,23 +397,10 @@ export const ContentWriterBehavior = <Base extends new (...args: any[]) => Conte
                     if (!sameNoteContent(existing, action))
                         return yield* new ContentWriterRefusal({ kind: "validation" });
 
-                    // Publication state is only claimed once the mirror is confirmed:
-                    // a failed or uncertain projection keeps the decision pending.
-                    if (stored.dirty) {
-                        yield* this.#pump();
-                        const after = yield* this.#readStored();
+                    // The writer holds the lock, so only the pump can change this state.
+                    const confirmed = stored.dirty ? yield* this.#projectAndConfirm() : stored;
 
-                        if (Option.isNone(after) || after.value.dirty) {
-                            return yield* new ContentWriterRefusal({ kind: "unavailable" });
-                        }
-                    }
-
-                    const latest = yield* this.#readStored();
-
-                    return yield* this.#respond(
-                        "already-approved",
-                        Option.getOrElse(latest, () => stored),
-                    );
+                    return yield* this.#respond("already-approved", confirmed);
                 }
 
                 if (content.notes.length >= MAX_NOTES) {
@@ -453,14 +433,14 @@ export const ContentWriterBehavior = <Base extends new (...args: any[]) => Conte
                         document,
                         dirty: true,
                     },
-                    "approved",
+                    { outcome: "approved" },
                 );
             });
         }
 
         #deleteNote(action: DeleteNoteAction) {
             return Effect.gen({ self: this }, function* () {
-                const stored = yield* this.#ensureState();
+                const stored = yield* this.#readOrBootstrapFromKv();
                 const content = yield* decodeContentDocument(stored.document);
 
                 if (!content.notes.some((note) => note.id === action.id)) {
@@ -479,30 +459,23 @@ export const ContentWriterBehavior = <Base extends new (...args: any[]) => Conte
                     updatedAt: nextUpdatedAt(Option.fromNullOr(content.updatedAt), now),
                 });
 
-                const result = yield* this.#commit(
+                return yield* this.#commit(
                     {
                         revision: stored.revision + 1,
                         publishedRevision: stored.publishedRevision,
                         document,
                         dirty: true,
                     },
-                    "deleted",
-                    Option.some({ id: action.id }),
+                    { outcome: "deleted", id: action.id },
                 );
-
-                return result;
             });
         }
 
-        #reject(action: { action: "reject"; id: string }) {
+        #reject(action: RejectAction) {
             return Effect.gen({ self: this }, function* () {
-                const stored = yield* this.#ensureState();
+                const stored = yield* this.#readOrBootstrapFromKv();
 
-                const marker = yield* native("storage.get", () =>
-                    this.writerState.storage.get<DecisionMarker>(markerKey("rejected", action.id)),
-                );
-
-                if (Option.isSome(marker)) {
+                if (yield* this.#hasDecision("rejected", action.id)) {
                     return yield* this.#respond("already-rejected", stored);
                 }
 
@@ -524,10 +497,7 @@ export const ContentWriterBehavior = <Base extends new (...args: any[]) => Conte
                 yield* this.#journal.write(
                     (storage) =>
                         transactional(() =>
-                            storage.put(markerKey("rejected", action.id), {
-                                id: action.id,
-                                decision: "rejected",
-                            } satisfies DecisionMarker),
+                            storage.put(markerKey(rejection.decision, rejection.id), rejection),
                         ),
                     Option.some(rejection),
                 );
@@ -541,11 +511,7 @@ export const ContentWriterBehavior = <Base extends new (...args: any[]) => Conte
          * The mutation is durable either way; only a confirmed mirror lets the
          * success outcome be claimed, otherwise the caller sees 503.
          */
-        #commit(
-            next: StoredState,
-            outcome: "updated" | "approved" | "deleted",
-            deletion = Option.none<{ readonly id: string }>(),
-        ) {
+        #commit(next: StoredState, change: PublishedChange) {
             return Effect.gen({ self: this }, function* () {
                 // Arm recovery before committing authority: termination between the
                 // durable write and the projection must not strand an approved note.
@@ -559,32 +525,39 @@ export const ContentWriterBehavior = <Base extends new (...args: any[]) => Conte
                     yield* native("storage.setAlarm", () => this.writerState.storage.setAlarm(due));
                 }
 
+                const deletion =
+                    change.outcome === "deleted"
+                        ? Option.some<ContentDecision>({ id: change.id, decision: change.outcome })
+                        : Option.none<ContentDecision>();
+
                 yield* this.#journal.write(
                     (storage) =>
                         Effect.gen(function* () {
                             yield* transactional(() => storage.put(STATE_KEY, next));
 
                             if (Option.isSome(deletion)) {
+                                const marker = deletion.value;
                                 yield* transactional(() =>
-                                    storage.put(markerKey("deleted", deletion.value.id), {
-                                        id: deletion.value.id,
-                                        decision: "deleted",
-                                    } satisfies DecisionMarker),
+                                    storage.put(markerKey(marker.decision, marker.id), marker),
                                 );
                             }
                         }),
-                    Option.map(deletion, ({ id }): ContentDecision => ({
-                        id,
-                        decision: "deleted",
-                    })),
+                    deletion,
                 );
+
+                return yield* this.#respond(change.outcome, yield* this.#projectAndConfirm());
+            });
+        }
+
+        #projectAndConfirm() {
+            return Effect.gen({ self: this }, function* () {
                 yield* this.#pump();
-                const stored = yield* this.#readStored();
+                const stored = yield* this.#readAndCanonicalizeState();
 
                 if (Option.isNone(stored) || stored.value.dirty)
                     return yield* new ContentWriterRefusal({ kind: "unavailable" });
 
-                return yield* this.#respond(outcome, stored.value);
+                return stored.value;
             });
         }
 
@@ -623,7 +596,7 @@ export const ContentWriterBehavior = <Base extends new (...args: any[]) => Conte
                 }
 
                 this.#inFlightWrite = Option.none();
-                const stored = yield* this.#readStored();
+                const stored = yield* this.#readAndCanonicalizeState();
 
                 if (Option.isNone(stored) || !stored.value.dirty) return;
                 const owed = stored.value;
@@ -667,8 +640,8 @@ export const ContentWriterBehavior = <Base extends new (...args: any[]) => Conte
             return settleWithin(write);
         }
 
-        #readStored() {
-            return Effect.gen({ self: this }, function* () {
+        #readAndCanonicalizeState() {
+            return Effect.gen({ self: this }, function* readAndMigrateLegacyDocument() {
                 const stored = yield* native("storage.get", () =>
                     this.writerState.storage.get<StoredState>(STATE_KEY),
                 );
@@ -700,9 +673,9 @@ export const ContentWriterBehavior = <Base extends new (...args: any[]) => Conte
             });
         }
 
-        #ensureState() {
+        #readOrBootstrapFromKv() {
             return Effect.gen({ self: this }, function* () {
-                const stored = yield* this.#readStored();
+                const stored = yield* this.#readAndCanonicalizeState();
 
                 if (Option.isSome(stored)) return stored.value;
 

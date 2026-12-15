@@ -45,22 +45,12 @@ const BrowseAction = Schema.Literals(["prev", "next", "select", "delete", "cance
 type BrowseAction = typeof BrowseAction.Type;
 
 /** R2 ETags are hex, with a `-<parts>` suffix for multipart objects; bounded to fit 100 chars. */
-const CONFIRMABLE_ETAG_PATTERN = /^[A-Za-z0-9-]{1,48}$/u;
+const ConfirmableEtag = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9-]{1,48}$/u)).pipe(
+    Schema.brand("Discord.ConfirmableEtag"),
+);
 
-const ConfirmableEtag = Schema.String.check(Schema.isPattern(CONFIRMABLE_ETAG_PATTERN));
-
-export const photosCustomId = (tag: PhotoTag, action: BrowseAction, photoId: string): string =>
+export const photosCustomId = (tag: PhotoTag, action: BrowseAction, photoId: PhotoId): string =>
     `photos:${tag}:${action}:${photoId}`;
-
-/** The confirm button, or `None` when the listed ETag cannot travel in a custom id. */
-export const photosConfirmCustomId = (
-    tag: PhotoTag,
-    photoId: string,
-    etag: string,
-): Option.Option<string> =>
-    CONFIRMABLE_ETAG_PATTERN.test(etag)
-        ? Option.some(`photos:${tag}:confirm:${photoId}:${etag}`)
-        : Option.none();
 
 const BrowseRequest = Schema.Struct({ action: BrowseAction, tag: PhotoTag, photoId: PhotoId });
 
@@ -127,18 +117,15 @@ export const PhotosCustomId = Schema.String.check(Schema.isMaxLength(100)).pipe(
 );
 
 /** The interaction id embedded in a managed photo key, or `None`. */
-export const photoIdFromKey = (tag: PhotoTag, key: string): Option.Option<string> => {
+export const photoIdFromKey = (tag: PhotoTag, key: string): Option.Option<PhotoId> => {
     const prefix = `${tag}/`;
 
     if (!key.startsWith(prefix) || !key.endsWith(".webp")) return Option.none();
-    const id = key.slice(prefix.length, key.length - ".webp".length);
 
-    return Option.exists(
-        Schema.decodeOption(PhotoId)(id),
+    return Option.filter(
+        Schema.decodeOption(PhotoId)(key.slice(prefix.length, key.length - ".webp".length)),
         (photoId) => photoKey(tag, photoId) === key,
-    )
-        ? Option.some(id)
-        : Option.none();
+    );
 };
 
 // === Gallery rendering =======================================================
@@ -261,29 +248,28 @@ export const renderGallery = (
 
 /** The explicit delete confirmation for one photo version; no storage effect. */
 export const renderDeleteConfirmation = (
-    tag: PhotoTag,
     photo: Photo,
-    photoId: string,
-    confirmId: string,
+    request: ConfirmRequest,
 ): GalleryPayload => ({
     content: Option.none(),
     embeds: [
         {
             image: { url: photo.url },
-            title: `Delete this ${tag} photo?`,
+            title: `Delete this ${request.tag} photo?`,
             timestamp: photo.uploadedAt,
-            footer: { text: `id ${photoId}` },
+            footer: { text: `id ${request.photoId}` },
         },
     ],
     components: [
         UI.row([
             UI.button({
-                custom_id: confirmId,
+                // Carries the exact listed version the owner is shown.
+                custom_id: `photos:${request.tag}:confirm:${request.photoId}:${request.etag}`,
                 label: "Confirm delete",
                 style: 4,
             }),
             UI.button({
-                custom_id: photosCustomId(tag, "cancel", photoId),
+                custom_id: photosCustomId(request.tag, "cancel", request.photoId),
                 label: "Cancel",
                 style: 2,
             }),
@@ -340,13 +326,17 @@ export const uploadPhotoFlow = Effect.fn("Photos.uploadFlow")(function* (
         return ephemeralResponse("Attachments must be 20 MiB or smaller.");
     }
 
-    const interactionId = interaction.id;
+    // The interaction id names the stored photo, so it must decode as one.
+    const photoId = Schema.decodeOption(PhotoId)(interaction.id);
+
+    if (Option.isNone(photoId)) return ephemeralResponse("This upload could not be identified.");
+
     yield* queueReportedJob(
         interaction,
         Effect.gen(function* () {
             const bytes = yield* downloadAttachment(client, url.value);
             const normalized = yield* normalizer.normalize(bytes);
-            const key = yield* photoClient.putPhoto(tag, interactionId, normalized.bytes);
+            const key = yield* photoClient.putPhoto(tag, photoId.value, normalized.bytes);
             const publicUrlOption = photoUrl(key, config.assetsHost);
 
             if (Option.isNone(publicUrlOption)) {
@@ -391,11 +381,11 @@ export const browsePhotosFlow = Effect.fn("Photos.browseFlow")(function* (
     return deferredEphemeralAck;
 });
 
-const galleryIndexOf = ({ tag, photos }: GalleryListing, photoId: string) =>
+const galleryIndexOf = ({ tag, photos }: GalleryListing, photoId: PhotoId) =>
     photos.findIndex((photo) => Option.contains(photoIdFromKey(tag, photo.key), photoId));
 
 /** `prev`/`next`: step from the shown photo, wrapping; a vanished photo resets to the newest. */
-const stepGallery = (listing: GalleryListing, photoId: string, delta: number): GalleryPayload => {
+const stepGallery = (listing: GalleryListing, photoId: PhotoId, delta: number): GalleryPayload => {
     const { tag, photos } = listing;
 
     if (photos.length === 0) return emptyGalleryPayload(tag);
@@ -418,7 +408,7 @@ const stepGallery = (listing: GalleryListing, photoId: string, delta: number): G
 
 const selectFromGallery = (
     listing: GalleryListing,
-    chosenFromSelect: Option.Option<string>,
+    chosenFromSelect: Option.Option<PhotoId>,
 ): GalleryPayload => {
     const chosen = Option.filter(chosenFromSelect, (id) => galleryIndexOf(listing, id) !== -1);
 
@@ -434,7 +424,7 @@ const selectFromGallery = (
 /** `delete`: ask for confirmation, carrying the listed ETag in the confirm button. */
 const deletionPrompt = Effect.fn("Photos.deletionPrompt")(function* (
     listing: GalleryListing,
-    photoId: string,
+    photoId: PhotoId,
 ) {
     const tag = listing.tag;
     const photo = listing.photos[galleryIndexOf(listing, photoId)];
@@ -446,17 +436,21 @@ const deletionPrompt = Effect.fn("Photos.deletionPrompt")(function* (
             Option.some("That photo was already deleted — showing the newest."),
         );
     const listedId = photoIdFromKey(tag, photo.key);
+    const etag = Schema.decodeOption(ConfirmableEtag)(photo.etag);
 
-    const confirmId = Option.flatMap(listedId, (id) => photosConfirmCustomId(tag, id, photo.etag));
-
-    if (Option.isNone(listedId) || Option.isNone(confirmId)) {
+    if (Option.isNone(listedId) || Option.isNone(etag)) {
         return yield* new AttachmentError({
             message: "Stored photo key or version is invalid.",
             cause: undefined,
         });
     }
 
-    return renderDeleteConfirmation(tag, photo, listedId.value, confirmId.value);
+    return renderDeleteConfirmation(photo, {
+        action: "confirm",
+        tag,
+        photoId: listedId.value,
+        etag: etag.value,
+    });
 });
 
 /** `confirm`: delete only the exact version the owner saw, then render the fresh listing. */
@@ -481,7 +475,7 @@ const deleteConfirmedPhoto = Effect.fn("Photos.deleteConfirmed")(function* (
             Option.some("That photo changed after you chose it — nothing was deleted."),
         );
 
-    yield* photoClient.deletePhoto(listing.tag, parsed.photoId, parsed.etag);
+    yield* photoClient.deletePhoto(parsed);
 
     const remaining: GalleryListing = {
         tag: listing.tag,
@@ -494,7 +488,7 @@ const deleteConfirmedPhoto = Effect.fn("Photos.deleteConfirmed")(function* (
 const galleryAfterAction = (
     photoClient: BotPhotoClientService,
     parsed: ParsedPhotosCustomId,
-    chosenFromSelect: Option.Option<string>,
+    chosenFromSelect: Option.Option<PhotoId>,
     listing: GalleryListing,
 ): Effect.Effect<GalleryPayload, AttachmentError | BotStorageError> => {
     switch (parsed.action) {
@@ -538,7 +532,11 @@ export const handlePhotosComponent = Effect.gen(function* () {
     const parsed = decoded.success;
 
     const chosenFromSelect =
-        "values" in data ? Option.fromNullishOr(data.values[0]) : Option.none<string>();
+        "values" in data
+            ? Option.flatMap(Option.fromNullishOr(data.values[0]), (value) =>
+                  Schema.decodeOption(PhotoId)(value),
+              )
+            : Option.none<PhotoId>();
 
     const job = Effect.gen(function* () {
         const listing: GalleryListing = {

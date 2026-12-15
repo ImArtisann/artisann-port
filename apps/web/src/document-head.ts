@@ -1,5 +1,5 @@
 import { DEFAULT_ASSETS_HOST } from "@artisann-port/assets/config";
-import { assetDimensions, assetHost, assetUrl, requireAssetPath } from "@artisann-port/assets/urls";
+import { assetDimensions, assetUrl, requireAssetPath } from "@artisann-port/assets/urls";
 
 /** The build's settings for `index.html`'s head. */
 export interface DocumentHeadSettings {
@@ -34,10 +34,12 @@ const SOCIAL_ASSET = requireAssetPath("opengraph/site.png");
  * can read them and Turnstile can find its script.
  */
 export const fillDocumentHead = (html: string, settings: DocumentHeadSettings): string => {
-    const socialImage = assetUrl(
-        SOCIAL_ASSET,
-        `https://${assetHost(settings.assetsHost) || DEFAULT_ASSETS_HOST}`,
-    );
+    const host = settings.assetsHost
+        .trim()
+        .replace(/^https?:\/\//iu, "")
+        .replace(/\/+$/, "");
+
+    const socialImage = assetUrl(SOCIAL_ASSET, new URL(`https://${host || DEFAULT_ASSETS_HOST}`));
 
     const { width, height } = assetDimensions(SOCIAL_ASSET);
 

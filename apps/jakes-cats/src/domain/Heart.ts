@@ -1,6 +1,6 @@
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import type { DeckPhoto } from "./Contracts.ts";
+import { CatPhotoKey, type DeckPhoto } from "./Contracts.ts";
 
 /**
  * What this visitor's hearts and the live counts tell about one photo, kept beside the fetched
@@ -18,15 +18,15 @@ export const Heart = Schema.Struct({
 export type Heart = typeof Heart.Type;
 
 /** Each photo's `Heart`, by managed key. */
-export const Hearts = Schema.Record(Schema.String, Heart);
+export const Hearts = Schema.Record(CatPhotoKey, Heart);
 
 export type Hearts = typeof Hearts.Type;
 
 const unheard: Heart = { pending: null, hearted: false, likes: 0 };
 
-const heartOf = (hearts: Hearts, key: string) => Option.fromNullishOr(hearts[key]);
+const heartOf = (hearts: Hearts, key: CatPhotoKey) => Option.fromNullishOr(hearts[key]);
 
-const withHeart = (hearts: Hearts, key: string, heart: Heart): Hearts => ({
+const withHeart = (hearts: Hearts, key: CatPhotoKey, heart: Heart): Hearts => ({
     ...hearts,
     [key]: heart,
 });
@@ -65,7 +65,7 @@ export const requestHeart = (hearts: Hearts, shown: DeckPhoto): Option.Option<He
 };
 
 /** A count the server reported for the photo. */
-export const countHeart = (hearts: Hearts, key: string, likes: number): Hearts => {
+export const countHeart = (hearts: Hearts, key: CatPhotoKey, likes: number): Hearts => {
     const heart = Option.getOrElse(heartOf(hearts, key), () => unheard);
 
     return withHeart(hearts, key, { ...heart, likes: Math.max(heart.likes, likes) });
@@ -74,7 +74,7 @@ export const countHeart = (hearts: Hearts, key: string, likes: number): Hearts =
 /** The pending heart the server stored, with the count to announce; none without one. */
 export const confirmHeart = (
     hearts: Hearts,
-    key: string,
+    key: CatPhotoKey,
     stored: number,
 ): Option.Option<readonly [Hearts, number]> =>
     Option.flatMap(heartOf(hearts, key), (heart) => {
@@ -94,7 +94,7 @@ export const confirmHeart = (
  */
 export const dropHeart = (
     hearts: Hearts,
-    key: string,
+    key: CatPhotoKey,
     observed: Option.Option<number>,
 ): Option.Option<Hearts> =>
     Option.flatMap(heartOf(hearts, key), (heart) =>
@@ -113,7 +113,7 @@ export const dropHeart = (
     );
 
 /** Whether the server holds the visitor's heart pending an answer. */
-export const isPending = (hearts: Hearts, key: string) =>
+export const isPending = (hearts: Hearts, key: CatPhotoKey) =>
     Option.exists(heartOf(hearts, key), (heart) => heart.pending !== null);
 
 /** The words the deck and the photo page announce once a heart is stored. */

@@ -11,32 +11,41 @@ export const PORTFOLIO_API_ORIGIN = "https://presence.artisann.dev";
 
 export const PRESENCE_WEBSOCKET_PATH = "/presence";
 
+/** What follows the host of a bare origin: a root path and nothing else. */
+const bareOriginParts = {
+    pathname: Schema.Literal("/"),
+    username: Schema.Literal(""),
+    password: Schema.Literal(""),
+    search: Schema.Literal(""),
+    hash: Schema.Literal(""),
+};
+
 /** A bare origin over HTTPS, or over HTTP on an explicitly port-qualified loopback host. */
 const isOriginLocation = Schema.is(
     Schema.Union([
         Schema.Struct({
+            ...bareOriginParts,
             protocol: Schema.Literal("https:"),
             hostname: Schema.NonEmptyString,
-            pathname: Schema.Literal("/"),
-            username: Schema.Literal(""),
-            password: Schema.Literal(""),
-            search: Schema.Literal(""),
-            hash: Schema.Literal(""),
         }),
         Schema.Struct({
+            ...bareOriginParts,
             protocol: Schema.Literal("http:"),
             hostname: Schema.Literals(["localhost", "127.0.0.1"]),
-            pathname: Schema.Literal("/"),
-            username: Schema.Literal(""),
-            password: Schema.Literal(""),
-            search: Schema.Literal(""),
-            hash: Schema.Literal(""),
             authority: Schema.String.check(
                 Schema.isPattern(/^(?:localhost|127\.0\.0\.1):[0-9]+$/iu),
             ),
         }),
     ]),
 );
+
+/**
+ * The authority exactly as written in `value`. URL normalizes the default :80 away, so local
+ * HTTP is checked on this raw form, which must always name a port.
+ */
+function rawAuthority(value: string): string {
+    return value.slice(value.indexOf("//") + 2).split("/")[0] ?? "";
+}
 
 /**
  * The base origin typed clients target. Production origins must use HTTPS; local
@@ -57,9 +66,7 @@ export const PortfolioApiOrigin = Schema.String.check(
                     password: url.password,
                     search: url.search,
                     hash: url.hash,
-                    // URL normalizes the default :80 away, so local HTTP is checked on the
-                    // raw authority, which must always name a port.
-                    authority: value.slice(value.indexOf("//") + 2).split("/")[0] ?? "",
+                    authority: rawAuthority(value),
                 }),
             ),
         { identifier: "Presence.PortfolioApiOrigin" },

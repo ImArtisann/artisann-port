@@ -31,9 +31,10 @@ import {
     type NoteFinalizedOutcome,
     NoteSubmissionId,
     type NoteReviewPayload,
+    type ParsedWebhookUrl,
 } from "@artisann-port/presence/notes";
 import type { BotConfigService } from "./config.ts";
-import { BotConfig, notesWebhookUrl } from "./config.ts";
+import { BotConfig, BotVariable, notesWebhookUrl } from "./config.ts";
 import {
     BotContentClient,
     type BotContentClientService,
@@ -54,9 +55,17 @@ export class NotesWebhookError extends Schema.TaggedError<
     { readonly brand: unique symbol }
 >()("Discord.NotesWebhookError", {
     /** Which configuration field failed; never the secret value. */
-    field: Schema.String,
+    field: BotVariable,
     /** Sanitized reason tag, safe to log and to show the owner. */
-    reason: Schema.String,
+    reason: Schema.Literals([
+        "missing",
+        "unparseable",
+        "url-id-mismatch",
+        "unreachable",
+        "not-application-owned",
+        "channel-mismatch",
+        "guild-mismatch",
+    ]),
 }) {}
 
 /**
@@ -80,9 +89,9 @@ interface DecisionJobInput {
     readonly interactionToken: string;
     readonly content: BotContentClientService;
     readonly config: BotConfigService;
-    readonly webhook: { readonly id: string; readonly token: string };
+    readonly webhook: ParsedWebhookUrl;
     readonly action: NoteDecisionAction;
-    readonly submissionId: string;
+    readonly submissionId: NoteSubmissionId;
     readonly sourceMessageId: string;
 }
 
@@ -108,8 +117,10 @@ const restFailureReason = (error: DiscordRESTError | Cause.Cause<unknown>): stri
     });
 
 /** Sanitized, single-line log for one decision failure; never a cause dump. */
-const logDecisionFailure = (operation: string, reason: string) =>
-    Effect.logError(`Notes: ${operation} failed (${reason})`);
+const logDecisionFailure = (
+    step: NoteDecisionAction | "fetch" | "identity" | "finalize" | "report-owner",
+    reason: string,
+) => Effect.logError(`Notes: ${step} failed (${reason})`);
 
 /**
  * Replace the review message with its finalized form: outcome text, no
@@ -415,7 +426,7 @@ export const verifyNotesWebhook: Effect.Effect<void, NotesWebhookError, BotConfi
         const webhookResponse = fetched.success;
 
         const applicationOwned =
-            webhookResponse.type === 1 &&
+            webhookResponse.type === Discord.WebhookTypes.GUILD_INCOMING &&
             "application_id" in webhookResponse &&
             webhookResponse.application_id === config.clientId;
 

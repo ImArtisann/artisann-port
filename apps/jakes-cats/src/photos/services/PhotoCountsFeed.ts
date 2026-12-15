@@ -1,3 +1,4 @@
+import type { CatPhotoKey } from "#domain/Contracts";
 import { CatsApi } from "@artisann-port/cats-domain/cats.api";
 import * as Domain from "@alchemy.run/domain";
 import * as Context from "effect/Context";
@@ -29,7 +30,7 @@ export class PhotoCountsFeed extends Context.Service<
     PhotoCountsFeed,
     {
         /** Each stored count of the photo; a missing state sends nothing. */
-        readonly watch: (key: string) => Stream.Stream<number, unknown>;
+        readonly watch: (key: CatPhotoKey) => Stream.Stream<number, unknown>;
     }
 >()("cats/PhotoCountsFeed") {
     /**

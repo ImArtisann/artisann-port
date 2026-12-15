@@ -62,5 +62,7 @@ PERSONAL_DISCORD_BOT_PLAN.md
 DESIGN.md
 PRODUCT.md
 tools/design-files
+packages/assets/Pencil
+packages/assets/sprites
 Dockerfile
 compose.yaml

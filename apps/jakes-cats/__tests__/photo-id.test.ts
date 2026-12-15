@@ -9,7 +9,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { PhotoId } from "@artisann-port/presence/photos";
-import { decodeCatPhotoKey, photoIdOf } from "../src/domain/Contracts.ts";
+import { CatPhotoKey, catPhotoKeyOf, photoIdOf } from "../src/domain/Contracts.ts";
 import { nextPhotoId, SnowflakeTail, syntheticPhotoId } from "../src/server/photo-id.ts";
 
 /** Today's clock and 2100-01-01, the realistic span this site mints ids in. */
@@ -55,22 +55,24 @@ describe("nextPhotoId", () => {
     });
 });
 
-describe("decodeCatPhotoKey", () => {
-    it("reads a managed cat key and the snowflake inside it", () => {
-        const decoded = decodeCatPhotoKey(MANAGED_KEY);
+describe("CatPhotoKey", () => {
+    const isCatPhotoKey = Schema.is(CatPhotoKey);
 
-        expect(decoded).toEqual(Option.some(MANAGED_KEY));
-        expect(Option.map(decoded, photoIdOf)).toEqual(Option.some("123456789012345678"));
+    it("reads a managed cat key and the snowflake inside it, and builds it back", () => {
+        const managed = Schema.decodeSync(CatPhotoKey)(MANAGED_KEY);
+
+        expect(photoIdOf(managed)).toBe("123456789012345678");
+        expect(catPhotoKeyOf(photoIdOf(managed))).toBe(MANAGED_KEY);
     });
 
     it("refuses keys the gallery would not list as a cat", () => {
-        expect(decodeCatPhotoKey("life/123456789012345678.webp")).toEqual(Option.none());
-        expect(decodeCatPhotoKey("life/x.webp")).toEqual(Option.none());
-        expect(decodeCatPhotoKey("cats/123.webp")).toEqual(Option.none());
-        expect(decodeCatPhotoKey("cats/123456789012345678.png")).toEqual(Option.none());
-        expect(decodeCatPhotoKey("../cats/123456789012345678.webp")).toEqual(Option.none());
+        expect(isCatPhotoKey("life/123456789012345678.webp")).toBe(false);
+        expect(isCatPhotoKey("life/x.webp")).toBe(false);
+        expect(isCatPhotoKey("cats/123.webp")).toBe(false);
+        expect(isCatPhotoKey("cats/123456789012345678.png")).toBe(false);
+        expect(isCatPhotoKey("../cats/123456789012345678.webp")).toBe(false);
         expect(
-            decodeCatPhotoKey("cats/123456789012345678.webp/../../life/123456789012345678.webp"),
-        ).toEqual(Option.none());
+            isCatPhotoKey("cats/123456789012345678.webp/../../life/123456789012345678.webp"),
+        ).toBe(false);
     });
 });

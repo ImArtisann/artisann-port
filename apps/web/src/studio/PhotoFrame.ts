@@ -19,6 +19,10 @@ function paint(context: CanvasRenderingContext2D, image: HTMLImageElement) {
 
 type Step = -1 | 1;
 
+type ViewerEvent = "open" | "dismiss";
+
+const photoLabels: Record<PhotoTag, string> = { life: "Personal photo", cats: "Cat photo" };
+
 interface Navigation {
     hold: (pressed: boolean) => void;
     move: (step: Step) => void;
@@ -123,7 +127,7 @@ function gestures(target: HTMLElement, { hold, move, activate }: Navigation, sig
 function rotate(
     root: HTMLElement,
     photos: Photo[],
-    setOpen: (open: boolean) => void,
+    emit: (event: ViewerEvent) => void,
     tag: PhotoTag,
 ) {
     const frame = root.querySelector("button");
@@ -183,7 +187,7 @@ function rotate(
 
         const image = new Image();
         image.className = "original";
-        image.alt = tag === "life" ? "Personal photo" : "Cat photo";
+        image.alt = photoLabels[tag];
         image.draggable = false;
         image.referrerPolicy = "no-referrer";
         pending = Option.some(image);
@@ -261,12 +265,12 @@ function rotate(
             move,
             activate: () => {
                 resume();
-                setOpen(true);
+                emit("open");
             },
         },
         signal,
     );
-    gestures(viewer, { hold, move, activate: () => setOpen(false) }, signal);
+    gestures(viewer, { hold, move, activate: () => emit("dismiss") }, signal);
     load(0, 1);
 
     return () => {
@@ -281,7 +285,7 @@ const Slideshow = Mount.makeStream(
     "Shelf.slideshow",
     { args: { tag: PhotoTag } },
     (node: HTMLElement, { tag }) =>
-        Stream.callback<boolean, never, PortfolioApi>(
+        Stream.callback<ViewerEvent, never, PortfolioApi>(
             Effect.fnUntraced(function* (queue) {
                 const api = yield* PortfolioApi;
 
@@ -300,7 +304,7 @@ const Slideshow = Mount.makeStream(
 
                 yield* Effect.acquireRelease(
                     Effect.sync(() =>
-                        rotate(node, photos, (value) => Queue.offerUnsafe(queue, value), tag),
+                        rotate(node, photos, (event) => Queue.offerUnsafe(queue, event), tag),
                     ),
                     (stop) => Effect.sync(stop),
                 );
@@ -314,12 +318,12 @@ export function PhotoFrame<M>(
     tag: PhotoTag,
     { active, open, dismiss }: { active: boolean; open: M; dismiss: M },
 ) {
-    const label = tag === "life" ? "Personal photo" : "Cat photo";
+    const label = photoLabels[tag];
 
     return h.div
         .key(tag)
         .class("gallery")
-        .onMount(Mount.map(Slideshow({ tag }), (show) => (show ? open : dismiss)))
+        .onMount(Mount.map(Slideshow({ tag }), (event) => (event === "open" ? open : dismiss)))
         .children(
             h.button
                 .class("photo-frame", tag)

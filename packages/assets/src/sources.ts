@@ -25,6 +25,9 @@ export interface CollectedAsset extends AssetEntry {
     readonly file: string;
 }
 
+/** One image to collect: its path relative to `images/` and its file on disk. */
+type SourceImage = Pick<CollectedAsset, "path" | "file">;
+
 /**
  * `brand/logo.png` -> `brand/logo.a1b2c3d4.png`. The digest is over the file
  * bytes, so the key is stable across machines and changes only when the image
@@ -55,24 +58,20 @@ const listImageFiles = Effect.fn("Assets.listImageFiles")(function* (sourceDirec
 
     const candidates = entries
         .map((entry) => entry.split(paths.sep).join("/"))
-        .filter((path) => !path.split("/").some((segment) => segment.startsWith(".")));
+        .filter((path) => !path.split("/").some((segment) => segment.startsWith(".")))
+        .toSorted()
+        .map((path): SourceImage => ({ path, file: paths.join(sourceDirectory, path) }));
 
-    const files = yield* Effect.filter(candidates, (path) =>
-        fs.lstat(paths.join(sourceDirectory, path)).pipe(
+    return yield* Effect.filter(candidates, (image) =>
+        fs.lstat(image.file).pipe(
             Effect.map((info) => info.type === "File"),
             Effect.mapError((error) => new AssetError({ message: error.message })),
         ),
     );
-
-    return files.toSorted();
 });
 
-const collectAsset = Effect.fn("Assets.collectAsset")(function* (
-    sourceDirectory: string,
-    path: string,
-) {
+const collectAsset = Effect.fn("Assets.collectAsset")(function* ({ path, file }: SourceImage) {
     const fs = yield* FileSystem.FileSystem;
-    const paths = yield* Path.Path;
     const extension = path.slice(path.lastIndexOf(".")).toLowerCase();
 
     if (!Object.hasOwn(ASSET_CONTENT_TYPES, extension)) {
@@ -85,8 +84,6 @@ const collectAsset = Effect.fn("Assets.collectAsset")(function* (
 
     // SAFETY: the own-key check above narrows extension to a declared key.
     const contentType = ASSET_CONTENT_TYPES[extension as keyof typeof ASSET_CONTENT_TYPES];
-
-    const file = paths.join(sourceDirectory, path);
 
     const data = yield* fs
         .readFile(file)
@@ -125,7 +122,7 @@ const collectAsset = Effect.fn("Assets.collectAsset")(function* (
 export const collectAssets = Effect.gen(function* () {
     const paths = yield* Path.Path;
     const sourceDirectory = paths.join(import.meta.dirname, "..", ASSET_SOURCE_DIRECTORY);
-    const files = yield* listImageFiles(sourceDirectory);
+    const images = yield* listImageFiles(sourceDirectory);
 
-    return yield* Effect.forEach(files, (path) => collectAsset(sourceDirectory, path));
+    return yield* Effect.forEach(images, (image) => collectAsset(image));
 });

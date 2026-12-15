@@ -406,7 +406,7 @@ const makePhotoStorage = (state: PhotoStorageState): BotPhotoClientService => ({
             return state.photos;
         }),
     putPhoto: () => Effect.die("unexpected putPhoto in photo test"),
-    deletePhoto: (_tag, photoId, etag) => {
+    deletePhoto: ({ photoId, etag }) => {
         state.deleted.push(`${photoId}@${etag}`);
         state.photos = state.photos.filter((photo) => !photo.key.includes(`/${photoId}.`));
 

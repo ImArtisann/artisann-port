@@ -34,7 +34,7 @@ const WORKFLOW_SECRET_NAMES = [
     "TYPESAFE_API_KEY",
 ] as const;
 
-const readWorkflowSecrets = Effect.fn("readWorkflowSecrets")(function* () {
+const workflowSecrets = Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
 
     const discordEnv = (yield* fs.exists(DISCORD_ENV_FILE).pipe(Effect.orDie))
@@ -43,32 +43,32 @@ const readWorkflowSecrets = Effect.fn("readWorkflowSecrets")(function* () {
           )
         : Option.none<ConfigProvider.ConfigProvider>();
 
-    return yield* Effect.forEach(WORKFLOW_SECRET_NAMES, (name) =>
-        Effect.gen(function* () {
-            const config = Config.option(Config.NonEmptyString(name));
-            const local = yield* config;
+    return Effect.fn("readWorkflowSecret")(function* (
+        name: (typeof WORKFLOW_SECRET_NAMES)[number],
+    ) {
+        const config = Config.option(Config.NonEmptyString(name));
+        const local = yield* config;
 
-            const discord = Option.isSome(discordEnv)
-                ? yield* config.parse(discordEnv.value)
-                : Option.none<string>();
+        const discord = Option.isSome(discordEnv)
+            ? yield* config.parse(discordEnv.value)
+            : Option.none<string>();
 
-            if (Option.isSome(local) && Option.isSome(discord) && local.value !== discord.value) {
-                return yield* Effect.die(
-                    new Error(`${name} differs between the shell or .env and .env.discord`),
-                );
-            }
+        if (Option.isSome(local) && Option.isSome(discord) && local.value !== discord.value) {
+            return yield* Effect.die(
+                new Error(`${name} differs between the shell or .env and .env.discord`),
+            );
+        }
 
-            const value = Option.orElse(local, () => discord);
+        const value = Option.orElse(local, () => discord);
 
-            if (Option.isNone(value)) {
-                return yield* Effect.die(
-                    new Error(`${name} is not set in the shell, .env, or .env.discord`),
-                );
-            }
+        if (Option.isNone(value)) {
+            return yield* Effect.die(
+                new Error(`${name} is not set in the shell, .env, or .env.discord`),
+            );
+        }
 
-            return { name, value: Redacted.make(value.value) };
-        }),
-    );
+        return Redacted.make(value.value);
+    });
 });
 
 /**
@@ -84,7 +84,7 @@ export default Alchemy.Stack(
         state: Cloudflare.state(),
     },
     Effect.gen(function* () {
-        const workflowSecrets = yield* readWorkflowSecrets();
+        const readSecret = yield* workflowSecrets;
 
         const repository = yield* GitHub.Repository("Repository", {
             owner: OWNER,
@@ -115,6 +115,15 @@ export default Alchemy.Stack(
             return yield* Effect.die(new Error('Cloudflare zone "artisann.dev" was not found'));
         }
 
+        const studioZone = yield* Cloudflare.Zone.findZoneByName({
+            accountId,
+            name: "jak.es",
+        }).pipe(Effect.orDie);
+
+        if (!studioZone) {
+            return yield* Effect.die(new Error('Cloudflare zone "jak.es" was not found'));
+        }
+
         const catsZone = yield* Cloudflare.Zone.findZoneByName({
             accountId,
             name: "jakes.cat",
@@ -138,6 +147,7 @@ export default Alchemy.Stack(
                         "Queues Write",
                         "Account Settings Write",
                         "Workers Tail Read",
+                        "Turnstile Sites Write",
                     ],
                     resources: { [`com.cloudflare.api.account.${accountId}`]: "*" },
                 },
@@ -149,7 +159,10 @@ export default Alchemy.Stack(
                         "Workers Routes Write",
                         "Dynamic URL Redirects Write",
                     ],
-                    resources: { [`com.cloudflare.api.account.zone.${zone.id}`]: "*" },
+                    resources: {
+                        [`com.cloudflare.api.account.zone.${zone.id}`]: "*",
+                        [`com.cloudflare.api.account.zone.${studioZone.id}`]: "*",
+                    },
                 },
                 {
                     effect: "allow",
@@ -173,12 +186,12 @@ export default Alchemy.Stack(
             value: Redacted.make(accountId),
         });
 
-        yield* Effect.forEach(workflowSecrets, ({ name, value }) =>
+        yield* Effect.forEach(WORKFLOW_SECRET_NAMES, (name) =>
             GitHub.Secret(name, {
                 owner: OWNER,
                 repository: repositoryName,
                 name,
-                value,
+                value: Output.fromEffect(readSecret(name).pipe(Effect.orDie)),
             }),
         );
     }),

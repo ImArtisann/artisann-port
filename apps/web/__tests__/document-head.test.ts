@@ -15,8 +15,8 @@ describe("index.html", () => {
     it("delivers canonical and social metadata and a static Turnstile tag before hydration", () => {
         const head = headOf(fill());
 
-        expect(head).toContain('<link rel="canonical" href="https://www.artisann.dev/" />');
-        expect(head).toContain('<meta property="og:url" content="https://www.artisann.dev/" />');
+        expect(head).toContain('<link rel="canonical" href="https://jak.es/" />');
+        expect(head).toContain('<meta property="og:url" content="https://jak.es/" />');
         expect(head).toContain(
             '<meta property="og:title" content="Artisann | Developer &amp; Automation Architect" />',
         );

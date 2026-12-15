@@ -1,6 +1,6 @@
 import * as Effect from "effect/Effect";
 import type * as Scope from "effect/Scope";
-import type { DeckPhoto, PhotoComment } from "../src/domain/Contracts.ts";
+import { catPhotoKeyOf, type DeckPhoto, type PhotoComment } from "../src/domain/Contracts.ts";
 import { AppRoute } from "../src/routes.ts";
 
 export const ID_A = "123456789012345678";
@@ -8,14 +8,14 @@ export const ID_A = "123456789012345678";
 export const ID_B = "223456789012345678";
 
 export const photoA: DeckPhoto = {
-    key: `cats/${ID_A}.webp`,
+    key: catPhotoKeyOf(ID_A),
     url: `https://assets.artisann.dev/cats/${ID_A}.webp`,
     likes: 1,
     hearted: false,
 };
 
 export const photoB: DeckPhoto = {
-    key: `cats/${ID_B}.webp`,
+    key: catPhotoKeyOf(ID_B),
     url: `https://assets.artisann.dev/cats/${ID_B}.webp`,
     likes: 4,
     hearted: false,

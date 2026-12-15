@@ -5,7 +5,7 @@ import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
-import { Activity, emptyDesk, Song, type Timeline } from "../presence.ts";
+import { Activity, emptyDesk, type Link, Song, type Timeline } from "../presence.ts";
 import styles from "./music.css?inline";
 import { sprite } from "./sprites.ts";
 
@@ -14,39 +14,36 @@ const resizableHosts = ["lh3.googleusercontent.com", "yt3.googleusercontent.com"
 
 const videoHosts = ["i.ytimg.com", "i9.ytimg.com"];
 
-const coverPixels = 1200;
-
-const thumbPixels = 240;
+// Requested edge length in pixels for the large cover and the history thumbnails.
+const artworkPixels = { cover: 1200, thumb: 240 } as const;
 
 // Scene bounds in layout units: cover and record, plus the record's offset from centre.
 const sceneWidth = 413;
 
 const sceneHeight = 300;
 
-const statusCopy = {
+const statusCopy: Record<NonNullable<Activity["status"]>, string> = {
     online: "Online",
     dnd: "Do not disturb",
     idle: "Idle",
     offline: "Offline",
-    unknown: "Status unknown",
-    connecting: "Connecting…",
-    disconnected: "Reconnecting…",
-    stale: "Status out of date",
-} as const;
+};
+
+// While the feed isn't live, the screen reports the connection instead of Jake's status.
+const feedCopy: Record<
+    Exclude<Link, "live">,
+    { readonly status: string; readonly title: string }
+> = {
+    connecting: { status: "Connecting…", title: "Waiting for Jake's status" },
+    disconnected: { status: "Reconnecting…", title: "Can't reach Jake's status" },
+    stale: { status: "Status out of date", title: "Jake's status is out of date" },
+};
 
 const headingCopy = {
     playing: "Now playing",
     paused: "Paused",
     "last-played": "Last played",
 } as const;
-
-const waitingCopy = {
-    connecting: "Waiting for Jake's status",
-    disconnected: "Can't reach Jake's status",
-    stale: "Jake's status is out of date",
-} as const;
-
-const NullableActivity = Schema.NullOr(Activity);
 
 const sameHistory = Schema.toEquivalence(Schema.Array(Song));
 
@@ -60,8 +57,9 @@ export interface ScreenCopy {
 }
 
 export function screenCopy({ link, status, playback, track }: Activity): ScreenCopy {
-    const tone = link === "live" ? status : null;
-    const line = statusCopy[link === "live" ? (status ?? "unknown") : link];
+    const feed = link === "live" ? null : feedCopy[link];
+    const tone = feed === null ? status : null;
+    const line = feed?.status ?? (status === null ? "Status unknown" : statusCopy[status]);
 
     if (track !== null && playback !== "none") {
         return {
@@ -73,7 +71,7 @@ export function screenCopy({ link, status, playback, track }: Activity): ScreenC
         };
     }
 
-    if (link === "live") {
+    if (feed === null) {
         return {
             tone,
             status: line,
@@ -87,18 +85,18 @@ export function screenCopy({ link, status, playback, track }: Activity): ScreenC
         tone,
         status: line,
         heading: "Waiting for music",
-        title: waitingCopy[link],
+        title: feed.title,
         artist: "",
     };
 }
 
-/** Elapsed and total milliseconds at `nowMs`; `ratio` is null when the length is unknown. */
+/** Elapsed and total milliseconds at `nowMs`; `duration` is null when the length is unknown. */
 export function position({ startedAt, endsAt, pausedAt }: Timeline, nowMs: number) {
     const duration = endsAt === null ? null : endsAt - startedAt;
     const reached = Math.max(0, (pausedAt ?? nowMs) - startedAt);
     const elapsed = duration === null ? reached : Math.min(reached, duration);
 
-    return { elapsed, duration, ratio: duration === null ? null : elapsed / duration };
+    return { elapsed, duration };
 }
 
 export function clock(ms: number): string {
@@ -155,7 +153,10 @@ function resized(url: URL, pixels: number): string {
 }
 
 /** Artwork URLs to try in order: the sharpest likely source first, the reported URL last. */
-export function artworkSources(artworkUrl: string, pixels: number): readonly string[] {
+export function artworkSources(
+    artworkUrl: string,
+    size: keyof typeof artworkPixels,
+): readonly string[] {
     const reported = Result.try(() => new URL(artworkUrl));
 
     if (Result.isFailure(reported)) {
@@ -167,7 +168,9 @@ export function artworkSources(artworkUrl: string, pixels: number): readonly str
         onSome: (inner) => [inner, reported.success],
     });
 
-    return Arr.dedupe(Arr.flatMap(origins, (origin) => [resized(origin, pixels), origin.href]));
+    return Arr.dedupe(
+        Arr.flatMap(origins, (origin) => [resized(origin, artworkPixels[size]), origin.href]),
+    );
 }
 
 function element<K extends keyof HTMLElementTagNameMap>(
@@ -284,10 +287,7 @@ function historyRow(song: Song) {
     const title = element("span", "title ellipsis", song.title);
     const artist = element("span", "artist ellipsis", song.artist);
 
-    showArtwork(
-        thumb,
-        song.artworkUrl === null ? [] : artworkSources(song.artworkUrl, thumbPixels),
-    );
+    showArtwork(thumb, song.artworkUrl === null ? [] : artworkSources(song.artworkUrl, "thumb"));
 
     return element(
         "li",
@@ -383,12 +383,8 @@ export class StudioMusic extends HTMLElement {
         this.#render();
     }
 
-    get activity(): Activity {
-        return this.#activity;
-    }
-
-    set activity(next: typeof NullableActivity.Type) {
-        this.#activity = next ?? emptyDesk;
+    set activity(next: Activity) {
+        this.#activity = next;
         this.#render();
     }
 
@@ -411,7 +407,7 @@ export class StudioMusic extends HTMLElement {
         const sources =
             track === null || track.artworkUrl === null
                 ? []
-                : artworkSources(track.artworkUrl, coverPixels);
+                : artworkSources(track.artworkUrl, "cover");
 
         this.#screen.dataset["playback"] = playback;
 
@@ -478,15 +474,15 @@ export class StudioMusic extends HTMLElement {
             return reading;
         };
 
-        const { elapsed, duration, ratio } = tick();
+        const { elapsed, duration } = tick();
 
-        this.#screen.dataset["timeline"] = ratio === null ? "off" : "on";
+        this.#screen.dataset["timeline"] = duration === null ? "off" : "on";
 
         if (playback === "playing") {
             this.#ticker = window.setInterval(tick, 1000);
         }
 
-        if (ratio === null || duration === null) {
+        if (duration === null) {
             return;
         }
 
@@ -496,7 +492,7 @@ export class StudioMusic extends HTMLElement {
                 { transform: `translateX(${(share - 1) * 100}%)` },
             ] as const;
 
-        const [fillFrom, headFrom] = at(ratio);
+        const [fillFrom, headFrom] = at(elapsed / duration);
         const [fillTo, headTo] = at(1);
         const remaining = playback === "playing" ? duration - elapsed : 0;
 

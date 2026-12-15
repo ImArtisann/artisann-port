@@ -28,6 +28,8 @@ const CatsLive = Cats.layer(PhotoIndexLive).pipe(
     Layer.provide(DomainCloudflare.layerDurableObjects()),
 );
 
+const isDomainApiPath = Schema.is(Schema.String.check(Schema.isPattern(/^\/api\/domain(?:\/|$)/u)));
+
 export default class CatsBackend extends Cloudflare.Worker<CatsBackend>()(
     "CatsBackend",
     Effect.gen(function* () {
@@ -51,8 +53,8 @@ export default class CatsBackend extends Cloudflare.Worker<CatsBackend>()(
     Effect.gen(function* () {
         const publicApi = yield* CatsApi;
 
-        // Handlers may require only Worker services, so they reach this isolate's Domain model here.
-        const domain = Context.make(Photo, yield* Photo).pipe(
+        // Handlers may require only Worker services, so request handling cannot yield these itself.
+        const isolateDomainModel = Context.make(Photo, yield* Photo).pipe(
             Context.add(PhotoIndex.Progress, yield* PhotoIndex.Progress),
         );
 
@@ -76,12 +78,7 @@ export default class CatsBackend extends Cloudflare.Worker<CatsBackend>()(
                 const env = native as CatsWorkerEnv;
                 const path = new URL(request.url).pathname;
 
-                // `/api/domain` and every path below it.
-                if (
-                    Schema.is(Schema.String.check(Schema.isPattern(/^\/api\/domain(?:\/|$)/u)))(
-                        path,
-                    )
-                ) {
+                if (isDomainApiPath(path)) {
                     const response = yield* countsView[yield* authorityMode(env.LIKES)];
 
                     const visitor = readOrMintVisitor(request);
@@ -100,7 +97,7 @@ export default class CatsBackend extends Cloudflare.Worker<CatsBackend>()(
 
                 return HttpServerResponse.fromWeb(response);
             }).pipe(
-                Effect.provideContext(domain),
+                Effect.provideContext(isolateDomainModel),
                 // The cause is logged by tag only: its values could carry a visitor or a payload.
                 Effect.catchCause((cause) =>
                     Effect.logError("A Cats backend request failed", {

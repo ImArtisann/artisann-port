@@ -9,8 +9,7 @@ export interface Pixels {
 }
 
 export type Projection = (
-    angle: number,
-    elevation: number,
+    orientation: { readonly headingRadians: number; readonly elevationRadians: number },
     step?: number,
 ) => Pixels & { readonly foot: number };
 
@@ -124,6 +123,31 @@ function walkFrame(
     return { columns: moving, width: span, source, step };
 }
 
+function checkViews(top: Pixels, front: Pixels, back: Pixels, right: Pixels, left: Pixels) {
+    if (
+        front.width !== top.width ||
+        back.width !== top.width ||
+        back.height !== front.height ||
+        right.width !== top.height ||
+        left.width !== top.height ||
+        right.height !== front.height ||
+        left.height !== front.height
+    ) {
+        throw new Error("The orthographic sprite dimensions do not match.");
+    }
+}
+
+function faceColor(
+    near: (index: number) => number,
+    nearIndex: number,
+    far: (index: number) => number,
+    farIndex: number,
+) {
+    const color = near(nearIndex);
+
+    return solid(color) ? color : far(farIndex);
+}
+
 /** The right profile faces left. Only covered parts can extend outside the
  * top silhouette, and they still need support from both horizontal axes. */
 export function carve(
@@ -134,23 +158,14 @@ export function carve(
     left: Pixels,
     mask?: Mask,
 ): Projection {
+    checkViews(top, front, back, right, left);
+
     const { width, height: depth } = top;
     const { height } = front;
-
-    if (
-        front.width !== width ||
-        back.width !== width ||
-        back.height !== height ||
-        right.width !== depth ||
-        left.width !== depth ||
-        right.height !== height ||
-        left.height !== height
-    ) {
-        throw new Error("The orthographic sprite dimensions do not match.");
-    }
-
+    const columns: Run[] = [];
     const area = width * depth;
-    const columns = new Array<Run>(area);
+    columns.length = area;
+
     const materials = mask === undefined ? undefined : new Uint8Array(area * height);
     const faces = visibility(width * height);
     const sides = visibility(depth * height);
@@ -159,6 +174,27 @@ export function carve(
     const fromBack = sample(back);
     const fromLeft = sample(left);
     const fromRight = sample(right);
+
+    function materialAt(x: number, y: number, z: number, overhead: boolean) {
+        const row = height - 1 - z;
+        const facing = solid(fromFront(row * width + x));
+        const behind = solid(fromBack((row + 1) * width - x - 1));
+
+        if (!facing && !behind) return Surface.empty;
+
+        const west = solid(fromLeft(row * depth + y));
+        const east = solid(fromRight((row + 1) * depth - y - 1));
+
+        if (!west && !east) return Surface.empty;
+
+        const material = mask?.(x, y, row, z) ?? Surface.hull;
+
+        if (material === Surface.hull || material === Surface.head) {
+            return overhead && facing && behind && west && east ? material : Surface.empty;
+        }
+
+        return material;
+    }
 
     for (let y = 0; y < depth; y++) {
         for (let x = 0; x < width; x++) {
@@ -171,42 +207,17 @@ export function carve(
             }
 
             for (let z = 0; z < height; z++) {
-                const row = height - 1 - z;
-                const column = row * width + x;
-                const profile = row * depth + y;
-                const f = solid(fromFront(column));
-                const b = solid(fromBack((row + 1) * width - x - 1));
+                const material = materialAt(x, y, z, overhead);
 
-                if (!f && !b) {
-                    continue;
-                }
-
-                const r = solid(fromRight((row + 1) * depth - y - 1));
-                const l = solid(fromLeft(profile));
-
-                if (!l && !r) {
-                    continue;
-                }
-
-                const material = mask?.(x, y, row, z) ?? Surface.hull;
-
-                if (material === Surface.empty) {
-                    continue;
-                }
-
-                if (
-                    (material === Surface.hull || material === Surface.head) &&
-                    !(overhead && f && b && l && r)
-                ) {
-                    continue;
-                }
+                if (material === Surface.empty) continue;
 
                 if (materials !== undefined) {
                     materials[z * area + i] = material;
                 }
 
-                faces.include(column, y);
-                sides.include(profile, x);
+                const row = height - 1 - z;
+                faces.include(row * width + x, y);
+                sides.include(row * depth + y, x);
 
                 if (run?.top === z) {
                     run.top++;
@@ -225,9 +236,30 @@ export function carve(
         }
     }
 
+    function capColor(material: Surface, index: number, x: number, y: number, run: Run) {
+        // The upper perch hides part of the carpet and basket in the top view.
+        if (material === Surface.carpet) return fromTop((7 + (y % 20)) * width + 41 + (x % 54));
+
+        if (material === Surface.basket) return fromTop(y * width + Math.min(x, 47 - x));
+
+        if (
+            run.next === undefined &&
+            (material === Surface.hull ||
+                material === Surface.backrest ||
+                material === Surface.head ||
+                material === Surface.frame)
+        ) {
+            const color = fromTop(index);
+
+            if (solid(color)) return color;
+        }
+
+        return undefined;
+    }
+
     let walking = Option.none<WalkFrame>();
 
-    return (angle, elevation, step) => {
+    return ({ headingRadians, elevationRadians }, step) => {
         let frame = Option.getOrUndefined(walking);
 
         if (step !== undefined && step !== frame?.step) {
@@ -239,10 +271,10 @@ export function carve(
 
         const grid = frame?.columns ?? columns;
         const gridWidth = frame?.width ?? width;
-        const cos = Math.cos(angle);
-        const sin = Math.sin(angle);
-        const pitch = density * Math.sin(elevation);
-        const lift = density * Math.cos(elevation);
+        const cos = Math.cos(headingRadians);
+        const sin = Math.sin(headingRadians);
+        const pitch = density * Math.sin(elevationRadians);
+        const lift = density * Math.cos(elevationRadians);
         const span = density * Math.ceil(Math.abs(cos) * gridWidth + Math.abs(sin) * depth - 1e-8);
 
         const size =
@@ -262,10 +294,110 @@ export function carve(
         const stepX = 1 / Math.max(Math.abs(sin), 1e-10);
         const stepY = 1 / Math.max(Math.abs(cos), 1e-10);
 
+        function useProfile(material: Surface, frontDepth: number, sideDepth: number) {
+            switch (material) {
+                case Surface.front:
+                case Surface.basket:
+                case Surface.frame:
+                case Surface.shirt:
+                    return false;
+                case Surface.backrest:
+                    return frontDepth >= 3 && Math.abs(cos) < 0.25;
+                default:
+                    // A curved cheek alternates X/Y exits. Sample the closest surface
+                    // instead of striping two different faces.
+                    return Math.min(3, sideDepth) - Math.min(3, frontDepth) < 3 * profileWeight;
+            }
+        }
+
+        function texture(x: number, y: number, level: number, cap?: Run) {
+            let i = y * gridWidth + x;
+            let z = level;
+            let columnX = x;
+            let columnY = y;
+
+            if (frame !== undefined) {
+                const source = (frame.source[level * grid.length + i] ?? 0) - 1;
+                i = source % area;
+                z = Math.floor(source / area);
+                columnX = i % width;
+                columnY = Math.floor(i / width);
+            }
+
+            // SAFETY: materialAt writes only Mask results into this packed byte grid.
+            const material = (materials?.[z * area + i] ?? Surface.hull) as Surface;
+
+            if (cap !== undefined) {
+                const color = capColor(material, i, x, y, cap);
+
+                if (color !== undefined) return color;
+            }
+
+            const row = height - 1 - z;
+            const column = row * width + columnX;
+            const profile = row * depth + columnY;
+            const frontDepth = faces.distance(column, columnY, sy > 0);
+            const sideDepth = sides.distance(profile, columnX, sx > 0);
+
+            if (useProfile(material, frontDepth, sideDepth)) {
+                const r = (row + 1) * depth - columnY - 1;
+
+                return sx > 0
+                    ? faceColor(fromRight, r, fromLeft, profile)
+                    : faceColor(fromLeft, profile, fromRight, r);
+            }
+
+            const b = (row + 1) * width - columnX - 1;
+            const forward = material === Surface.shirt || (material !== Surface.frame && sy > 0);
+
+            return forward
+                ? faceColor(fromFront, column, fromBack, b)
+                : faceColor(fromBack, b, fromFront, column);
+        }
+
+        function drawColumn(
+            dx: number,
+            x: number,
+            y: number,
+            entry: number,
+            exit: number,
+            ahead?: Run,
+        ) {
+            const base = ground + pitch * exit;
+
+            for (let run = grid[y * gridWidth + x]; run !== undefined; run = run.next) {
+                const cap = Math.ceil(base - run.top * lift);
+                const start = Math.ceil(ground + pitch * entry - run.top * lift);
+                let bottom = run.bottom;
+
+                while (ahead !== undefined && ahead.top <= bottom) ahead = ahead.next;
+
+                if (ahead !== undefined && ahead.bottom <= bottom) {
+                    bottom = Math.min(ahead.top, run.top);
+                }
+
+                let lastLevel = -1;
+
+                for (let dy = Math.ceil(base - bottom * lift) - 1; dy >= start; dy--) {
+                    const level = dy < cap ? run.top - 1 : Math.ceil((base - dy) / lift) - 1;
+                    const pixel = dy * span + dx;
+
+                    // Reuse identical subpixels only up to the top texture boundary.
+                    if (lastLevel === level && dy !== cap - 1) {
+                        data[pixel] = data[pixel + span] ?? 0;
+                        continue;
+                    }
+
+                    lastLevel = level;
+                    data[pixel] = texture(x, y, level, dy < cap ? run : undefined);
+                }
+            }
+        }
+
         // Walk the footprint grid back to front along each screen column. A run
         // contributes its horizontal cap and the vertical face at the ray's exit.
         // Shared boundaries round once, so oblique views can't skip thin layers.
-        for (let dx = 0; dx < span; dx++) {
+        function castRay(dx: number) {
             const u = (dx - (span - 1) / 2) / density;
             const ox = gridWidth / 2 + cos * u;
             const oy = depth / 2 - sin * u;
@@ -283,123 +415,10 @@ export function carve(
             while (x >= 0 && x < gridWidth && y >= 0 && y < depth) {
                 const cell = y * gridWidth + x;
                 const exit = Math.min(nextX, nextY);
-                const base = ground + pitch * exit;
                 const across = nextX < nextY;
-                let ahead = across ? grid[cell + sx] : grid[cell + sy * gridWidth];
-
-                if (across && (x + sx < 0 || x + sx >= gridWidth)) {
-                    ahead = undefined;
-                }
-
-                for (let run = grid[cell]; run !== undefined; run = run.next) {
-                    const cap = Math.ceil(base - run.top * lift);
-                    const start = Math.ceil(ground + pitch * entry - run.top * lift);
-
-                    // Skip faces covered by the next column along this ray.
-                    let bottom = run.bottom;
-
-                    while (ahead !== undefined && ahead.top <= bottom) {
-                        ahead = ahead.next;
-                    }
-
-                    if (ahead !== undefined && ahead.bottom <= bottom) {
-                        bottom = Math.min(ahead.top, run.top);
-                    }
-
-                    let lastLevel = -1;
-
-                    for (let dy = Math.ceil(base - bottom * lift) - 1; dy >= start; dy--) {
-                        const level = dy < cap ? run.top - 1 : Math.ceil((base - dy) / lift) - 1;
-                        const pixel = dy * span + dx;
-
-                        // Two subpixels often land on the same face. Never reuse its
-                        // colour across the edge where the top texture begins.
-                        if (lastLevel === level && dy !== cap - 1) {
-                            data[pixel] = data[pixel + span] ?? 0;
-                            continue;
-                        }
-
-                        lastLevel = level;
-
-                        const voxel =
-                            frame === undefined
-                                ? level * area + cell
-                                : (frame.source[level * grid.length + cell] ?? 0) - 1;
-
-                        const i = frame === undefined ? cell : voxel % area;
-                        const z = frame === undefined ? level : Math.floor(voxel / area);
-                        const columnX = frame === undefined ? x : i % width;
-                        const columnY = frame === undefined ? y : Math.floor(i / width);
-                        const material = materials?.[voxel] ?? Surface.hull;
-
-                        if (dy < cap) {
-                            // Reuse unobstructed carpet and the exposed half of the basket
-                            // where the upper perch covers the texture in the top view.
-                            if (material === Surface.carpet) {
-                                data[pixel] = fromTop((7 + (y % 20)) * width + 41 + (x % 54));
-                                continue;
-                            }
-
-                            if (material === Surface.basket) {
-                                data[pixel] = fromTop(y * width + Math.min(x, 47 - x));
-                                continue;
-                            }
-
-                            const overhead =
-                                material === Surface.hull ||
-                                material === Surface.backrest ||
-                                material === Surface.head ||
-                                material === Surface.frame;
-
-                            if (run.next === undefined && overhead && solid(fromTop(i))) {
-                                data[pixel] = fromTop(i);
-                                continue;
-                            }
-                        }
-
-                        const row = height - 1 - z;
-                        const column = row * width + columnX;
-                        const profile = row * depth + columnY;
-                        const frontDepth = faces.distance(column, columnY, sy > 0);
-                        const sideDepth = sides.distance(profile, columnX, sx > 0);
-
-                        // A staircase on a curved cheek alternates X/Y exits. Sample the
-                        // closest source surface instead of striping two different faces.
-                        let side =
-                            Math.min(3, sideDepth) - Math.min(3, frontDepth) < 3 * profileWeight;
-
-                        if (material === Surface.front || material === Surface.basket) {
-                            side = false;
-                        }
-
-                        if (material === Surface.backrest) {
-                            side = frontDepth >= 3 && Math.abs(cos) < 0.25;
-                        }
-
-                        if (side && material !== Surface.frame && material !== Surface.shirt) {
-                            const r = (row + 1) * depth - columnY - 1;
-                            const color = sx > 0 ? fromRight(r) : fromLeft(profile);
-                            data[pixel] = solid(color)
-                                ? color
-                                : sx > 0
-                                  ? fromLeft(profile)
-                                  : fromRight(r);
-                        } else {
-                            const b = (row + 1) * width - columnX - 1;
-
-                            const forward =
-                                material === Surface.shirt ||
-                                (material !== Surface.frame && sy > 0);
-
-                            const color = forward ? fromFront(column) : fromBack(b);
-                            data[pixel] = solid(color)
-                                ? color
-                                : forward
-                                  ? fromBack(b)
-                                  : fromFront(column);
-                        }
-                    }
-                }
+                const ahead = across ? grid[cell + sx] : grid[cell + sy * gridWidth];
+                const wraps = across && (x + sx < 0 || x + sx >= gridWidth);
+                drawColumn(dx, x, y, entry, exit, wraps ? undefined : ahead);
 
                 entry = exit;
 
@@ -412,6 +431,8 @@ export function carve(
                 }
             }
         }
+
+        for (let dx = 0; dx < span; dx++) castRay(dx);
 
         return { width: span, height: size, data, foot: foot / density };
     };

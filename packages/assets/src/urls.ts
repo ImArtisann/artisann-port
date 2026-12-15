@@ -72,19 +72,8 @@ export function assetBreakpoints(path: AssetPath): number[] {
  * crawler-facing tags. `origin` is explicit (`https://assets.example.com`)
  * because only the app knows its own public env.
  */
-export function assetUrl(path: AssetPath, origin: string): string {
-    return `${origin.replace(/\/+$/, "")}${assetSrc(path)}`;
-}
-
-/**
- * Normalize `PUBLIC_ASSETS_HOST` to a bare hostname. Accepts a hostname or a
- * full `http(s)://` origin and strips a trailing slash.
- */
-export function assetHost(hostOrOrigin: string): string {
-    return hostOrOrigin
-        .trim()
-        .replace(/^https?:\/\//iu, "")
-        .replace(/\/+$/, "");
+export function assetUrl(path: AssetPath, origin: URL): string {
+    return `${origin.origin}${assetSrc(path)}`;
 }
 
 /**

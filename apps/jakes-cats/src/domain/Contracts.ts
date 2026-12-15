@@ -2,7 +2,6 @@
  * Browser-safe contracts shared by the deck, the leaderboard, the photo page,
  * and permanent HTTP APIs. No env reads or Worker imports reach the client.
  */
-import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SchemaGetter from "effect/SchemaGetter";
 import { DEFAULT_ASSETS_HOST } from "@artisann-port/assets/config";
@@ -15,14 +14,13 @@ export const SITE_PHOTO_TAG: PhotoTag = "cats";
 /** Canonical origin this site is served from; absolute URLs are built from it. */
 export const SITE_URL = "https://jakes.cat";
 
+const assetsOrigin = new URL(`https://${DEFAULT_ASSETS_HOST}`);
+
 /** Absolute URL of the site mark image on the assets host (favicon, header). */
-export const SITE_MARK_URL = assetUrl("portfolio/cats.webp", `https://${DEFAULT_ASSETS_HOST}`);
+export const SITE_MARK_URL = assetUrl("portfolio/cats.webp", assetsOrigin);
 
 /** Absolute URL of the default social preview image on the assets host. */
-export const SITE_OG_IMAGE_URL = assetUrl(
-    "opengraph/jakes-cats.png",
-    `https://${DEFAULT_ASSETS_HOST}`,
-);
+export const SITE_OG_IMAGE_URL = assetUrl("opengraph/jakes-cats.png", assetsOrigin);
 
 /** Discord-style snowflake: the id part of a managed key. */
 export const PhotoId = Schema.String.check(Schema.isPattern(/^[0-9]{17,20}$/u));
@@ -36,21 +34,21 @@ export const CatPhotoKey = Schema.String.check(
 
 export type CatPhotoKey = typeof CatPhotoKey.Type;
 
-/** Reads a listed or requested key as a managed cat photo key; any other key is not one. */
-export const decodeCatPhotoKey = Schema.decodeUnknownOption(CatPhotoKey);
-
 /** The snowflake inside a managed cat photo key. */
 export const photoIdOf = (key: CatPhotoKey): PhotoId =>
     key.slice(`${SITE_PHOTO_TAG}/`.length, -".webp".length);
 
-/** Site path of one photo's page; an unmanaged key has no page. */
-export const photoPagePath = (key: string): Option.Option<string> =>
-    Option.map(decodeCatPhotoKey(key), (managed) => `/photos/${photoIdOf(managed)}`);
+/** The managed cat photo key a photo id names; every valid id names exactly one. */
+export const catPhotoKeyOf = (id: PhotoId): CatPhotoKey =>
+    CatPhotoKey.make(`${SITE_PHOTO_TAG}/${id}.webp`);
+
+/** Site path of one photo's page. */
+export const photoPagePath = (key: CatPhotoKey): string => `/photos/${photoIdOf(key)}`;
 
 /** One card: a managed R2 photo, its heart count, and whether this visitor hearted it. */
 export const DeckPhoto = Schema.Struct({
     /** Managed R2 key, e.g. `cats/123456789012345678.webp`. */
-    key: Schema.String,
+    key: CatPhotoKey,
     /** Public image URL on the assets host. */
     url: Schema.String,
     likes: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
@@ -75,7 +73,7 @@ export type LikeInput = typeof LikeInput.Type;
 
 /** The authoritative count after the visitor's heart is recorded (idempotent). */
 export const LikeResult = Schema.Struct({
-    key: Schema.String,
+    key: CatPhotoKey,
     likes: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
     hearted: Schema.Literal(true),
 });

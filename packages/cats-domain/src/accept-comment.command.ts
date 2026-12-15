@@ -6,7 +6,11 @@ import { PhotoKey, VisitorId, Timestamp } from "./photo.id.ts";
 export const CommentId = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
 
 /** An accepted comment body: non-empty and at most 280 characters. */
-export const CommentBody = Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(280));
+export const CommentBody = Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(280)).pipe(
+    Schema.brand("Cats.CommentBody"),
+);
+
+export type CommentBody = typeof CommentBody.Type;
 
 export const StoredComment = Schema.Struct({
     id: Schema.Int,

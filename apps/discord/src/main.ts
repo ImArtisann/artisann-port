@@ -23,7 +23,7 @@ import { runMain } from "@effect/platform-node/NodeRuntime";
 import * as DfxDiscordConfig from "dfx/DiscordConfig";
 import { DiscordLive } from "dfx/gateway";
 import { DiscordREST, DiscordRESTLive, MemoryRateLimitStoreLive } from "dfx";
-import { BotConfig, BotConfigError, discordBotToken } from "./config.ts";
+import { BotConfig, BotConfigError, BotVariable, discordBotToken } from "./config.ts";
 import { BotPortfolioClient, type BotStorageError } from "./portfolio-client.ts";
 import { BotPresenceClient } from "./presence-client.ts";
 import { BotPhotoClient } from "./photo-client.ts";
@@ -45,7 +45,7 @@ const GUILD_TEXT_CHANNEL = 0;
 export class BotStartupError extends Schema.TaggedError<
     BotStartupError,
     { readonly brand: unique symbol }
->()("Discord.BotStartupError", { variable: Schema.String, issue: Schema.String }) {}
+>()("Discord.BotStartupError", { variable: BotVariable, issue: Schema.String }) {}
 
 /** dfx config built from the validated bot token, which no other layer reads. */
 export const discordConfigLayer: Layer.Layer<

@@ -274,7 +274,7 @@ export function noteRejectCustomId(id: EntryId): string {
     return `note:reject:${id}`;
 }
 
-const CUSTOM_ID_PATTERN = /^note:(approve|reject):([a-z0-9-]{1,32})$/u;
+const CUSTOM_ID_PATTERN = /^note:(?<action>approve|reject):(?<id>[a-z0-9-]{1,32})$/u;
 
 /** The decision a review button asks for. */
 export const NoteDecisionAction = Schema.Literals(["approve", "reject"]);
@@ -294,7 +294,7 @@ export class NoteCustomIdMismatch extends Schema.TaggedError<
 /** Decode a review button's custom id into its decision target. */
 export const parseNoteCustomId = (customId: string) =>
     Effect.fromNullishOr(CUSTOM_ID_PATTERN.exec(customId)).pipe(
-        Effect.flatMap((match) => decodeNoteDecisionTarget({ action: match[1], id: match[2] })),
+        Effect.flatMap((match) => decodeNoteDecisionTarget(match.groups)),
         Effect.tapError((error) => Effect.logWarning("Notes.parseNoteCustomId failed", error._tag)),
         Effect.mapError(() => new NoteCustomIdMismatch()),
     );
@@ -333,6 +333,8 @@ export interface NoteReviewMessage {
     readonly allowed_mentions: { readonly parse: ReadonlyArray<never> };
 }
 
+const isPending = Schema.is(NotePayloadState.pick(["pending"]));
+
 /**
  * Build the review message for one pending payload. Visitor text lives in
  * dedicated embed fields, escaped; the footer carries the lossless codec.
@@ -352,7 +354,7 @@ export function noteReviewMessage(payload: NoteReviewPayload) {
                     { name: "Note id", value: payload.id, inline: true },
                     {
                         name: "Status",
-                        value: payload.state === "pending" ? "Pending review" : payload.state,
+                        value: isPending(payload.state) ? "Pending review" : payload.state,
                     },
                 ],
                 footer: { text: footer },
@@ -360,28 +362,27 @@ export function noteReviewMessage(payload: NoteReviewPayload) {
                 color: 0x5865f2,
             },
         ],
-        components:
-            payload.state === "pending"
-                ? [
-                      {
-                          type: 1,
-                          components: [
-                              {
-                                  type: 2,
-                                  style: 3,
-                                  label: "Ok",
-                                  custom_id: noteApproveCustomId(payload.id),
-                              },
-                              {
-                                  type: 2,
-                                  style: 4,
-                                  label: "Delete",
-                                  custom_id: noteRejectCustomId(payload.id),
-                              },
-                          ],
-                      },
-                  ]
-                : [],
+        components: isPending(payload.state)
+            ? [
+                  {
+                      type: 1,
+                      components: [
+                          {
+                              type: 2,
+                              style: 3,
+                              label: "Ok",
+                              custom_id: noteApproveCustomId(payload.id),
+                          },
+                          {
+                              type: 2,
+                              style: 4,
+                              label: "Delete",
+                              custom_id: noteRejectCustomId(payload.id),
+                          },
+                      ],
+                  },
+              ]
+            : [],
         allowed_mentions: { parse: [] },
     }));
 }
@@ -395,9 +396,9 @@ export interface NoteFinalizedMessage {
 }
 
 const FINALIZED_LABELS = {
-    approved: (id: string) => `Note ${id} approved.`,
-    rejected: (id: string) => `Note ${id} rejected.`,
-    malformed: (id: string) => `Review message for ${id} is malformed and cannot be processed.`,
+    approved: (id: EntryId) => `Note ${id} approved.`,
+    rejected: (id: EntryId) => `Note ${id} rejected.`,
+    malformed: (id: EntryId) => `Review message for ${id} is malformed and cannot be processed.`,
 } as const;
 
 /** How a review message is finalized once its decision is settled. */
@@ -406,7 +407,7 @@ export type NoteFinalizedOutcome = keyof typeof FINALIZED_LABELS;
 /** Build the finalized replacement for one decision outcome. */
 export function noteFinalizedMessage(
     outcome: NoteFinalizedOutcome,
-    id: string,
+    id: EntryId,
 ): NoteFinalizedMessage {
     return {
         content: FINALIZED_LABELS[outcome](id),

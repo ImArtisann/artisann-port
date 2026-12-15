@@ -218,7 +218,7 @@ export class UploadService extends Context.Service<UploadService, UploadOperatio
 
                 const { key, url } = created;
 
-                const uploadedAt = DateTime.formatIso(yield* DateTime.now);
+                const uploadedAt = yield* DateTime.now;
 
                 const rollback = photos
                     .delete({

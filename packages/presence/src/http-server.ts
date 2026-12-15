@@ -14,7 +14,7 @@ import {
     NoteSubmissionError,
     WriterUnauthorized,
 } from "./api-errors.ts";
-import { CmsContentService } from "./cms-service.ts";
+import { CmsContentService, ContentCommandId } from "./cms-service.ts";
 import { ContentWriterAction, CONTENT_WRITER_BODY_BYTES_MAX } from "./content-writer.ts";
 import { Revision } from "@artisann-port/portfolio-domain/content/content-state";
 import { PortfolioMigration } from "./content-migration-service.ts";
@@ -30,7 +30,7 @@ import { NotesService } from "./notes-service.ts";
 import { RawNoteSubmission, type NoteSubmissionAccepted } from "./notes.ts";
 import { PhotoMutationError } from "./photo-domain-service.ts";
 import { PhotosService, PhotoReconciliationRequest } from "./photos-service.ts";
-import { PhotoTag } from "./photos.ts";
+import { PhotoListCursor, PhotoTag } from "./photos.ts";
 import { WriterAuthorization } from "./writer-authorization.ts";
 import { PresenceService } from "./presence-service.ts";
 import { PresenceSnapshot } from "./schema.ts";
@@ -151,8 +151,6 @@ const CONTENT_BODY_LIMIT = BodyByteLimit.make(CONTENT_WRITER_BODY_BYTES_MAX);
 
 const PHOTO_BODY_LIMIT = BodyByteLimit.make(32 * 1024 * 1024);
 
-const commandId = Schema.NonEmptyString.check(Schema.isMaxLength(128));
-
 const MigrationPrepare = Schema.Struct({
     epoch: Schema.NonEmptyString.check(Schema.isMaxLength(128)),
 });
@@ -173,9 +171,18 @@ function parameter<A, I>(schema: Schema.Codec<A, I>, input: Schema.Json) {
     );
 }
 
-/** Bearer-gated paths: never preflighted and never answered with public CORS headers. */
-const isPrivatePath = (path: string) =>
-    path.startsWith("/api/writer/") || path.startsWith("/api/migration/");
+/**
+ * Who may call a route. Writer routes (writer and migration paths) are bearer-gated, never
+ * preflighted and never answered with public CORS headers; the notes route admits only
+ * accepted origins and echoes the caller's.
+ */
+type RouteAccess = "writer" | "notes" | "public";
+
+function routeAccess(path: string): RouteAccess {
+    if (path.startsWith("/api/writer/") || path.startsWith("/api/migration/")) return "writer";
+
+    return path === "/api/notes" ? "notes" : "public";
+}
 
 const noteCorsHeaders = (request: Request) => ({
     ...publicCorsHeaders,
@@ -195,41 +202,29 @@ const RECOGNIZED_PATHS = [
     "/api/writer/photos/reconcile",
 ];
 
-/** Rejects a private request without the writer token, or a note from a disallowed origin. */
-const admitRequest = Effect.fn("Portfolio.admit")(function* (request: Request, path: string) {
+/** Rejects a writer request without the writer token, or a note from a disallowed origin. */
+const admitRequest = Effect.fn("Portfolio.admit")(function* (
+    request: Request,
+    access: RouteAccess,
+) {
     const writers = yield* WriterAuthorization;
     const notes = yield* NotesService;
 
-    if (isPrivatePath(path) && !writers.admits(request)) return yield* new WriterUnauthorized();
+    if (access === "writer" && !writers.admits(request)) return yield* new WriterUnauthorized();
 
     if (
-        path === "/api/notes" &&
+        access === "notes" &&
         Option.isNone(notes.acceptedOrigin(Option.fromNullOr(request.headers.get("origin"))))
     )
         return yield* new NoteSubmissionError({ reason: "forbidden" });
 });
 
-const readContent = Effect.fn("Portfolio.readContent")(function* () {
-    return jsonResponse(yield* (yield* CmsContentService).get);
-});
-
 const listPhotos = Effect.fn("Portfolio.listPhotos")(function* (url: URL) {
     const photos = yield* PhotosService;
     const tag = yield* parameter(PhotoTag, url.searchParams.get("tag"));
-    const cursor = url.searchParams.get("cursor");
-
-    if (cursor !== null && cursor.length > 4096)
-        return yield* new HttpRequestFailure({ status: 400, code: "InvalidRequest" });
+    const cursor = yield* parameter(Schema.NullOr(PhotoListCursor), url.searchParams.get("cursor"));
 
     return jsonResponse(yield* photos.listPage(tag, cursor ?? undefined));
-});
-
-const readGithub = Effect.fn("Portfolio.readGithub")(function* () {
-    return jsonResponse(yield* (yield* GithubService).get);
-});
-
-const readWeather = Effect.fn("Portfolio.readWeather")(function* () {
-    return jsonResponse(yield* (yield* WeatherService).get);
 });
 
 const submitNote = Effect.fn("Portfolio.submitNote")(function* (request: Request) {
@@ -262,25 +257,13 @@ const submitNote = Effect.fn("Portfolio.submitNote")(function* (request: Request
     return jsonResponse(submitted, 200, noteCorsHeaders(request));
 });
 
-const readWriterContent = Effect.fn("Portfolio.readWriterContent")(function* () {
-    return jsonResponse(yield* (yield* CmsContentService).readState, 200, {
-        "cache-control": "no-store",
-    });
-});
-
 const applyWriterContent = Effect.fn("Portfolio.applyWriterContent")(function* (request: Request) {
     const cms = yield* CmsContentService;
-    const id = yield* parameter(commandId, request.headers.get("x-command-id"));
+    const id = yield* parameter(ContentCommandId, request.headers.get("x-command-id"));
 
     const action = yield* readJsonRequest(request, ContentWriterAction, CONTENT_BODY_LIMIT);
 
     return jsonResponse(yield* cms.apply(action, id), 200, { "cache-control": "no-store" });
-});
-
-const readPresence = Effect.fn("Portfolio.readPresence")(function* () {
-    return jsonResponse(yield* (yield* PresenceService).get, 200, {
-        "cache-control": "no-store",
-    });
 });
 
 const publishPresence = Effect.fn("Portfolio.publishPresence")(function* (request: Request) {
@@ -352,12 +335,6 @@ const uploadPhoto = Effect.fn("Portfolio.uploadPhoto")(function* (request: Reque
     return jsonResponse(receipt, 201, { "cache-control": "no-store" });
 });
 
-const migrationStatus = Effect.fn("Portfolio.migrationStatus")(function* () {
-    return jsonResponse(yield* (yield* PortfolioMigration).status, 200, {
-        "cache-control": "no-store",
-    });
-});
-
 const prepareMigration = Effect.fn("Portfolio.prepareMigration")(function* (request: Request) {
     const migration = yield* PortfolioMigration;
     const input = yield* readJsonRequest(request, MigrationPrepare, CONTROL_BODY_LIMIT);
@@ -423,19 +400,51 @@ const unrouted = Effect.fn("Portfolio.unrouted")(function* (request: Request, pa
 
 const routeRequest = (request: Request, url: URL) =>
     Match.value(`${request.method} ${url.pathname}`).pipe(
-        Match.when("GET /api/content", () => readContent()),
+        Match.when("GET /api/content", () =>
+            CmsContentService.use((cms) => cms.get).pipe(
+                Effect.map((content) => jsonResponse(content)),
+                Effect.withSpan("Portfolio.readContent"),
+            ),
+        ),
         Match.when("GET /api/photos", () => listPhotos(url)),
-        Match.when("GET /api/github", () => readGithub()),
-        Match.when("GET /api/weather", () => readWeather()),
+        Match.when("GET /api/github", () =>
+            GithubService.use((github) => github.get).pipe(
+                Effect.map((activity) => jsonResponse(activity)),
+                Effect.withSpan("Portfolio.readGithub"),
+            ),
+        ),
+        Match.when("GET /api/weather", () =>
+            WeatherService.use((weather) => weather.get).pipe(
+                Effect.map((report) => jsonResponse(report)),
+                Effect.withSpan("Portfolio.readWeather"),
+            ),
+        ),
         Match.when("POST /api/notes", () => submitNote(request)),
-        Match.when("GET /api/writer/content", () => readWriterContent()),
+        Match.when("GET /api/writer/content", () =>
+            CmsContentService.use((cms) => cms.readState).pipe(
+                Effect.map((state) => jsonResponse(state, 200, { "cache-control": "no-store" })),
+                Effect.withSpan("Portfolio.readWriterContent"),
+            ),
+        ),
         Match.when("POST /api/writer/content", () => applyWriterContent(request)),
-        Match.when("GET /api/writer/presence", () => readPresence()),
+        Match.when("GET /api/writer/presence", () =>
+            PresenceService.use((presence) => presence.get).pipe(
+                Effect.map((snapshot) =>
+                    jsonResponse(snapshot, 200, { "cache-control": "no-store" }),
+                ),
+                Effect.withSpan("Portfolio.readPresence"),
+            ),
+        ),
         Match.when("POST /api/writer/presence", () => publishPresence(request)),
         Match.when("POST /api/writer/photos/reconcile", () => reconcilePhoto(request)),
         Match.when("POST /api/writer/photos", () => uploadPhoto(request, url)),
         Match.when("DELETE /api/writer/photos", () => deletePhoto(request, url)),
-        Match.when("GET /api/migration/status", () => migrationStatus()),
+        Match.when("GET /api/migration/status", () =>
+            PortfolioMigration.use((migration) => migration.status).pipe(
+                Effect.map((status) => jsonResponse(status, 200, { "cache-control": "no-store" })),
+                Effect.withSpan("Portfolio.migrationStatus"),
+            ),
+        ),
         Match.when("POST /api/migration/prepare", () => prepareMigration(request)),
         Match.when("POST /api/migration/import", () => importMigrationPage(request)),
         Match.when("POST /api/migration/export", () => exportMigrationPage(request)),
@@ -446,14 +455,14 @@ const routeRequest = (request: Request, url: URL) =>
 export const handlePortfolioHttp = Effect.fn("Portfolio.http")(
     function* (request: Request) {
         const url = new URL(request.url);
+        const access = routeAccess(url.pathname);
 
-        yield* admitRequest(request, url.pathname);
+        yield* admitRequest(request, access);
 
-        if (request.method === "OPTIONS" && !isPrivatePath(url.pathname)) {
+        if (request.method === "OPTIONS" && access !== "writer") {
             return new Response(null, {
                 status: 204,
-                headers:
-                    url.pathname === "/api/notes" ? noteCorsHeaders(request) : publicCorsHeaders,
+                headers: access === "notes" ? noteCorsHeaders(request) : publicCorsHeaders,
             });
         }
 
@@ -469,16 +478,16 @@ export const handlePortfolioHttp = Effect.fn("Portfolio.http")(
                 Effect.match({ onFailure: errorResponse, onSuccess: (result) => result }),
             );
 
-            const path = new URL(request.url).pathname;
+            const access = routeAccess(new URL(request.url).pathname);
 
-            if (isPrivatePath(path)) {
+            if (access === "writer") {
                 response.headers.delete("access-control-allow-origin");
                 response.headers.delete("access-control-allow-methods");
                 response.headers.delete("access-control-allow-headers");
             }
 
             const origin =
-                path === "/api/notes"
+                access === "notes"
                     ? notes.acceptedOrigin(Option.fromNullOr(request.headers.get("origin")))
                     : Option.none();
 

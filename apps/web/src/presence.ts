@@ -19,8 +19,6 @@ const longestTrackMs = 12 * 60 * 60_000;
 
 const historyKey = "studio.recent-tracks.v1";
 
-const keptTracks = MAX_PRESENCE_HISTORY;
-
 const Artwork = Schema.String.check(
     Schema.isPattern(
         /^https:\/\/(?:(?:yt3|lh3)\.googleusercontent\.com|yt3\.ggpht\.com|i9?\.ytimg\.com|cdn\.discordapp\.com|media\.discordapp\.net)\//,
@@ -44,6 +42,12 @@ const Status = Schema.Literals(["online", "dnd", "idle", "offline"]);
 
 const Playback = Schema.Literals(["playing", "paused", "last-played", "none"]);
 
+const isSeated = Schema.is(Status.pick(["online", "dnd"]));
+
+const isCurrent = Schema.is(Playback.pick(["playing", "paused"]));
+
+const hasTrack = Schema.is(Playback.pick(["playing", "paused", "last-played"]));
+
 export const Link = Schema.Literals(["connecting", "live", "stale", "disconnected"]);
 
 export type Link = typeof Link.Type;
@@ -56,7 +60,7 @@ export const Timeline = Schema.Struct({
 
 export type Timeline = typeof Timeline.Type;
 
-const Tracks = Schema.Array(Song).check(Schema.isMaxLength(keptTracks));
+const Tracks = Schema.Array(Song).check(Schema.isMaxLength(MAX_PRESENCE_HISTORY));
 
 /**
  * What the studio shows of Jake's Discord presence.
@@ -132,7 +136,7 @@ function saveTracks(tracks: readonly Song[]): void {
 function newestFirst(...lists: ReadonlyArray<readonly Song[]>): readonly Song[] {
     return Arr.take(
         Arr.dedupeWith(Arr.flatten(lists), (a, b) => a.url === b.url),
-        keptTracks,
+        MAX_PRESENCE_HISTORY,
     );
 }
 
@@ -157,13 +161,12 @@ function observe(
 function earlier(recent: readonly Song[], track: Activity["track"]): readonly Song[] {
     const rest = track === null ? recent : Arr.filter(recent, (song) => song.url !== track.url);
 
-    return Arr.take(rest, keptTracks - 1);
+    return Arr.take(rest, MAX_PRESENCE_HISTORY - 1);
 }
 
-function timelineOf(
-    { startedAt, endsAt, pausedAt }: Snapshot,
-    paused: boolean,
-): Activity["timeline"] {
+const isPaused = Schema.is(Playback.pick(["paused"]));
+
+function timelineOf({ startedAt, endsAt, pausedAt, playback }: Snapshot): Activity["timeline"] {
     if (startedAt === undefined || startedAt === null) {
         return null;
     }
@@ -176,7 +179,7 @@ function timelineOf(
             ? endsAt
             : null;
 
-    if (!paused) {
+    if (!isPaused(playback)) {
         return { startedAt, endsAt: end, pausedAt: null };
     }
 
@@ -190,21 +193,20 @@ function liveActivity(
     frame: Snapshot,
     song: Activity["track"],
     recent: readonly Song[],
-    updatedAt: number,
+    updatedAt: NonNullable<Activity["updatedAt"]>,
 ): Activity {
     const { status, playback } = frame;
 
-    const now =
-        (playback === "playing" || playback === "paused") && status !== "offline" ? song : null;
+    const now = isCurrent(playback) && status !== "offline" ? song : null;
 
     return {
-        seated: status === "online" || status === "dnd",
+        seated: isSeated(status),
         now,
         link: "live",
         status,
         playback: now !== null ? playback : song !== null ? "last-played" : "none",
         track: song,
-        timeline: now === null ? null : timelineOf(frame, playback === "paused"),
+        timeline: now === null ? null : timelineOf(frame),
         history: earlier(recent, song),
         updatedAt,
     };
@@ -230,14 +232,23 @@ function retainedActivity(
     };
 }
 
+function observedAt(snapshot: Snapshot): Activity["updatedAt"] {
+    if (snapshot.updatedAt === null) return null;
+
+    const epoch = Date.parse(snapshot.updatedAt);
+
+    return Number.isFinite(epoch) ? epoch : null;
+}
+
 export const activityStream = Stream.suspend(() => {
     const url = new URL(PRESENCE_WEBSOCKET_PATH, location.origin);
     url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
     let recent = loadTracks();
 
     const update = (snapshot: Snapshot) => {
-        const song =
-            snapshot.playback === "none" ? null : Option.getOrNull(decodeSong(snapshot.song));
+        const song = hasTrack(snapshot.playback)
+            ? Option.getOrNull(decodeSong(snapshot.song))
+            : null;
 
         const tracks = observe(recent, song, snapshot.history);
 
@@ -246,8 +257,7 @@ export const activityStream = Stream.suspend(() => {
             saveTracks(recent);
         }
 
-        const epoch = snapshot.updatedAt === null ? Number.NaN : Date.parse(snapshot.updatedAt);
-        const updatedAt = Number.isFinite(epoch) ? epoch : null;
+        const updatedAt = observedAt(snapshot);
         const stale = retainedActivity("stale", recent, updatedAt);
 
         if (snapshot.stale || snapshot.status === null || updatedAt === null)
@@ -278,22 +288,14 @@ export const activityStream = Stream.suspend(() => {
                 Connecting: connect,
                 Live: ({ snapshot }) => update(snapshot),
                 Stale: ({ snapshot }) => update(snapshot),
-                Failed: ({ lastKnown }) => {
-                    const observed = Option.flatMapNullishOr(
-                        lastKnown,
-                        ({ updatedAt }) => updatedAt,
-                    );
-
-                    const epoch = Option.map(observed, Date.parse);
-
-                    return Stream.succeed(
+                Failed: ({ lastKnown }) =>
+                    Stream.succeed(
                         retainedActivity(
                             "disconnected",
                             recent,
-                            Option.getOrNull(Option.filter(epoch, Number.isFinite)),
+                            Option.getOrNull(Option.map(lastKnown, observedAt)),
                         ),
-                    );
-                },
+                    ),
             }),
         ),
     );

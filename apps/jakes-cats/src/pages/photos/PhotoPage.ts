@@ -6,7 +6,13 @@ import { NotFound } from "#components/NotFound";
 import { Panel } from "#components/Panel";
 import { SiteHead } from "#components/SiteHead";
 import { CatsApiFailure, failureMessage } from "#domain/ApiFailure";
-import { DeckPhoto, MAX_COMMENTS_PER_PHOTO, PhotoComment, PhotoId } from "#domain/Contracts";
+import {
+    CatPhotoKey,
+    DeckPhoto,
+    MAX_COMMENTS_PER_PHOTO,
+    PhotoComment,
+    PhotoId,
+} from "#domain/Contracts";
 import { Hearts, showPhoto } from "#domain/Heart";
 import { PageStatus, settledStatus } from "#domain/PageStatus";
 import { GetPhoto, type LoadedPhoto } from "#queries/GetPhoto";
@@ -32,8 +38,8 @@ export const PhotoPageMessage = UiSchema.TaggedEnum({
     SubmittedComment: {},
     SucceededPostComment: { submitted: Schema.String, comment: PhotoComment },
     FailedPostComment: { message: Schema.String },
-    ChangedPhotoCount: { key: Schema.String, likes: Schema.Finite },
-    FailedImage: { key: Schema.String },
+    ChangedPhotoCount: { key: CatPhotoKey, likes: Schema.Finite },
+    FailedImage: { key: CatPhotoKey },
     Ticked: { now: Schema.Finite },
 });
 
@@ -47,7 +53,7 @@ export const PhotoPageEvents = UiSchema.TaggedEnum({
     /** The heart button asks to heart the photo. */
     RequestedHeart: { photo: DeckPhoto },
     /** The server reported a count for the photo. */
-    Counted: { key: Schema.String, likes: Schema.Finite },
+    Counted: { key: CatPhotoKey, likes: Schema.Finite },
     /** The server refused a comment, for the reason given. */
     Refused: { message: Schema.String },
 });
@@ -67,7 +73,7 @@ export const PhotoPageModel = Schema.Struct({
     sending: Schema.Boolean,
     /** The comments the visitor posted here, newest first. */
     posted: Schema.Array(PhotoComment),
-    failedImages: Schema.Array(Schema.String),
+    failedImages: Schema.Array(CatPhotoKey),
     /** The minute clock's last tick; until then times count from when the photo loaded. */
     now: Schema.NullOr(Schema.Finite),
 });
@@ -79,7 +85,7 @@ export type PhotoPageModel = typeof PhotoPageModel.Type;
  * the write, so leaving the page drops only the answer, never the comment.
  */
 export class PostComment extends Command.Service<PostComment>()("comments/PostComment", {
-    args: { key: Schema.String, submitted: Schema.String },
+    args: { key: CatPhotoKey, submitted: Schema.String },
     success: PhotoPageMessage,
 }) {
     static readonly layer = this.toLayer(

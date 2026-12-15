@@ -1,5 +1,13 @@
 const reduced = matchMedia("(prefers-reduced-motion: reduce)");
 
+// Which cat of a pair is being petted; the stylesheet picks its sprite by `--side`.
+type Side = "left" | "right";
+
+const sideIndex = { left: "0", right: "1" } as const satisfies Record<Side, string>;
+
+// A new touch restarts the purr; continuing one only keeps it going.
+type Touch = "press" | "continue";
+
 class PetPortrait extends HTMLElement {
     private frame = 0;
     private controller?: AbortController;
@@ -11,7 +19,7 @@ class PetPortrait extends HTMLElement {
         const paired = this.hasAttribute("data-pair");
         const sleepy = this.hasAttribute("data-sleeping");
         const beat = sleepy ? 110 : 78;
-        let side = 0;
+        let side: Side = "left";
         let started = 0;
         let contact = 0;
         let lastPose = -1;
@@ -27,7 +35,7 @@ class PetPortrait extends HTMLElement {
                 paired &&
                 (event.type === "pointerdown" || this.hasPointerCapture(event.pointerId))
             ) {
-                side = x < 0.5 ? 0 : 1;
+                side = x < 0.5 ? "left" : "right";
             }
         };
 
@@ -60,13 +68,13 @@ class PetPortrait extends HTMLElement {
             }
         };
 
-        const stroke = (press = true) => {
-            const changed = this.style.getPropertyValue("--side") !== String(side);
-            this.style.setProperty("--side", String(side));
+        const stroke = (touch: Touch) => {
+            const changed = this.style.getPropertyValue("--side") !== sideIndex[side];
+            this.style.setProperty("--side", sideIndex[side]);
             contact = performance.now();
 
             if (this.frame !== 0) {
-                if (press || changed || contact - started > beat * 6) {
+                if (touch === "press" || changed || contact - started > beat * 6) {
                     started = contact;
 
                     for (const pulse of this.querySelector(".purr")?.getAnimations() ?? []) {
@@ -92,7 +100,7 @@ class PetPortrait extends HTMLElement {
 
                 point(event);
                 this.setPointerCapture(event.pointerId);
-                stroke();
+                stroke("press");
             },
             { signal },
         );
@@ -106,7 +114,7 @@ class PetPortrait extends HTMLElement {
                 point(event);
 
                 if (this.hasPointerCapture(event.pointerId)) {
-                    stroke(false);
+                    stroke("continue");
                 }
             },
             { signal },
@@ -122,10 +130,10 @@ class PetPortrait extends HTMLElement {
             "keydown",
             (event) => {
                 if (paired && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
-                    side = event.key === "ArrowLeft" ? 0 : 1;
-                    this.style.setProperty("--side", String(side));
+                    side = event.key === "ArrowLeft" ? "left" : "right";
+                    this.style.setProperty("--side", sideIndex[side]);
                 } else if (event.key === "Enter" || event.key === " ") {
-                    stroke(!event.repeat);
+                    stroke(event.repeat ? "continue" : "press");
                 } else {
                     return;
                 }
@@ -139,7 +147,7 @@ class PetPortrait extends HTMLElement {
             "click",
             (event) => {
                 if (event.detail === 0) {
-                    stroke();
+                    stroke("press");
                 }
             },
             { signal },

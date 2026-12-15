@@ -199,21 +199,21 @@ export function artworkUrl(reference: Option.Option<string>): Option.Option<stri
     });
 }
 
+const isPublicHttps = Schema.is(
+    Schema.Struct({
+        protocol: Schema.Literal("https:"),
+        username: Schema.Literal(""),
+        password: Schema.Literal(""),
+        port: Schema.Literal(""),
+    }),
+);
+
 /** Parse, require HTTPS, and require a known host. Percent-encoding is kept. */
-function safeUrl(value: string, hosts: readonly string[]): Option.Option<string> {
-    let parsed: URL;
+function safeUrl(value: string, hosts: readonly string[]): Option.Option<PresenceSong["url"]> {
+    const parsed = Option.liftThrowable(() => new URL(value))();
 
-    try {
-        parsed = new URL(value);
-    } catch {
-        return Option.none();
-    }
-
-    if (parsed.protocol !== "https:") return Option.none();
-
-    if (parsed.username || parsed.password || parsed.port) return Option.none();
-
-    if (!hosts.includes(parsed.hostname)) return Option.none();
-
-    return Option.some(parsed.toString());
+    return Option.map(
+        Option.filter(parsed, (url) => isPublicHttps(url) && hosts.includes(url.hostname)),
+        (url) => url.href,
+    );
 }

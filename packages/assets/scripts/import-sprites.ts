@@ -72,6 +72,30 @@ function sameVisiblePixels(expected: RgbaImage, actual: RgbaImage): boolean {
     return true;
 }
 
+function spritesByStem(
+    paths: Path.Path,
+    files: ReadonlyArray<string>,
+): Effect.Effect<Map<string, string>, SpriteImportError> {
+    const sprites = new Map<string, string>();
+
+    for (const file of files.toSorted()) {
+        const stem = paths.basename(file, paths.extname(file));
+        const existing = Option.fromNullishOr(sprites.get(stem));
+
+        if (Option.isSome(existing)) {
+            return Effect.fail(
+                new SpriteImportError({
+                    message: `Sprite stem ${stem} is exported twice: ${existing.value} and ${file}`,
+                }),
+            );
+        }
+
+        sprites.set(stem, file);
+    }
+
+    return Effect.succeed(sprites);
+}
+
 /** Sprite sources by output stem, in path order; a repeated stem fails. */
 const listSprites = Effect.fn("Assets.listSprites")(function* (directory: string) {
     const fs = yield* FileSystem.FileSystem;
@@ -99,22 +123,7 @@ const listSprites = Effect.fn("Assets.listSprites")(function* (directory: string
         ),
     );
 
-    const sprites = new Map<string, string>();
-
-    for (const file of files.toSorted()) {
-        const stem = paths.basename(file, paths.extname(file));
-        const existing = Option.fromNullishOr(sprites.get(stem));
-
-        if (Option.isSome(existing)) {
-            return yield* new SpriteImportError({
-                message: `Sprite stem ${stem} is exported twice: ${existing.value} and ${file}`,
-            });
-        }
-
-        sprites.set(stem, file);
-    }
-
-    return sprites;
+    return yield* spritesByStem(paths, files);
 });
 
 const importSprite = Effect.fn("Assets.importSprite")(function* (source: string, output: string) {

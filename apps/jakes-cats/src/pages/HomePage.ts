@@ -4,7 +4,7 @@ import { HeartButton } from "#components/HeartButton";
 import { Panel } from "#components/Panel";
 import { SiteHead } from "#components/SiteHead";
 import type { CatsApiFailure } from "#domain/ApiFailure";
-import { DeckPhoto, type DeckPayload } from "#domain/Contracts";
+import { CatPhotoKey, DeckPhoto, type DeckPayload } from "#domain/Contracts";
 import { Hearts, showPhoto } from "#domain/Heart";
 import { PageStatus, settledStatus } from "#domain/PageStatus";
 import { GetDeck } from "#queries/GetDeck";
@@ -26,8 +26,8 @@ export const HomePageMessage = UiSchema.TaggedEnum({
     /** The skip and heart buttons, a drag and the arrow keys all ask for a swipe. */
     RequestedSwipe: { direction: SwipeDirection },
     CompletedExitCard: { direction: SwipeDirection, turn: Schema.Finite },
-    ChangedPhotoCount: { key: Schema.String, likes: Schema.Finite },
-    FailedImage: { key: Schema.String },
+    ChangedPhotoCount: { key: CatPhotoKey, likes: Schema.Finite },
+    FailedImage: { key: CatPhotoKey },
 });
 
 export type HomePageMessage = typeof HomePageMessage.Type;
@@ -40,7 +40,7 @@ export const HomePageEvents = UiSchema.TaggedEnum({
     /** A right swipe asks to heart the card it took off the deck. */
     RequestedHeart: { photo: DeckPhoto },
     /** The server reported a count for the card on top. */
-    Counted: { key: Schema.String, likes: Schema.Finite },
+    Counted: { key: CatPhotoKey, likes: Schema.Finite },
 });
 
 export const HomePageProps = Schema.Struct({
@@ -57,7 +57,7 @@ export const HomePageModel = Schema.Struct({
     index: Schema.Finite,
     /** Whether the card on top is leaving the deck. */
     busy: Schema.Boolean,
-    failedImages: Schema.Array(Schema.String),
+    failedImages: Schema.Array(CatPhotoKey),
 });
 
 export type HomePageModel = typeof HomePageModel.Type;

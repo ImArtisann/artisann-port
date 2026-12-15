@@ -19,7 +19,7 @@ import type * as WorkerModule from "../src/worker.ts";
 
 const appRoot = fileURLToPath(new URL("..", import.meta.url));
 
-const ORIGIN = "https://www.artisann.dev";
+const ORIGIN = "https://jak.es";
 
 const content: SiteContent = {
     ...DEFAULT_SITE_CONTENT,

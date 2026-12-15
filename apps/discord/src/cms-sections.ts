@@ -27,7 +27,7 @@ import type {
 import { ContentValidationError } from "./portfolio-client.ts";
 import type { ModalField } from "./modal.ts";
 import { MISSING_ENTRY_MESSAGE } from "./interaction-jobs.ts";
-import { cmsCustomId, type EntrySection } from "./cms-custom-id.ts";
+import { cmsCustomId, type CmsAction, type EntrySection } from "./cms-custom-id.ts";
 import {
     type EntryFields,
     parseAppFields,
@@ -182,9 +182,16 @@ interface EntrySectionDefinition<Entry extends { readonly id: string }> {
     readonly summary: (entry: Entry) => EntrySummary;
     readonly parse: (fields: Map<string, ModalField>) => Result.Result<EntryFields<Entry>, string>;
     readonly create: (id: EntryId, fields: EntryFields<Entry>) => Entry;
-    /** The owner report after a save; `verb` is `Added` or `Updated`. */
-    readonly saved: (verb: string, fields: EntryFields<Entry>) => string;
+    /** The owner report after a save. */
+    readonly saved: (verb: SavedVerb, fields: EntryFields<Entry>) => string;
 }
+
+/** The two submissions that save an entry: a new one, or changes to an existing one. */
+type EntrySave = Extract<CmsAction, "add" | "edit">;
+
+type SavedVerb = "Added" | "Updated";
+
+const SAVED_VERB: Readonly<Record<EntrySave, SavedVerb>> = { add: "Added", edit: "Updated" };
 
 /** One list section's behavior, with its entry and field types closed over. */
 interface EntrySectionBehavior {
@@ -194,14 +201,14 @@ interface EntrySectionBehavior {
     /** The prefilled edit modal for one id, or `Option.none()` when it is already gone. */
     readonly editModal: (
         content: SiteContent,
-        id: string,
+        id: EntryId,
     ) => Option.Option<Discord.CreateInteractionResponseRequest>;
     /** Every entry of the section, in document order. */
     readonly summaries: (content: SiteContent) => ReadonlyArray<EntrySummary>;
-    readonly remove: (id: string) => ContentChange;
+    readonly remove: (id: EntryId) => ContentChange;
     /** The change and report for one add/edit submission, or the reason it failed. */
     readonly plan: (
-        action: "add" | "edit",
+        save: EntrySave,
         id: EntryId,
         fields: Map<string, ModalField>,
     ) => Result.Result<{ readonly change: ContentChange; readonly success: string }, string>;
@@ -268,10 +275,10 @@ const entrySection = <Entry extends { readonly id: string }>(
                 ),
             );
         },
-        plan: (action, id, fields) =>
+        plan: (save, id, fields) =>
             Result.map(definition.parse(fields), (parsed) => ({
-                change: action === "add" ? add(id, parsed) : edit(id, parsed),
-                success: definition.saved(action === "add" ? "Added" : "Updated", parsed),
+                change: save === "add" ? add(id, parsed) : edit(id, parsed),
+                success: definition.saved(SAVED_VERB[save], parsed),
             })),
     };
 };

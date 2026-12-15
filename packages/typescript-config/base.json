@@ -19,11 +19,14 @@
             {
                 "name": "@effect/language-service",
                 "diagnostics": false,
+                "allowedExperimentalApis": ["effect/ui"],
                 "allowedUnstableApis": [
                     "effect/http",
                     "effect/socket",
                     "effect/reactivity/AsyncResult",
                     "effect/rpc/RpcMiddleware#Service",
+                    "effect/crypto/Digest#Digest",
+                    "effect/crypto/Digest#sha256",
                     "effect/crypto/SecureRandom#SecureRandom",
                     "effect/crypto/SecureRandom#layerWebCrypto",
                     "effect/ConfigProvider#fromDotEnv",
@@ -32,6 +35,8 @@
                     "effect/Path#layer",
                     "@effect/platform-browser/BrowserRuntime#runMain",
                     "@effect/platform-node/NodeRuntime#runMain",
+                    "@effect/platform-node/NodeServices#layer",
+                    "@effect/platform-node-shared/NodeCrypto#layerDigest",
                     "@effect/platform-node/NodeSocket#layerWebSocketConstructor",
                     "effect/ui"
                 ]
