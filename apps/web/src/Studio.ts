@@ -18,7 +18,18 @@ import { CloseUp, Detail } from "./studio/CloseUp.ts";
 import { PortfolioApi, InitialContent } from "./studio/content.ts";
 import { Petting } from "./studio/Petting.ts";
 import { type Fixture, pose, residents, Visit } from "./studio/residents.ts";
-import { at, depth, height, labels, surfaces, View, width } from "./studio/scene.ts";
+import {
+    at,
+    depth,
+    type Furnishing,
+    furnishings,
+    height,
+    labels,
+    surfaces,
+    tiers,
+    View,
+    width,
+} from "./studio/scene.ts";
 import { sprite } from "./studio/sprites.ts";
 
 const Scene = Html.customElement({
@@ -26,25 +37,26 @@ const Scene = Html.customElement({
     properties: { inspecting: Schema.Boolean },
 });
 
+type Position = readonly [x: number, y: number, z: number];
+
+// An offset from the furnishing's anchor that sorts the fixture among the things on top of it.
+type Resting = readonly [on: Furnishing, dx: number, dy: number];
+
 const fixture = (
     name: Fixture,
     heading: number,
-    x: number,
-    y: number,
-    z: number,
+    [x, y, z]: Position,
     scale: number,
-    order = depth(x, y),
+    resting?: Resting,
 ) => ({
     name,
-    view:
-        name === "Cat-Tree"
-            ? undefined
-            : name === "Purifier" || name === "Iron"
-              ? ("lab" as const)
-              : ("desk" as const),
+    view: resting?.[0].view,
     style: {
         transform: `var(--projection) ${at(x, y, z)} var(--billboard) scale(${scale}) var(--base)`,
-        zIndex: order,
+        zIndex:
+            resting === undefined
+                ? depth(x, y)
+                : depth(resting[0].x, resting[0].y, tiers.resting, resting[1], resting[2]),
     },
     mount: Mount.make(`Studio.${name}`, {}, (node: HTMLCanvasElement) =>
         pose(node, name, heading).pipe(
@@ -54,24 +66,26 @@ const fixture = (
     ),
 });
 
+const { desk, lab } = furnishings;
+
 const fixtures = [
-    fixture("Cat-Tree", -45, -53, 427, 0, 1.36),
-    fixture("Purifier", 45, -45, 515, 152, 1.1, depth(-43, 573, 1000, -2, -58)),
-    fixture("Iron", 45, -42, 637, 152, 0.5, depth(-43, 573, 1000, 1, 64)),
-    fixture("Photo", -45, -122, 38, 134, 0.57, depth(-174, 62, 1000, 52, -24)),
-    fixture("Teemo", -45, -79, 54, 134, 0.57, depth(-174, 62, 1000, 95, -8)),
-    fixture("Skyline", -45, -52, 66, 134, 0.86, depth(-174, 62, 1000, 122, 4)),
-    fixture("Keychron-M7-8K", -45, -122, 96, 134, 0.35, depth(-174, 62, 1000, 52, 34)),
+    fixture("Cat-Tree", -45, [-53, 427, 0], 1.36),
+    fixture("Purifier", 45, [-45, 515, 152], 1.1, [lab, -2, -58]),
+    fixture("Iron", 45, [-42, 637, 152], 0.5, [lab, 1, 64]),
+    fixture("Photo", -45, [-122, 38, 134], 0.57, [desk, 52, -24]),
+    fixture("Teemo", -45, [-79, 54, 134], 0.57, [desk, 95, -8]),
+    fixture("Skyline", -45, [-52, 66, 134], 0.86, [desk, 122, 4]),
+    fixture("Keychron-M7-8K", -45, [-122, 96, 134], 0.35, [desk, 52, 34]),
 ];
 
-const empty = fixture("Aeron", 135, -207, 157, 0, 1.2);
+const empty = fixture("Aeron", 135, [-207, 157, 0], 1.2);
 
-const seated = fixture("Jake-working", 135, -206, 137, 0, 1.22);
+const seated = fixture("Jake-working", 135, [-206, 137, 0], 1.22);
 
 // The sleeve ends at z=141. Both palms rest just above the key and mouse surfaces.
 const hands = [
-    fixture("Jake-keys", 151, -232, 116, 127, 1.03, depth(-174, 62, 1000, -58, 54)),
-    fixture("Jake-mouse", 171, -143, 120, 127, 1.03, depth(-174, 62, 1000, 31, 58)),
+    fixture("Jake-keys", 151, [-232, 116, 127], 1.03, [desk, -58, 54]),
+    fixture("Jake-mouse", 171, [-143, 120, 127], 1.03, [desk, 31, 58]),
 ];
 
 const Pov = Html.customElement({ tag: "studio-pov" });
@@ -259,6 +273,39 @@ function Room(h: Html.H<typeof Msg.Type>, { activity, view }: typeof Model.Type)
         );
 }
 
+// The cork board's close-up is styled as the pinboard.
+const povClasses: Partial<Record<View, string>> = { cork: "pinboard" };
+
+function PointOfView(
+    h: Html.H<typeof Msg.Type>,
+    destination: typeof Destination.Type,
+    { activity, detail }: typeof Model.Type,
+) {
+    const back = h.button.class("back").on("click", Msg.Back()).children("Back");
+
+    if (!Predicate.isString(destination)) {
+        return Pov(h)
+            .class("cats")
+            .attrs({ role: "region", "aria-label": "Milo and Luna" })
+            .children(back, Petting(h, destination));
+    }
+
+    return Pov(h)
+        .class(povClasses[destination] ?? destination)
+        .attrs({ role: "region", "aria-label": labels[destination] })
+        .children(
+            back,
+            CloseUp(
+                h,
+                destination,
+                activity,
+                detail,
+                (next) => Msg.Select({ detail: next }),
+                (view) => Msg.Inspect({ view }),
+            ),
+        );
+}
+
 const Props = Schema.Struct({ initialContent: SiteContent });
 
 const studioLive = ({ initialContent }: typeof Props.Type) => {
@@ -294,36 +341,8 @@ export const Studio = Html.component({ props: Props, name: "Studio", model: Mode
         },
         head: () => [HtmlHead.lang("en")],
         view: (h, model) =>
-            h.main.class("studio").children(
-                Room(h, model),
-                model.view !== null &&
-                    Pov(h)
-                        .class(
-                            Predicate.isString(model.view)
-                                ? model.view === "cork"
-                                    ? "pinboard"
-                                    : model.view
-                                : "cats",
-                        )
-                        .attrs({
-                            role: "region",
-                            "aria-label": Predicate.isString(model.view)
-                                ? labels[model.view]
-                                : "Milo and Luna",
-                        })
-                        .children(
-                            h.button.class("back").on("click", Msg.Back()).children("Back"),
-                            Predicate.isString(model.view)
-                                ? CloseUp(
-                                      h,
-                                      model.view,
-                                      model.activity,
-                                      model.detail,
-                                      (detail) => Msg.Select({ detail }),
-                                      (view) => Msg.Inspect({ view }),
-                                  )
-                                : Petting(h, model.view),
-                        ),
-            ),
+            h.main
+                .class("studio")
+                .children(Room(h, model), model.view !== null && PointOfView(h, model.view, model)),
     })
     .pipe(Component.provide(studioLive));

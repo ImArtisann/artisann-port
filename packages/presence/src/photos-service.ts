@@ -12,6 +12,7 @@ import {
     PhotoGeneration,
     PhotoOperationState,
     PhotoUploadMode,
+    type PhotoOperationStatus,
 } from "@artisann-port/portfolio-domain/photo/photo-operation";
 import { HttpsUrl } from "@artisann-port/portfolio-domain/content";
 import type { R2Bucket } from "@cloudflare/workers-types";
@@ -24,6 +25,7 @@ import * as Schema from "effect/Schema";
 import { ApiUnavailable } from "./api-errors.ts";
 import { PhotoDomainService, PhotoMutationError } from "./photo-domain-service.ts";
 import {
+    PhotoListCursor,
     PhotoTag,
     photoUrl,
     readPhotos,
@@ -75,23 +77,27 @@ export class PhotosConfig extends Context.Service<PhotosConfig, PhotosConfigValu
     "Photos.Config",
 ) {}
 
-export interface PhotoUploadInput {
-    readonly key: string;
-    readonly tag: PhotoTagValue;
-    readonly bytes: Uint8Array;
-    readonly operationId: string;
-    readonly mode: PhotoUploadMode;
-    readonly actor: PhotoWriter;
-}
+/** What an upload names before its operation begins. */
+const PhotoUploadTarget = Schema.Struct({
+    key: ManagedPhotoKey,
+    tag: PhotoTag,
+    operationId: PhotoOperationId,
+    mode: PhotoUploadMode,
+    actor: PhotoWriter,
+});
 
-export interface PhotoDeletionInput {
-    readonly key: string;
-    readonly operationId: string;
-    readonly actor: PhotoWriter;
-    readonly expectedEtag?: string;
+export type PhotoUploadInput = typeof PhotoUploadTarget.Type & { readonly bytes: Uint8Array };
+
+const PhotoDeletionTarget = Schema.Struct({
+    key: ManagedPhotoKey,
+    operationId: PhotoOperationId,
+    actor: PhotoWriter,
+    expectedEtag: Schema.optional(Schema.NonEmptyString),
     /** Only an object written by this upload operation may be deleted. */
-    readonly expectedUploadOperationId?: string;
-}
+    expectedUploadOperationId: Schema.optional(PhotoOperationId),
+});
+
+export type PhotoDeletionInput = typeof PhotoDeletionTarget.Type;
 
 export const PhotoUploadReceipt = Schema.Struct({
     key: ManagedPhotoKey,
@@ -103,23 +109,26 @@ export const PhotoUploadReceipt = Schema.Struct({
 
 export type PhotoUploadReceipt = typeof PhotoUploadReceipt.Type;
 
-export const PhotoDeletionReceipt = Schema.Struct({
+/** The managed key and operation that a deletion receipt, reconciliation and its result all name. */
+const PhotoOperationIdentity = Schema.Struct({
     key: ManagedPhotoKey,
     operationId: PhotoOperationId,
 });
 
-export type PhotoDeletionReceipt = typeof PhotoDeletionReceipt.Type;
+type PhotoOperationIdentity = typeof PhotoOperationIdentity.Type;
 
-const reconciliationIdentity = { key: ManagedPhotoKey, operationId: PhotoOperationId };
+export const PhotoDeletionReceipt = PhotoOperationIdentity;
+
+export type PhotoDeletionReceipt = PhotoOperationIdentity;
 
 const reconciliationEvidence = {
-    ...reconciliationIdentity,
+    ...PhotoOperationIdentity.fields,
     expectedGeneration: PhotoGeneration,
     expectedEtag: Schema.NullOr(Schema.NonEmptyString),
 };
 
 export const PhotoReconciliationRequest = Schema.Union([
-    Schema.Struct({ ...reconciliationIdentity, action: Schema.Literal("inspect") }),
+    Schema.Struct({ ...PhotoOperationIdentity.fields, action: Schema.Literal("inspect") }),
     Schema.Struct({ ...reconciliationEvidence, action: Schema.Literal("recover-confirmed") }),
     Schema.Struct({
         ...reconciliationEvidence,
@@ -133,7 +142,7 @@ export type PhotoReconciliationInput = typeof PhotoReconciliationRequest.Type & 
 };
 
 export const PhotoReconciliationResult = Schema.Struct({
-    ...reconciliationIdentity,
+    ...PhotoOperationIdentity.fields,
     generation: PhotoGeneration,
     status: PhotoOperationState.fields.status,
     requestKind: Schema.Literals(["Upload", "Delete"]),
@@ -144,26 +153,13 @@ export const PhotoReconciliationResult = Schema.Struct({
 
 export type PhotoReconciliationResult = typeof PhotoReconciliationResult.Type;
 
-const MAX_CURSOR_LENGTH = 4096;
-
 const isPhotoTag = Schema.is(PhotoTag);
 
-const isManagedKey = Schema.is(ManagedPhotoKey);
+const isListCursor = Schema.is(PhotoListCursor);
 
-const isOperationId = Schema.is(PhotoOperationId);
+const isUploadTarget = Schema.is(PhotoUploadTarget);
 
-const isWriter = Schema.is(PhotoWriter);
-
-/** What an upload names before its operation begins. */
-const isUploadTarget = Schema.is(
-    Schema.Struct({
-        key: ManagedPhotoKey,
-        tag: PhotoTag,
-        operationId: PhotoOperationId,
-        mode: PhotoUploadMode,
-        actor: PhotoWriter,
-    }),
-);
+const isDeletionTarget = Schema.is(PhotoDeletionTarget);
 
 const isArrayBuffer = Schema.is(Schema.instanceOf(ArrayBuffer));
 
@@ -178,6 +174,19 @@ function isWebp(bytes: Uint8Array): boolean {
         bytes[9] === 0x45 &&
         bytes[10] === 0x42 &&
         bytes[11] === 0x50
+    );
+}
+
+/** The custom metadata an upload writes on its object: which operation stored which bytes. */
+type PhotoUploadStamp = {
+    readonly photoOperationId: string;
+    readonly photoDigest: string;
+};
+
+function carriesStamp(object: PhotoStoredObject, stamp: PhotoUploadStamp): boolean {
+    return (
+        object.customMetadata?.photoOperationId === stamp.photoOperationId &&
+        object.customMetadata.photoDigest === stamp.photoDigest
     );
 }
 
@@ -228,17 +237,6 @@ const validateUpload = Effect.fn("PhotosService.validateUpload")(function* (
     return published.value;
 });
 
-function isValidDeletion(input: PhotoDeletionInput): boolean {
-    return (
-        isManagedKey(input.key) &&
-        isOperationId(input.operationId) &&
-        isWriter(input.actor) &&
-        input.expectedEtag !== "" &&
-        (input.expectedUploadOperationId === undefined ||
-            isOperationId(input.expectedUploadOperationId))
-    );
-}
-
 /** The stored object is not the one the deletion prepared for, or not the one its caller expects. */
 function deletionTargetChanged(
     object: PhotoStoredObject,
@@ -253,9 +251,43 @@ function deletionTargetChanged(
     );
 }
 
+/**
+ * What each operation status means: whether storage reflects it, and what a caller that has
+ * just begun the operation does — answer as applied, run it, or refuse with that reason. A new
+ * status fails to compile until it has both.
+ */
+const OPERATION_STATUS: Readonly<
+    Record<
+        PhotoOperationStatus,
+        {
+            readonly outcome: PhotoReconciliationResult["outcome"];
+            readonly onBegin: "applied" | "run" | "Collision" | "OperationConflict";
+        }
+    >
+> = {
+    pending: { outcome: "unknown", onBegin: "run" },
+    uncertain: { outcome: "unknown", onBegin: "run" },
+    resumable: { outcome: "unknown", onBegin: "run" },
+    aborted: { outcome: "unknown", onBegin: "OperationConflict" },
+    uploaded: { outcome: "applied", onBegin: "applied" },
+    deleted: { outcome: "applied", onBegin: "applied" },
+    collision: { outcome: "not-applied", onBegin: "Collision" },
+    changed: { outcome: "not-applied", onBegin: "OperationConflict" },
+};
+
+/** Whether a just-begun operation was already applied or should run; a settled refusal fails. */
+function begunDecision(
+    operation: PhotoOperationState,
+): Effect.Effect<"applied" | "run", PhotoMutationError> {
+    const { outcome, onBegin } = OPERATION_STATUS[operation.status];
+
+    return onBegin === "applied" || onBegin === "run"
+        ? Effect.succeed(onBegin)
+        : Effect.fail(new PhotoMutationError({ reason: onBegin, outcome }));
+}
+
 function reconciliationResult(
-    key: string,
-    operationId: string,
+    identity: PhotoOperationIdentity,
     operation: PhotoOperationState,
     stored: Option.Option<PhotoStoredObject>,
 ): PhotoReconciliationResult {
@@ -263,16 +295,16 @@ function reconciliationResult(
 
     const confirmedUpload =
         Predicate.isTagged(request, "Upload") &&
-        Option.exists(
-            stored,
-            (object) =>
-                object.customMetadata?.photoOperationId === operationId &&
-                object.customMetadata.photoDigest === request.digest,
+        Option.exists(stored, (object) =>
+            carriesStamp(object, {
+                photoOperationId: identity.operationId,
+                photoDigest: request.digest,
+            }),
         );
 
     return {
-        key,
-        operationId,
+        key: identity.key,
+        operationId: identity.operationId,
         generation: operation.generation,
         status: operation.status,
         requestKind: request._tag,
@@ -282,12 +314,7 @@ function reconciliationResult(
             : Option.isNone(stored)
               ? "absent"
               : "present",
-        outcome:
-            operation.status === "uploaded" || operation.status === "deleted"
-                ? "applied"
-                : operation.status === "collision" || operation.status === "changed"
-                  ? "not-applied"
-                  : "unknown",
+        outcome: OPERATION_STATUS[operation.status].outcome,
     };
 }
 
@@ -296,7 +323,7 @@ export class PhotosService extends Context.Service<
     {
         readonly listPage: (
             tag: PhotoTagValue,
-            cursor?: string,
+            cursor?: PhotoListCursor,
         ) => Effect.Effect<PhotoPageValue, ApiUnavailable>;
         readonly reconcile: (
             input: PhotoReconciliationInput,
@@ -316,9 +343,9 @@ export class PhotosService extends Context.Service<
 
         const listPage = Effect.fn("PhotosService.listPage")(function* (
             tag: PhotoTagValue,
-            cursor?: string,
+            cursor?: PhotoListCursor,
         ) {
-            if (!isPhotoTag(tag) || (cursor !== undefined && cursor.length > MAX_CURSOR_LENGTH)) {
+            if (!isPhotoTag(tag) || (cursor !== undefined && !isListCursor(cursor))) {
                 return yield* new ApiUnavailable({ operation: "photos.list" });
             }
 
@@ -339,6 +366,8 @@ export class PhotosService extends Context.Service<
             const { key, tag, bytes, operationId, mode, actor } = input;
             const url = yield* validateUpload(input, config);
             const digest = yield* digestBytes(bytes);
+            const stamp: PhotoUploadStamp = { photoOperationId: operationId, photoDigest: digest };
+            const receipt = (etag: string) => ({ key, url, tag, operationId, etag });
 
             const { operation: state, execute } = yield* domain.begin(
                 operationId,
@@ -352,23 +381,10 @@ export class PhotosService extends Context.Service<
                 }),
             );
 
-            if (state.status === "collision") {
-                return yield* new PhotoMutationError({
-                    reason: "Collision",
-                    outcome: "not-applied",
-                });
-            }
+            const begun = yield* begunDecision(state);
 
-            if (state.status === "uploaded" && state.etag !== null) {
-                return { key, url, tag, operationId, etag: state.etag };
-            }
-
-            if (state.status === "aborted") {
-                return yield* new PhotoMutationError({
-                    reason: "OperationConflict",
-                    outcome: "unknown",
-                });
-            }
+            // An upload recorded without its ETag is confirmed against storage instead.
+            if (begun === "applied" && state.etag !== null) return receipt(state.etag);
 
             const execution = { key, operationId, generation: state.generation };
 
@@ -381,12 +397,7 @@ export class PhotosService extends Context.Service<
                 ),
             );
 
-            const owned = Option.filter(
-                previous,
-                (object) =>
-                    object.customMetadata?.photoOperationId === operationId &&
-                    object.customMetadata.photoDigest === digest,
-            );
+            const owned = Option.filter(previous, (object) => carriesStamp(object, stamp));
 
             if (Option.isSome(owned)) {
                 yield* domain.complete(
@@ -394,7 +405,7 @@ export class PhotosService extends Context.Service<
                     PhotoUploadedOutcome.make({ etag: owned.value.etag }),
                 );
 
-                return { key, url, tag, operationId, etag: owned.value.etag };
+                return receipt(owned.value.etag);
             }
 
             if (!execute)
@@ -415,7 +426,7 @@ export class PhotosService extends Context.Service<
                 try: () =>
                     binding.put(key, bytes, {
                         onlyIf: mode === "create-only" ? { etagDoesNotMatch: "*" } : undefined,
-                        customMetadata: { photoOperationId: operationId, photoDigest: digest },
+                        customMetadata: stamp,
                         httpMetadata: {
                             contentType: "image/webp",
                             cacheControl: "public, max-age=60, must-revalidate",
@@ -431,12 +442,7 @@ export class PhotosService extends Context.Service<
                         new PhotoMutationError({ reason: "Uncertain", outcome: "unknown" }),
                 }).pipe(Effect.tapError(() => domain.uncertain(execution, "r2-upload")));
 
-                const ours = Option.filter(
-                    raced,
-                    (object) =>
-                        object.customMetadata?.photoOperationId === operationId &&
-                        object.customMetadata.photoDigest === digest,
-                );
+                const ours = Option.filter(raced, (object) => carriesStamp(object, stamp));
 
                 if (Option.isSome(ours)) {
                     yield* domain.complete(
@@ -444,7 +450,7 @@ export class PhotosService extends Context.Service<
                         PhotoUploadedOutcome.make({ etag: ours.value.etag }),
                     );
 
-                    return { key, url, tag, operationId, etag: ours.value.etag };
+                    return receipt(ours.value.etag);
                 }
 
                 if (mode !== "create-only") {
@@ -469,15 +475,16 @@ export class PhotosService extends Context.Service<
                 PhotoUploadedOutcome.make({ etag: written.value.etag }),
             );
 
-            return { key, url, tag, operationId, etag: written.value.etag };
+            return receipt(written.value.etag);
         });
 
         const deletePhoto = Effect.fn("PhotosService.delete")(function* (
             input: PhotoDeletionInput,
         ) {
             const { key, operationId, actor, expectedEtag, expectedUploadOperationId } = input;
+            const receipt: PhotoDeletionReceipt = { key, operationId };
 
-            if (!isValidDeletion(input)) {
+            if (!isDeletionTarget(input)) {
                 return yield* new PhotoMutationError({
                     reason: "InvalidKey",
                     outcome: "not-applied",
@@ -494,21 +501,7 @@ export class PhotosService extends Context.Service<
                 }),
             );
 
-            if (state.status === "deleted") return { key, operationId };
-
-            if (state.status === "aborted") {
-                return yield* new PhotoMutationError({
-                    reason: "OperationConflict",
-                    outcome: "unknown",
-                });
-            }
-
-            if (state.status === "changed") {
-                return yield* new PhotoMutationError({
-                    reason: "OperationConflict",
-                    outcome: "not-applied",
-                });
-            }
+            if ((yield* begunDecision(state)) === "applied") return receipt;
 
             const execution = { key, operationId, generation: state.generation };
 
@@ -535,7 +528,7 @@ export class PhotosService extends Context.Service<
             if (Option.isNone(current)) {
                 yield* domain.complete(execution, PhotoDeletedOutcome.make({}));
 
-                return { key, operationId };
+                return receipt;
             }
 
             if (deletionTargetChanged(current.value, prepared, input)) {
@@ -557,7 +550,7 @@ export class PhotosService extends Context.Service<
             }).pipe(Effect.tapError(() => domain.uncertain(execution, "r2-delete")));
             yield* domain.complete(execution, PhotoDeletedOutcome.make({}));
 
-            return { key, operationId };
+            return receipt;
         });
 
         const reconcile = Effect.fn("PhotosService.reconcile")(
@@ -592,7 +585,7 @@ export class PhotosService extends Context.Service<
                         new PhotoMutationError({ reason: "Unavailable", outcome: "unknown" }),
                 });
 
-                const inspection = reconciliationResult(key, operationId, operation, stored);
+                const inspection = reconciliationResult(request, operation, stored);
 
                 if (request.action === "inspect") return inspection;
 
@@ -648,7 +641,7 @@ export class PhotosService extends Context.Service<
 
                 const resolved = yield* domain.lookup(key, operationId);
 
-                return reconciliationResult(key, operationId, resolved, stored);
+                return reconciliationResult(request, resolved, stored);
             },
             Effect.timeoutOrElse({
                 duration: "15 seconds",

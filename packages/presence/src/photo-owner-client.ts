@@ -97,6 +97,17 @@ export class PhotoOwnerClient extends Context.Service<
 
         const endpoint = new URL("/api/writer/photos", base).href;
 
+        /** The bearer token and operation headers every owner mutation carries. */
+        const mutation = (request: HttpClientRequest.HttpClientRequest, operationId: string) =>
+            request.pipe(
+                HttpClientRequest.bearerToken(config.token),
+                HttpClientRequest.acceptJson,
+                HttpClientRequest.setHeaders({
+                    "x-photo-operation-id": operationId,
+                    "x-photo-writer": "cats",
+                }),
+            );
+
         const execute = Effect.fn("PhotoOwner.request")(function* (
             request: HttpClientRequest.HttpClientRequest,
         ) {
@@ -122,7 +133,7 @@ export class PhotoOwnerClient extends Context.Service<
 
         const upload = Effect.fn("PhotoOwner.upload")(
             function* (input: PhotoOwnerUploadInput) {
-                yield* Schema.decodeEffect(UploadInput)(input).pipe(
+                const target = yield* Schema.decodeEffect(UploadInput)(input).pipe(
                     Effect.tapError((error) =>
                         Effect.logWarning("PhotoOwner.upload failed", error._tag),
                     ),
@@ -135,12 +146,12 @@ export class PhotoOwnerClient extends Context.Service<
                     ),
                 );
 
-                const request = HttpClientRequest.post(endpoint).pipe(
-                    HttpClientRequest.setUrlParams({ key: input.key, tag: input.tag }),
-                    HttpClientRequest.bearerToken(config.token),
-                    HttpClientRequest.acceptJson,
-                    HttpClientRequest.setHeader("x-photo-operation-id", input.operationId),
-                    HttpClientRequest.setHeader("x-photo-writer", "cats"),
+                const request = mutation(
+                    HttpClientRequest.post(endpoint).pipe(
+                        HttpClientRequest.setUrlParams({ key: target.key, tag: target.tag }),
+                    ),
+                    target.operationId,
+                ).pipe(
                     HttpClientRequest.setHeader("if-none-match", "*"),
                     HttpClientRequest.bodyUint8Array(input.bytes, "image/webp"),
                 );
@@ -152,10 +163,10 @@ export class PhotoOwnerClient extends Context.Service<
                 ).pipe(Effect.mapError(uncertain));
 
                 if (
-                    receipt.key !== input.key ||
-                    receipt.tag !== input.tag ||
-                    receipt.operationId !== input.operationId ||
-                    new URL(receipt.url).pathname !== `/${input.key}`
+                    receipt.key !== target.key ||
+                    receipt.tag !== target.tag ||
+                    receipt.operationId !== target.operationId ||
+                    new URL(receipt.url).pathname !== `/${target.key}`
                 )
                     return yield* uncertain();
 
@@ -169,7 +180,7 @@ export class PhotoOwnerClient extends Context.Service<
 
         const deletePhoto = Effect.fn("PhotoOwner.delete")(
             function* (input: PhotoOwnerDeletionInput) {
-                yield* Schema.decodeEffect(DeleteInput)(input).pipe(
+                const target = yield* Schema.decodeEffect(DeleteInput)(input).pipe(
                     Effect.tapError((error) =>
                         Effect.logWarning("PhotoOwner.delete failed", error._tag),
                     ),
@@ -182,24 +193,17 @@ export class PhotoOwnerClient extends Context.Service<
                     ),
                 );
 
-                const request = HttpClientRequest.delete(endpoint).pipe(
-                    HttpClientRequest.setUrlParam("key", input.key),
-                    HttpClientRequest.bearerToken(config.token),
-                    HttpClientRequest.acceptJson,
-                    HttpClientRequest.setHeader("x-photo-operation-id", input.operationId),
-                    HttpClientRequest.setHeader("x-photo-writer", "cats"),
-                    (request) =>
-                        input.expectedEtag === undefined
-                            ? request
-                            : HttpClientRequest.setHeader(request, "if-match", input.expectedEtag),
-                    (request) =>
-                        input.expectedUploadOperationId === undefined
-                            ? request
-                            : HttpClientRequest.setHeader(
-                                  request,
-                                  "x-photo-expected-operation-id",
-                                  input.expectedUploadOperationId,
-                              ),
+                const request = mutation(
+                    HttpClientRequest.delete(endpoint).pipe(
+                        HttpClientRequest.setUrlParam("key", target.key),
+                    ),
+                    target.operationId,
+                ).pipe(
+                    // An absent expectation sends no header.
+                    HttpClientRequest.setHeaders({
+                        "if-match": target.expectedEtag,
+                        "x-photo-expected-operation-id": target.expectedUploadOperationId,
+                    }),
                 );
 
                 const response = yield* execute(request);
@@ -208,7 +212,7 @@ export class PhotoOwnerClient extends Context.Service<
                     response,
                 ).pipe(Effect.mapError(uncertain));
 
-                if (receipt.key !== input.key || receipt.operationId !== input.operationId)
+                if (receipt.key !== target.key || receipt.operationId !== target.operationId)
                     return yield* uncertain();
 
                 return receipt;

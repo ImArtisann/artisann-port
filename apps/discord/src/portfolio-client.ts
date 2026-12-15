@@ -20,7 +20,14 @@ import {
     ContentWriterState,
     ContentWriterResult,
 } from "@artisann-port/presence/content-writer";
-import { PhotoPage, type PhotoTag, type PhotosError } from "@artisann-port/presence/photos";
+import {
+    PhotoPage,
+    photoKey,
+    type PhotoId,
+    type PhotoKey,
+    type PhotoTag,
+    type PhotosError,
+} from "@artisann-port/presence/photos";
 import { PresenceSnapshot } from "@artisann-port/presence/schema";
 import { PhotoMutationError } from "@artisann-port/presence/photo-owner-client";
 import { BotConfig, contentWriterToken } from "./config.ts";
@@ -61,19 +68,23 @@ export interface BotPortfolioClientService {
     readonly photoPage: (tag: PhotoTag, cursor?: string) => Effect.Effect<PhotoPage, ClientFailure>;
     readonly uploadPhoto: (
         tag: PhotoTag,
-        interactionId: string,
+        photoId: PhotoId,
         bytes: Uint8Array,
     ) => Effect.Effect<string, ClientFailure>;
-    readonly deletePhoto: (
-        tag: PhotoTag,
-        photoId: string,
-        operationId: string,
-        etag: string,
-    ) => Effect.Effect<void, ClientFailure>;
+    readonly deletePhoto: (deletion: PhotoDeletion) => Effect.Effect<void, ClientFailure>;
     readonly presence: Effect.Effect<PresenceSnapshot, ClientFailure>;
     readonly publishPresence: (
         snapshot: PresenceSnapshot,
     ) => Effect.Effect<PresenceSnapshot, ClientFailure>;
+}
+
+/** One confirmed photo deletion, as the owner's write endpoint receives it. */
+export interface PhotoDeletion {
+    readonly key: PhotoKey;
+    /** The listed version the owner confirmed; a changed object is never deleted. */
+    readonly etag: string;
+    /** Reserves the deletion, so a retry after reconciliation resumes it. */
+    readonly operationId: string;
 }
 
 const UploadedPhoto = Schema.Struct({ key: ManagedPhotoKey });
@@ -205,14 +216,14 @@ export class BotPortfolioClient extends Context.Service<
 
         const uploadPhoto = Effect.fn("BotPortfolio.uploadPhoto")(function* (
             tag: PhotoTag,
-            interactionId: string,
+            photoId: PhotoId,
             bytes: Uint8Array,
         ) {
             const request = auth(HttpClientRequest.post(photosUrl)).pipe(
-                HttpClientRequest.setUrlParams({ key: `${tag}/${interactionId}.webp`, tag }),
+                HttpClientRequest.setUrlParams({ key: photoKey(tag, photoId), tag }),
                 HttpClientRequest.setHeader(
                     "x-photo-operation-id",
-                    `discord:upload:${tag}:${interactionId}`,
+                    `discord:upload:${tag}:${photoId}`,
                 ),
                 HttpClientRequest.setHeader("x-photo-writer", "discord"),
                 HttpClientRequest.bodyUint8Array(bytes, "image/webp"),
@@ -221,14 +232,13 @@ export class BotPortfolioClient extends Context.Service<
             return (yield* decode(request, UploadedPhoto, photoRefusal)).key;
         });
 
-        const deletePhoto = Effect.fn("BotPortfolio.deletePhoto")(function* (
-            tag: PhotoTag,
-            photoId: string,
-            operationId: string,
-            etag: string,
-        ) {
+        const deletePhoto = Effect.fn("BotPortfolio.deletePhoto")(function* ({
+            key,
+            etag,
+            operationId,
+        }: PhotoDeletion) {
             const request = auth(HttpClientRequest.delete(photosUrl)).pipe(
-                HttpClientRequest.setUrlParam("key", `${tag}/${photoId}.webp`),
+                HttpClientRequest.setUrlParam("key", key),
                 HttpClientRequest.setHeader("x-photo-operation-id", operationId),
                 HttpClientRequest.setHeader("x-photo-writer", "discord"),
                 // The owner refuses deletion when the object changed after it was confirmed.

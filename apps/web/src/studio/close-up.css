@@ -619,6 +619,15 @@ studio-pov .enlarged img.original {
     width: 26%;
     height: 13%;
 }
+[data-item="Gopher"] {
+    left: 19%;
+    top: 24%;
+    width: 21%;
+    height: 12%;
+}
+[data-item="Gopher"] .bubble {
+    width: min(300px, 60vw, 50dvh);
+}
 [data-item="Bench"] {
     left: 36%;
     top: 68%;

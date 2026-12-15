@@ -14,12 +14,9 @@ export const Surface = {
     frame: 9,
 } as const;
 
-export type Mask = (
-    x: number,
-    y: number,
-    row: number,
-    z: number,
-) => (typeof Surface)[keyof typeof Surface];
+export type Surface = (typeof Surface)[keyof typeof Surface];
+
+export type Mask = (x: number, y: number, row: number, z: number) => Surface;
 
 function wheelbase(x: number, y: number, z: number) {
     const radius = Math.hypot(x, y);
@@ -65,6 +62,23 @@ const aeron: Mask = (x, y, row, z) => {
     return Surface.hull;
 };
 
+// The working forearms are separate stacks. Keep the chair pads below them.
+function torsoAndPads(lateral: number, y: number, row: number) {
+    if (y > 69) return Surface.empty;
+
+    if (lateral >= 30) {
+        return row >= 115 && y >= 37 && lateral >= 39 ? Surface.covered : Surface.empty;
+    }
+
+    return y < 62 ? Surface.shirt : Surface.empty;
+}
+
+function seatBack(lateral: number, row: number) {
+    const backWidth = Math.min(39, 40 - (row - 70) * 0.18);
+
+    return row >= 64 && lateral <= backWidth ? Surface.frame : Surface.empty;
+}
+
 const seated: Mask = (x, y, row, z) => {
     const lateral = Math.abs(x - 53.5);
 
@@ -85,30 +99,45 @@ const seated: Mask = (x, y, row, z) => {
     }
 
     if (y < 24 && row < 141) {
-        const backWidth = Math.min(39, 40 - (row - 70) * 0.18);
-
-        return row >= 64 && lateral <= backWidth ? Surface.frame : Surface.empty;
+        return seatBack(lateral, row);
     }
 
     if (row < 91 && lateral > 14) {
         return Surface.shirt;
     }
 
-    // The working forearms are separate stacks. Keep the chair pads below them.
-    if (row >= 91 && row < 130) {
-        if (y > 69) {
-            return Surface.empty;
-        }
+    return row >= 91 && row < 130 ? torsoAndPads(lateral, y, row) : Surface.hull;
+};
 
-        if (lateral >= 30) {
-            return row >= 115 && y >= 37 && lateral >= 39 ? Surface.covered : Surface.empty;
-        }
-
-        return y < 62 ? Surface.shirt : Surface.empty;
+function upperPerch(x: number, y: number, row: number) {
+    if (row < 66) {
+        return x >= 64 && x <= 76 ? Surface.covered : Surface.empty;
     }
 
-    return Surface.hull;
-};
+    if (x >= 66) return Surface.carpet;
+
+    const radius = 24 - Math.max(0, row - 75) ** 2 / 12;
+
+    return row >= 71 && row < 90 && Math.hypot(x - 23.5, y - 38) < radius
+        ? Surface.basket
+        : Surface.empty;
+}
+
+function lowerPerch(x: number, y: number, row: number) {
+    if (x >= 91 && y >= 59) return Surface.covered;
+
+    if (row >= 120 && row <= 124 && y < 33) return Surface.carpet;
+
+    if (row < 120 && x >= 67 && x <= 78 && y >= 8 && y <= 19) return Surface.covered;
+
+    if (row >= 135 && row < 173 && x >= 59 && y <= 48) return Surface.carpet;
+
+    return Surface.empty;
+}
+
+function ramp(x: number, y: number, row: number) {
+    return x >= 36 && x <= 64 && Math.abs(54 + (row - 178) * 0.45 - y) < 4;
+}
 
 const tree: Mask = (x, y, row) => {
     if (row < 16) {
@@ -125,52 +154,11 @@ const tree: Mask = (x, y, row) => {
         return row >= 178 ? Surface.frame : Surface.front;
     }
 
-    if (row < 66) {
-        return x >= 64 && x <= 76 ? Surface.covered : Surface.empty;
-    }
+    if (row <= 105) return upperPerch(x, y, row);
 
-    if (row <= 105) {
-        if (x >= 66) {
-            return Surface.carpet;
-        }
+    if (row >= 178 && ramp(x, y, row)) return Surface.front;
 
-        const radius = 24 - Math.max(0, row - 75) ** 2 / 12;
-
-        return row >= 71 && row < 90 && Math.hypot(x - 23.5, y - 38) < radius
-            ? Surface.basket
-            : Surface.empty;
-    }
-
-    if (x >= 91 && y >= 59) {
-        return Surface.covered;
-    }
-
-    if (row >= 120 && row <= 124 && y < 33) {
-        return Surface.carpet;
-    }
-
-    if (row < 120 && x >= 67 && x <= 78 && y >= 8 && y <= 19) {
-        return Surface.covered;
-    }
-
-    if (row >= 135 && row < 173 && x >= 59 && y <= 48) {
-        return Surface.carpet;
-    }
-
-    const ramp = row >= 178 && x >= 36 && x <= 64 && Math.abs(54 + (row - 178) * 0.45 - y) < 4;
-
-    return ramp ? Surface.front : Surface.empty;
+    return lowerPerch(x, y, row);
 };
 
-export function furnitureMask(name: string) {
-    switch (name) {
-        case "Aeron":
-            return aeron;
-        case "Jake-working":
-            return seated;
-        case "Cat-Tree":
-            return tree;
-        default:
-            return undefined;
-    }
-}
+export const furnitureMasks = { Aeron: aeron, "Jake-working": seated, "Cat-Tree": tree };

@@ -90,26 +90,32 @@ export interface PresenceWorkerOptions {
     readonly userId: UserId;
 }
 
+/**
+ * The targeted member confirmation: paused after a target GUILD_DELETE until
+ * the guild returns, otherwise idle or awaiting the reply to one request nonce.
+ */
+type Confirmation = Data.TaggedEnum<{
+    Paused: {};
+    Idle: {};
+    Awaiting: { readonly nonce: string };
+}>;
+
+const Confirmation = Data.taggedEnum<Confirmation>();
+
 interface WorkerState {
     readonly snapshot: Option.Option<PresenceSnapshot>;
-    /** Bumped for every accepted observation; the dirty marker's identity. */
+    /** Bumped for every accepted observation. */
     readonly version: number;
-    /** The version whose document storage actually accepted. */
+    /** The version whose document storage actually accepted; behind `version` while dirty. */
     readonly publishedVersion: number;
-    readonly dirty: boolean;
-    /** Nonce of the outstanding targeted member request, if any. */
-    readonly pendingNonce: Option.Option<string>;
-    /** `false` after a target GUILD_DELETE, until the guild returns. */
-    readonly guildAvailable: boolean;
+    readonly confirmation: Confirmation;
 }
 
 const INITIAL_STATE: WorkerState = {
     snapshot: Option.none(),
     version: 0,
     publishedVersion: 0,
-    dirty: false,
-    pendingNonce: Option.none(),
-    guildAvailable: true,
+    confirmation: Confirmation.Idle(),
 };
 
 /** A silent request must never renew anything; it expires unknown. */
@@ -190,19 +196,13 @@ export const makePresenceWorker = Effect.fn("Presence.makeWorker")(function* (
                 ...current,
                 snapshot: Option.some(mergePresence(current.snapshot, presence, observedAt)),
                 version: current.version + 1,
-                dirty: true,
                 // Any accepted observation retires the outstanding request, so a
                 // late reply cannot overwrite newer truth.
-                pendingNonce: Option.none(),
+                confirmation: Confirmation.$is("Awaiting")(current.confirmation)
+                    ? Confirmation.Idle()
+                    : current.confirmation,
             }));
         });
-
-    /** The target guild is reachable: void the outstanding request and confirm again. */
-    const reopenConfirmation = Ref.update(state, (current) => ({
-        ...current,
-        pendingNonce: Option.none(),
-        guildAvailable: true,
-    }));
 
     const reduceChunk = (chunk: MemberChunkEvent) =>
         Effect.gen(function* () {
@@ -211,7 +211,8 @@ export const makePresenceWorker = Effect.fn("Presence.makeWorker")(function* (
 
             if (
                 Option.isNone(chunk.nonce) ||
-                !Option.contains(current.pendingNonce, chunk.nonce.value)
+                !Confirmation.$is("Awaiting")(current.confirmation) ||
+                current.confirmation.nonce !== chunk.nonce.value
             )
                 return;
 
@@ -225,7 +226,7 @@ export const makePresenceWorker = Effect.fn("Presence.makeWorker")(function* (
 
             yield* Ref.update(state, (pending) => ({
                 ...pending,
-                pendingNonce: Option.none(),
+                confirmation: Confirmation.Idle(),
             }));
 
             yield* ChunkEvidence.$match(chunkEvidence(chunk, options.userId), {
@@ -246,14 +247,16 @@ export const makePresenceWorker = Effect.fn("Presence.makeWorker")(function* (
     const reduce = (event: PresenceEvent) =>
         Effect.gen(function* () {
             switch (event.kind) {
-                case "session-open": {
-                    yield* reopenConfirmation;
-
-                    return;
-                }
-
+                case "session-open":
                 case "guild-available": {
-                    if (event.guildId === options.serverId) yield* reopenConfirmation;
+                    if (event.kind === "guild-available" && event.guildId !== options.serverId)
+                        return;
+
+                    // The target guild is reachable: void the outstanding request and confirm again.
+                    yield* Ref.update(state, (current) => ({
+                        ...current,
+                        confirmation: Confirmation.Idle(),
+                    }));
 
                     return;
                 }
@@ -264,8 +267,7 @@ export const makePresenceWorker = Effect.fn("Presence.makeWorker")(function* (
                     // The guild's presence is unknown, not offline, until it returns.
                     yield* Ref.update(state, (current) => ({
                         ...current,
-                        pendingNonce: Option.none(),
-                        guildAvailable: false,
+                        confirmation: Confirmation.Paused(),
                     }));
 
                     return;
@@ -290,7 +292,8 @@ export const makePresenceWorker = Effect.fn("Presence.makeWorker")(function* (
         Effect.gen(function* () {
             const before = yield* mutex.withPermits(1)(Ref.get(state));
 
-            if (!before.dirty || Option.isNone(before.snapshot)) return;
+            if (before.version === before.publishedVersion || Option.isNone(before.snapshot))
+                return;
             const captured = before.snapshot.value;
             const capturedVersion = before.version;
             const result = yield* Effect.exit(options.client.savePresence(captured));
@@ -307,7 +310,7 @@ export const makePresenceWorker = Effect.fn("Presence.makeWorker")(function* (
             yield* mutex.withPermits(1)(
                 Ref.update(state, (current) =>
                     current.version === capturedVersion
-                        ? { ...current, publishedVersion: capturedVersion, dirty: false }
+                        ? { ...current, publishedVersion: capturedVersion }
                         : current,
                 ),
             );
@@ -319,9 +322,12 @@ export const makePresenceWorker = Effect.fn("Presence.makeWorker")(function* (
             Effect.gen(function* () {
                 const current = yield* Ref.get(state);
 
-                if (!current.guildAvailable) return Option.none<string>();
+                if (Confirmation.$is("Paused")(current.confirmation)) return Option.none<string>();
                 const nonce = (yield* cryptography.uuidV4()).replaceAll("-", "");
-                yield* Ref.set(state, { ...current, pendingNonce: Option.some(nonce) });
+                yield* Ref.set(state, {
+                    ...current,
+                    confirmation: Confirmation.Awaiting({ nonce }),
+                });
 
                 return Option.some(nonce);
             }),
@@ -335,8 +341,9 @@ export const makePresenceWorker = Effect.fn("Presence.makeWorker")(function* (
                 yield* Effect.sleep(REQUEST_TIMEOUT);
                 yield* mutex.withPermits(1)(
                     Ref.update(state, (current) =>
-                        Option.contains(current.pendingNonce, nonce)
-                            ? { ...current, pendingNonce: Option.none() }
+                        Confirmation.$is("Awaiting")(current.confirmation) &&
+                        current.confirmation.nonce === nonce
+                            ? { ...current, confirmation: Confirmation.Idle() }
                             : current,
                     ),
                 );
@@ -358,7 +365,6 @@ export const makePresenceWorker = Effect.fn("Presence.makeWorker")(function* (
     } satisfies PresenceWorker;
 }, Effect.provide(SecureRandom.layerWebCrypto));
 
-/** Narrow a GUILD_MEMBERS_CHUNK dispatch to the requested member's presence evidence. */
 const decodeGuildId = Schema.decodeUnknownOption(GuildId);
 
 const decodeUserId = Schema.decodeUnknownOption(UserId);
@@ -371,8 +377,8 @@ const decodeUserId = Schema.decodeUnknownOption(UserId);
 const toMemberChunkEvent = (
     data: Discord.GatewayGuildMembersChunkDispatchData,
 ): Option.Option<MemberChunkEvent> => {
-    const rawMemberIds = data.members.flatMap((member) =>
-        member.user?.id === undefined ? [] : [member.user.id],
+    const memberIds = data.members.flatMap((member) =>
+        Option.toArray(decodeUserId(member.user?.id)),
     );
 
     const rawPresences = data.presences ?? [];
@@ -380,7 +386,7 @@ const toMemberChunkEvent = (
     // Select the returned member's own presence: a chunk can carry
     // several, and index 0 is not necessarily the requested member.
     const rawPresence = rawPresences.find((presence) =>
-        rawMemberIds.includes(presence.user?.id ?? ""),
+        Option.exists(decodeUserId(presence.user?.id), (userId) => memberIds.includes(userId)),
     );
 
     const presence = Option.flatMap(
@@ -393,7 +399,7 @@ const toMemberChunkEvent = (
         nonce: Option.fromNullishOr(data.nonce),
         chunkIndex: data.chunk_index,
         chunkCount: data.chunk_count,
-        memberIds: rawMemberIds.flatMap((id) => Option.toArray(decodeUserId(id))),
+        memberIds,
         notFound: (data.not_found?.length ?? 0) > 0,
         // Presence data Discord sent but that does not describe the
         // target: either it failed to decode, or it belongs to

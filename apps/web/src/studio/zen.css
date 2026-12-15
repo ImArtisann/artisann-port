@@ -673,53 +673,6 @@
     padding-left: calc(41 * var(--u) + 1.1em);
 }
 
-.zen-chips {
-    display: flex;
-    flex-wrap: wrap;
-    gap: calc(8 * var(--u));
-    margin: 0;
-    padding: 0;
-    list-style: none;
-}
-
-.zen-chips li {
-    padding: calc(6 * var(--u)) calc(14 * var(--u));
-    border: 1px solid #2a313a;
-    border-radius: 999px;
-    color: #c9d1dc;
-    font-size: max(12px, calc(15 * var(--u)));
-}
-
-.zen-chips a {
-    color: var(--link);
-    text-decoration: none;
-}
-.zen-chips a:hover {
-    text-decoration: underline;
-}
-
-.zen-groups {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, calc(300 * var(--u))), 1fr));
-    gap: calc(18 * var(--u)) calc(28 * var(--u));
-    padding: calc(20 * var(--u)) calc(24 * var(--u));
-    border: 1px solid var(--line);
-    border-radius: calc(10 * var(--u));
-}
-
-.zen-group {
-    display: flex;
-    flex-direction: column;
-    gap: calc(10 * var(--u));
-}
-
-.zen-group-heading {
-    margin: 0;
-    color: #acb4c2;
-    font-size: max(12px, calc(14.5 * var(--u)));
-    font-weight: 600;
-}
-
 /* Blog */
 
 .zen-blog {
@@ -945,9 +898,6 @@
     }
     .zen-card {
         padding-inline: 14px;
-    }
-    .zen-groups {
-        padding: 14px;
     }
     .zen-job {
         padding-block: 16px;

@@ -7,6 +7,7 @@ import {
     PhotoOperationId,
     type PhotoOperationOutcome,
     type PhotoOperationState,
+    type PhotoOperationsState,
     type PhotoOperationRequest,
     type PhotoWriter,
 } from "@artisann-port/portfolio-domain/photo/photo-operation";
@@ -24,6 +25,7 @@ import * as Layer from "effect/Layer";
 import * as Match from "effect/Match";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
+import * as Record from "effect/Record";
 import * as Schema from "effect/Schema";
 
 export class PhotoMutationError extends Schema.TaggedError<
@@ -58,9 +60,21 @@ export const PhotoExecution = Schema.Struct({
 
 export type PhotoExecution = typeof PhotoExecution.Type;
 
+/** The state the aggregate holds for `operationId`, failing with `missing` when it holds none. */
+function operationIn(
+    state: PhotoOperationsState,
+    operationId: PhotoOperationId,
+    missing: PhotoMutationError,
+): Effect.Effect<PhotoOperationState, PhotoMutationError> {
+    return Effect.fromOption(Record.get(state.operations, operationId)).pipe(
+        Effect.mapError(() => missing),
+    );
+}
+
+/** An operator's ruling on a stalled operation; the observed ETag is absent when R2 holds no object. */
 export interface PhotoOperatorDecision {
-    readonly operationId: string;
-    readonly expectedGeneration: number;
+    readonly operationId: PhotoOperationId;
+    readonly expectedGeneration: PhotoExecution["generation"];
     readonly disposition: "resume" | "abort";
     readonly observedEtag: Option.Option<string>;
     readonly actor: PhotoWriter;
@@ -71,12 +85,12 @@ export class PhotoDomainService extends Context.Service<
     PhotoDomainService,
     {
         readonly begin: (
-            operationId: string,
+            operationId: PhotoOperationId,
             request: PhotoOperationRequest,
         ) => Effect.Effect<PhotoOperationStart, PhotoMutationError>;
         readonly lookup: (
-            key: string,
-            operationId: string,
+            key: PhotoExecution["key"],
+            operationId: PhotoOperationId,
         ) => Effect.Effect<PhotoOperationState, PhotoMutationError>;
         readonly authorize: (execution: PhotoExecution) => Effect.Effect<void, PhotoMutationError>;
         readonly prepareDeletion: (
@@ -92,7 +106,7 @@ export class PhotoDomainService extends Context.Service<
             stage: PhotoUncertaintyStage,
         ) => Effect.Effect<void, PhotoMutationError>;
         readonly reconcile: (
-            key: string,
+            key: PhotoExecution["key"],
             decision: PhotoOperatorDecision,
         ) => Effect.Effect<PhotoOperationState, PhotoMutationError>;
     }
@@ -101,8 +115,8 @@ export class PhotoDomainService extends Context.Service<
         const operations = yield* PhotoOperations;
 
         const lookup = Effect.fn("PhotoDomain.lookup")(function* (
-            key: string,
-            operationId: string,
+            key: PhotoExecution["key"],
+            operationId: PhotoOperationId,
         ) {
             const state = yield* operations
                 .get(key)
@@ -114,21 +128,15 @@ export class PhotoDomainService extends Context.Service<
                     ),
                 );
 
-            const operation = Object.hasOwn(state.operations, operationId)
-                ? state.operations[operationId]
-                : undefined;
-
-            if (operation === undefined)
-                return yield* new PhotoMutationError({
-                    reason: "OperationConflict",
-                    outcome: "unknown",
-                });
-
-            return operation;
+            return yield* operationIn(
+                state,
+                operationId,
+                new PhotoMutationError({ reason: "OperationConflict", outcome: "unknown" }),
+            );
         });
 
         const begin = Effect.fn("PhotoDomain.begin")(function* (
-            operationId: string,
+            operationId: PhotoOperationId,
             request: PhotoOperationRequest,
         ) {
             const command = Match.valueTags(request, {
@@ -156,13 +164,11 @@ export class PhotoDomainService extends Context.Service<
                 ),
             );
 
-            const operation = receipt.reply.state.operations[operationId];
-
-            if (operation === undefined)
-                return yield* new PhotoMutationError({
-                    reason: "Unavailable",
-                    outcome: "not-applied",
-                });
+            const operation = yield* operationIn(
+                receipt.reply.state,
+                operationId,
+                new PhotoMutationError({ reason: "Unavailable", outcome: "not-applied" }),
+            );
 
             return { operation, execute: receipt.events.length > 0 };
         });
@@ -220,12 +226,11 @@ export class PhotoDomainService extends Context.Service<
                     ),
                 );
 
-            const operation = receipt.reply.state.operations[operationId];
-
-            if (operation === undefined)
-                return yield* new PhotoMutationError({ reason: "Uncertain", outcome: "unknown" });
-
-            return operation;
+            return yield* operationIn(
+                receipt.reply.state,
+                operationId,
+                new PhotoMutationError({ reason: "Uncertain", outcome: "unknown" }),
+            );
         });
 
         const complete = Effect.fn("PhotoDomain.complete")(function* (
@@ -269,7 +274,7 @@ export class PhotoDomainService extends Context.Service<
         });
 
         const reconcile = Effect.fn("PhotoDomain.reconcile")(function* (
-            key: string,
+            key: PhotoExecution["key"],
             decision: PhotoOperatorDecision,
         ) {
             const receipt = yield* operations
@@ -298,12 +303,11 @@ export class PhotoDomainService extends Context.Service<
                     ),
                 );
 
-            const operation = receipt.reply.state.operations[decision.operationId];
-
-            if (operation === undefined)
-                return yield* new PhotoMutationError({ reason: "Uncertain", outcome: "unknown" });
-
-            return operation;
+            return yield* operationIn(
+                receipt.reply.state,
+                decision.operationId,
+                new PhotoMutationError({ reason: "Uncertain", outcome: "unknown" }),
+            );
         });
 
         return {

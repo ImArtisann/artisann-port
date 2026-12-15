@@ -1,6 +1,6 @@
 import { FOCUS } from "#components/Classes";
 import { failureMessage, isUncertain } from "#domain/ApiFailure";
-import { DeckPhoto, decodeCatPhotoKey, photoIdOf, SITE_MARK_URL } from "#domain/Contracts";
+import { CatPhotoKey, DeckPhoto, photoIdOf, SITE_MARK_URL } from "#domain/Contracts";
 import {
     confirmHeart,
     countHeart,
@@ -38,19 +38,19 @@ export const AppMessage = UiSchema.TaggedEnum({
     /** The deck and the photo page both ask for hearts. */
     RequestedHeart: { photo: DeckPhoto },
     /** The deck and the photo page both report live counts. */
-    CountedPhoto: { key: Schema.String, likes: Schema.Finite },
+    CountedPhoto: { key: CatPhotoKey, likes: Schema.Finite },
     RefusedPhotoPage: { message: Schema.String },
-    SucceededHeartPhoto: { key: Schema.String, likes: Schema.Finite },
+    SucceededHeartPhoto: { key: CatPhotoKey, likes: Schema.Finite },
     /** `uncertain`: the server may have stored the heart (timeout or 5xx). */
-    FailedHeartPhoto: { key: Schema.String, message: Schema.String, uncertain: Schema.Boolean },
+    FailedHeartPhoto: { key: CatPhotoKey, message: Schema.String, uncertain: Schema.Boolean },
     /** The visitor's stored heart, read back after an uncertain failure. */
     SucceededReadHeart: {
-        key: Schema.String,
+        key: CatPhotoKey,
         hearted: Schema.Boolean,
         likes: Schema.Finite,
         message: Schema.String,
     },
-    FailedReadHeart: { key: Schema.String, message: Schema.String },
+    FailedReadHeart: { key: CatPhotoKey, message: Schema.String },
     ExpiredToast: {},
 });
 
@@ -80,7 +80,7 @@ export type AppModel = typeof AppModel.Type;
 
 /** Hearts a photo. The root runs it, so a heart in flight survives a navigation. */
 export class HeartPhoto extends Command.Service<HeartPhoto>()("hearts/HeartPhoto", {
-    args: { key: Schema.String },
+    args: { key: CatPhotoKey },
     success: AppMessage,
 }) {
     static readonly layer = this.toLayer(
@@ -109,7 +109,7 @@ export class HeartPhoto extends Command.Service<HeartPhoto>()("hearts/HeartPhoto
 
 /** Reads the visitor's stored heart back; a failed read leaves nothing proven. */
 export class ReadHeart extends Command.Service<ReadHeart>()("hearts/ReadHeart", {
-    args: { key: Schema.String, message: Schema.String },
+    args: { key: CatPhotoKey, message: Schema.String },
     success: AppMessage,
 }) {
     static readonly layer = this.toLayer(
@@ -117,22 +117,18 @@ export class ReadHeart extends Command.Service<ReadHeart>()("hearts/ReadHeart", 
             const api = yield* CatsApi;
 
             return ({ key, message }) =>
-                Option.match(decodeCatPhotoKey(key), {
-                    onNone: () => Effect.succeed(AppMessage.FailedReadHeart({ key, message })),
-                    onSome: (managed) =>
-                        api.photo(photoIdOf(managed)).pipe(
-                            Effect.match({
-                                onSuccess: ({ photo }) =>
-                                    AppMessage.SucceededReadHeart({
-                                        key,
-                                        hearted: photo.hearted,
-                                        likes: photo.likes,
-                                        message,
-                                    }),
-                                onFailure: () => AppMessage.FailedReadHeart({ key, message }),
+                api.photo(photoIdOf(key)).pipe(
+                    Effect.match({
+                        onSuccess: ({ photo }) =>
+                            AppMessage.SucceededReadHeart({
+                                key,
+                                hearted: photo.hearted,
+                                likes: photo.likes,
+                                message,
                             }),
-                        ),
-                });
+                        onFailure: () => AppMessage.FailedReadHeart({ key, message }),
+                    }),
+                );
         }),
     );
 }
@@ -234,7 +230,7 @@ const pageEvents = {
     Retried: () => AppMessage.RetriedPage(),
     RequestedHeart: ({ photo }: { readonly photo: DeckPhoto }) =>
         AppMessage.RequestedHeart({ photo }),
-    Counted: ({ key, likes }: { readonly key: string; readonly likes: number }) =>
+    Counted: ({ key, likes }: { readonly key: CatPhotoKey; readonly likes: number }) =>
         AppMessage.CountedPhoto({ key, likes }),
 };
 
@@ -250,7 +246,7 @@ const AppDef = Html.component({
 /** Drops a pending heart with the reason in the toast. */
 const dropped = (
     $: { readonly model: AppModel },
-    key: string,
+    key: CatPhotoKey,
     message: string,
     observed: Option.Option<number>,
 ) =>
@@ -260,7 +256,7 @@ const dropped = (
     });
 
 /** Records a pending heart the server stored, and announces the count. */
-const confirmed = ($: { readonly model: AppModel }, key: string, likes: number) =>
+const confirmed = ($: { readonly model: AppModel }, key: CatPhotoKey, likes: number) =>
     Option.match(confirmHeart($.model.hearts, key, likes), {
         onNone: () => $.model,
         onSome: ([hearts, stored]) => ({

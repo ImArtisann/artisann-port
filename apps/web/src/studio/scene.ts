@@ -1,7 +1,7 @@
 import * as Arr from "effect/Array";
 import * as Schema from "effect/Schema";
 import * as Predicate from "effect/Predicate";
-import { sprite } from "./sprites.ts";
+import { sprite, type SpriteFile } from "./sprites.ts";
 
 export const View = Schema.Literals([
     "portfolio",
@@ -50,8 +50,33 @@ const slope = (Math.atan(0.5) * 180) / Math.PI;
 
 const room = "Studio-wall-vinyl.webp";
 
+// The Acer monitor's front face, where the cover of the song Jake is playing shows.
+const musicScreen = "Studio-Music.webp";
+
+// Depth tiers within a furnishing, by height above its tabletop.
+export const tiers = { below: 0, flush: 500, raised: 550, resting: 1000 } as const;
+
+/** A piece of furniture that groups its planes and fixtures in the depth order. */
+export interface Furnishing {
+    readonly view: View;
+    readonly x: number;
+    readonly y: number;
+    readonly tableHeight: number;
+}
+
+export const furnishings = {
+    shelf: { view: "shelf", x: -426, y: 22, tableHeight: 305 },
+    desk: { view: "desk", x: -174, y: 62, tableHeight: 134 },
+    lab: { view: "lab", x: -43, y: 573, tableHeight: 152 },
+} as const satisfies Record<string, Furnishing>;
+
+type WallSide = "left" | "right";
+
+// How far a wall piece stands off the wall: the wall itself, art hung on it, or a pin in the board.
+const insets = { wall: 0, hung: 1, pinned: 2 } as const;
+
 type Texture =
-    | string
+    | SpriteFile
     | {
           readonly backgroundImage: string;
           readonly backgroundSize: string;
@@ -59,7 +84,7 @@ type Texture =
       };
 
 function crop(
-    file: string,
+    file: SpriteFile,
     sheetWidth: number,
     sheetHeight: number,
     x: number,
@@ -97,7 +122,7 @@ function plane(
         transform,
         w,
         h,
-        screen: texture === "Studio-Music.webp",
+        screen: texture === musicScreen,
     };
 
     if (sheet === undefined) {
@@ -107,25 +132,27 @@ function plane(
     return { ...face, style: { ...style, ...sheet } };
 }
 
+// Where a wall piece sits in Pencil's flat room drawing: its top-left corner and size.
+type Rect = readonly [x: number, y: number, w: number, h: number];
+
 // Undo the baked-in isometric shear before rotating the wall artwork.
 function wall(
-    right: boolean,
-    x: number,
-    y: number,
-    w: number,
-    h: number,
+    side: WallSide,
+    [x, y, w, h]: Rect,
     file: Texture,
-    inset: number,
+    layer: keyof typeof insets,
     clip?: string,
 ) {
     const along = x - 754;
+    const inset = insets[layer];
 
-    const origin = right
-        ? at(-inset, along, 540 - y + along / 2, 90)
-        : at(along, inset, 540 - y - along / 2);
+    const origin =
+        side === "right"
+            ? at(-inset, along, 540 - y + along / 2, 90)
+            : at(along, inset, 540 - y - along / 2);
 
     return plane(
-        `${origin}${upright} skewY(${right ? -slope : slope}deg)`,
+        `${origin}${upright} skewY(${side === "right" ? -slope : slope}deg)`,
         w,
         h,
         file,
@@ -172,38 +199,37 @@ const shell = [
             ),
     ),
     wall(
-        false,
-        22,
-        27,
-        732,
-        880,
+        "left",
+        [22, 27, 732, 880],
         crop(room, 1448, 1243, 0, 0, 732, 880),
-        0,
+        "wall",
         "polygon(0 366px,100% 0,100% 514px,16px 872px,0 864px)",
     ),
     wall(
-        true,
-        754,
-        27,
-        716,
-        872,
+        "right",
+        [754, 27, 716, 872],
         crop(room, 1448, 1243, 732, 0, 716, 872),
-        0,
+        "wall",
         "polygon(0 0,100% 358px,100% 852px,700px 864px,0 514px)",
     ),
-    wall(false, 81, 405, 159, 470, "Studio-door-6.webp", 1),
+    wall("left", [81, 405, 159, 470], "Studio-door-6.webp", "hung"),
     plane(at(-519, 2, 481) + upright, 186, 151, "Jake-neon.webp"),
-    wall(true, 980, 261, 159, 470, "Studio-door-7.webp", 1),
+    wall("right", [980, 261, 159, 470], "Studio-door-7.webp", "hung"),
     ...Arr.flatMap([208, 277, 345], (y, row) =>
         Arr.makeBy(5, (i) =>
-            wall(false, 427 + i * 58, y - i * 29, 56, 91, `Vinyl-${row * 5 + i + 1}.webp`, 1),
+            wall(
+                "left",
+                [427 + i * 58, y - i * 29, 56, 91],
+                `Vinyl-${row * 5 + i + 1}.webp`,
+                "hung",
+            ),
         ),
     ),
-    wall(true, 798, 183, 150, 198, "Pinboard-0.webp", 1),
+    wall("right", [798, 183, 150, 198], "Pinboard-0.webp", "hung"),
     ...Arr.map(pins, ([x, y], i) =>
-        wall(true, 798 + x, 183 + y, 22, 36, `Pinboard-${i + 1}.webp`, 2),
+        wall("right", [798 + x, 183 + y, 22, 36], `Pinboard-${i + 1}.webp`, "pinned"),
     ),
-    wall(true, 1234, 350, 174, 229, "Whiteboard-iso.webp", 1),
+    wall("right", [1234, 350, 174, 229], "Whiteboard-iso.webp", "hung"),
     plane(at(-330, 2, 452) + upright, 296, 207, undefined, "vinyl"),
     plane(at(-3, 44, 379, 90) + upright, 150, 124, undefined, "cork"),
     plane(at(-2, 480, 430, 90) + upright, 174, 142, undefined, "domains"),
@@ -235,7 +261,7 @@ function kit(
     d: number,
     h: number,
     view?: View,
-    front = `${name}-front.webp`,
+    front: SpriteFile = `${name}-front.webp`,
 ) {
     return box(
         origin,
@@ -313,7 +339,7 @@ const desk = [
         plane(at(x + 52, 14, 207, 180) + upright, 52, 76, "HUANUO-Arm-back.webp"),
     ]),
     ...kit("MSI-MAG401QR", at(-254, 23, 232), 148, 7, 77, "portfolio", "Zen-github.webp"),
-    ...kit("Acer-KG251Q", at(-102, 26, 222, 34), 87, 5, 61, "music", "Studio-Music.webp"),
+    ...kit("Acer-KG251Q", at(-102, 26, 222, 34), 87, 5, 61, "music", musicScreen),
 ];
 
 const lab = [
@@ -363,22 +389,22 @@ const lab = [
 
 function tierFor(heightAboveTable: number) {
     if (heightAboveTable < 0) {
-        return 0;
+        return tiers.below;
     }
 
     if (heightAboveTable === 0) {
-        return 500;
+        return tiers.flush;
     }
 
-    return heightAboveTable < 2 ? 550 : 1000;
+    return heightAboveTable < 2 ? tiers.raised : tiers.resting;
 }
 
 const artwork = Arr.flatMap(
     [
         { planes: shell, group: undefined },
-        { planes: shelf, group: { x: -426, y: 22, tableHeight: 305 } },
-        { planes: desk, group: { x: -174, y: 62, tableHeight: 134 } },
-        { planes: lab, group: { x: -43, y: 573, tableHeight: 152 } },
+        { planes: shelf, group: furnishings.shelf },
+        { planes: desk, group: furnishings.desk },
+        { planes: lab, group: furnishings.lab },
     ],
     ({ planes, group }) => Arr.map(planes, (face) => ({ ...face, group })),
 );

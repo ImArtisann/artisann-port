@@ -10,7 +10,7 @@ import {
     keepNewestRevision,
     NO_REVISION,
 } from "#domain/Content";
-import { Query } from "effect/ui";
+import { Command, Query } from "effect/ui";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -53,6 +53,12 @@ export class StorageUnavailable extends Schema.TaggedError<
 
 /** Every portfolio read belongs to this tag, so one reload refetches all of them. */
 export const PortfolioTag = Query.Tag("portfolio");
+
+export class RefreshPortfolio extends Command.Service<RefreshPortfolio>()("portfolio/Refresh", {
+    invalidates: () => [PortfolioTag],
+}) {
+    static readonly layer = this.toLayer(() => Effect.void);
+}
 
 /**
  * A last-good copy in localStorage, validated by `schema` on the way in and out. An unreadable

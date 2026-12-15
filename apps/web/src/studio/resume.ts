@@ -1,4 +1,4 @@
-/** Public work history, tools and projects from Jake's official résumé PDF. */
+/** Public work history and projects from Jake's official résumé PDF. */
 
 export interface Job {
     readonly id: string;
@@ -48,33 +48,6 @@ export const jobs: ReadonlyArray<Job> = [
             "Built tooling for firmware deployment, remote device control, analytics and environment validation.",
             "Worked across engineering teams to optimize test pipelines and accelerate release cycles.",
             "Improved testing throughput by reducing downtime and streamlining infrastructure processes.",
-        ],
-    },
-];
-
-export const toolkit: ReadonlyArray<{
-    readonly heading: string;
-    readonly items: ReadonlyArray<string>;
-}> = [
-    {
-        heading: "Languages",
-        items: ["TypeScript", "JavaScript", "Python", "Java", "Go", "SQL", "Swift"],
-    },
-    {
-        heading: "Frameworks & runtimes",
-        items: ["Next.js", "React", "React Native", "Expo", "Svelte", "Effect-TS", "Node.js"],
-    },
-    {
-        heading: "Platforms & data",
-        items: [
-            "Cloudflare Workers",
-            "Vercel",
-            "Docker",
-            "GitHub Actions",
-            "PostgreSQL",
-            "Redis",
-            "MongoDB",
-            "MinIO",
         ],
     },
 ];

@@ -1213,11 +1213,11 @@ export const ASSET_MANIFEST = {
     },
     "sprites/Shelf-Loaded.webp": {
         path: "sprites/Shelf-Loaded.webp",
-        key: "sprites/Shelf-Loaded.4e31b82e6db2553d.webp",
+        key: "sprites/Shelf-Loaded.4b7ef633821fa19d.webp",
         contentType: "image/webp",
         width: 528,
         height: 1152,
-        bytes: 10452,
+        bytes: 11632,
     },
     "sprites/Skyline-back.webp": {
         path: "sprites/Skyline-back.webp",

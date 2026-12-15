@@ -1,6 +1,7 @@
 import { expect, it } from "vite-plus/test";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import { CommentBody } from "@artisann-port/cats-domain/accept-comment.command";
 import { Photo } from "@artisann-port/cats-domain/photo.aggregate";
 import { HeartService } from "../src/server/heart-service.ts";
 import { MigrationService } from "../src/server/migration-service.ts";
@@ -45,7 +46,7 @@ it("imports an online baseline, retries durable replay, fences old writers and h
                 const concurrent = yield* source.addComment(
                     PHOTO_A,
                     VISITOR_B,
-                    "Accepted during the baseline",
+                    CommentBody.make("Accepted during the baseline"),
                 );
 
                 expect(concurrent.id).toBe(42);
@@ -80,7 +81,7 @@ it("imports an online baseline, retries durable replay, fences old writers and h
                 const beforeFence = yield* source.addComment(
                     PHOTO_A,
                     VISITOR_A,
-                    "Acknowledged just before the fence",
+                    CommentBody.make("Acknowledged just before the fence"),
                 );
 
                 expect(beforeFence.id).toBe(43);
@@ -255,7 +256,11 @@ it("rejects an old-source comment that read source mode before the atomic fence"
                 const source = yield* HeartsService;
 
                 const racingWriter = yield* Effect.forkScoped(
-                    source.addComment(PHOTO_A, VISITOR_A, "Written across the fence"),
+                    source.addComment(
+                        PHOTO_A,
+                        VISITOR_A,
+                        CommentBody.make("Written across the fence"),
+                    ),
                 );
 
                 yield* Effect.promise(() => reachedInsert.promise);

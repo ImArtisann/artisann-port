@@ -11,6 +11,7 @@ import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 import {
+    type NoteReviewPayload,
     NoteSubmissionAccepted,
     NOTE_BODY_BYTES_MAX,
     TURNSTILE_ACTION,
@@ -316,18 +317,39 @@ export class NotesService extends Context.Service<NotesService, NotesServiceCont
                     ),
                 );
 
+            const checkRateLimit = Effect.fn("Notes.checkRateLimit")(function* (key: RateLimitKey) {
+                const decision = yield* Effect.tryPromise({
+                    try: () => limiter.binding.limit({ key }),
+                    catch: () => new NoteSubmissionError({ reason: "unavailable" }),
+                }).pipe(
+                    Effect.flatMap(decodeRateLimitDecision),
+                    Effect.tapError((error) =>
+                        Effect.logWarning("Notes.submit failed", error._tag),
+                    ),
+                    Effect.mapError(() => new NoteSubmissionError({ reason: "unavailable" })),
+                );
+
+                if (decision === "throttled") {
+                    return yield* new NoteSubmissionError({ reason: decision });
+                }
+            });
+
             const deliverReviewMessage = Effect.fn("Notes.deliverReview")(function* (
                 note: NoteSubmission,
                 target: ParsedWebhookUrl,
             ) {
-                const payload = yield* noteReviewMessage({
+                const pending: NoteReviewPayload = {
                     v: 1,
                     id: note.id,
                     name: note.name,
                     body: note.body,
                     submittedAt: DateTime.formatIso(yield* DateTime.now),
                     state: "pending",
-                }).pipe(Effect.mapError(() => "note-shape" as const));
+                };
+
+                const payload = yield* noteReviewMessage(pending).pipe(
+                    Effect.mapError(() => "note-shape" as const),
+                );
 
                 const response = yield* client
                     .post(discordWebhookExecutionUrl(target), {
@@ -384,20 +406,7 @@ export class NotesService extends Context.Service<NotesService, NotesServiceCont
                     return yield* new NoteSubmissionError({ reason: "forbidden" });
                 }
 
-                const limited = yield* Effect.tryPromise({
-                    try: () => limiter.binding.limit({ key: key.value }),
-                    catch: () => new NoteSubmissionError({ reason: "unavailable" }),
-                }).pipe(
-                    Effect.flatMap(decodeRateLimitDecision),
-                    Effect.tapError((error) =>
-                        Effect.logWarning("Notes.submit failed", error._tag),
-                    ),
-                    Effect.mapError(() => new NoteSubmissionError({ reason: "unavailable" })),
-                );
-
-                if (limited === "throttled") {
-                    return yield* new NoteSubmissionError({ reason: "throttled" });
-                }
+                yield* checkRateLimit(key.value);
 
                 const verified = yield* verifyTurnstile(
                     client,

@@ -96,6 +96,11 @@ export const Photo = Schema.Struct({
 
 export type Photo = typeof Photo.Type;
 
+/** A continuation cursor a caller may pass back for the next page. */
+export const PhotoListCursor = Schema.String.check(Schema.isMaxLength(4096));
+
+export type PhotoListCursor = typeof PhotoListCursor.Type;
+
 export const PhotoPage = Schema.Struct({
     tag: PhotoTag,
     photos: Schema.Array(Photo),
@@ -267,7 +272,7 @@ const managedPhoto = (object: PhotosR2Object, host: AssetsHost) =>
 export const readPhotos = Effect.fn("Photos.read")(function* (
     namespace: PhotosR2Binding,
     tag: PhotoTag,
-    cursor: Option.Option<string>,
+    cursor: Option.Option<PhotoListCursor>,
     host: string,
 ) {
     // Reject an invalid configured host before serving any data.

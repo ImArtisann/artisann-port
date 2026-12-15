@@ -7,7 +7,7 @@ import * as Schema from "effect/Schema";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { PhotoMutationError } from "@artisann-port/presence/photo-owner-client";
-import { photoUrl } from "@artisann-port/presence/photos";
+import { PhotoId, photoUrl } from "@artisann-port/presence/photos";
 import { AssetsHost, BotConfig, PortfolioApiOrigin } from "../src/config.ts";
 import { describeError } from "../src/interaction-jobs.ts";
 import { BotPhotoClient } from "../src/photo-client.ts";
@@ -15,6 +15,8 @@ import { BotPortfolioClient } from "../src/portfolio-client.ts";
 import { ApplicationId, ChannelId, GuildId, UserId, WebhookId } from "../src/discord-schema.ts";
 
 const KEY = "life/123456789012345678.webp";
+
+const PHOTO_ID = PhotoId.make("123456789012345678");
 
 interface Exchange {
     readonly method: string;
@@ -90,11 +92,7 @@ describe("Discord photo owner client", () => {
             Effect.gen(function* () {
                 const photos = yield* BotPhotoClient;
 
-                return yield* photos.putPhoto(
-                    "life",
-                    "123456789012345678",
-                    new Uint8Array([1, 2, 3]),
-                );
+                return yield* photos.putPhoto("life", PHOTO_ID, new Uint8Array([1, 2, 3]));
             }).pipe(Effect.provide(photoWorld(exchanges))),
         );
 
@@ -113,15 +111,15 @@ describe("Discord photo owner client", () => {
                 const photos = yield* BotPhotoClient;
 
                 const first = yield* photos
-                    .deletePhoto("life", "123456789012345678", "etag-1")
+                    .deletePhoto({ tag: "life", photoId: PHOTO_ID, etag: "etag-1" })
                     .pipe(Effect.flip);
 
                 const retry = yield* photos
-                    .deletePhoto("life", "123456789012345678", "etag-1")
+                    .deletePhoto({ tag: "life", photoId: PHOTO_ID, etag: "etag-1" })
                     .pipe(Effect.flip);
 
                 const changed = yield* photos
-                    .deletePhoto("life", "123456789012345678", "etag-2")
+                    .deletePhoto({ tag: "life", photoId: PHOTO_ID, etag: "etag-2" })
                     .pipe(Effect.flip);
 
                 return { first, retry, changed };

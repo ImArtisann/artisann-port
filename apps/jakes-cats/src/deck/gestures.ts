@@ -18,8 +18,25 @@ import {
     type SwipeDirection,
 } from "./swipe.ts";
 
-/** Keys pressed on these controls do what the control does, never swipe. */
-const CONTROLS = "button,a,input,textarea,select,[contenteditable]";
+/** Vertical travel past which a press that has not yet moved sideways becomes a page scroll. */
+const SCROLL_INTENT_PX = 8;
+
+/** Sideways travel past which a press drags the card. */
+const DRAG_INTENT_PX = 5;
+
+/** A release this long after the last move has stopped, so its old velocity cannot fling. */
+const STALE_VELOCITY_MS = 100;
+
+/** One pointer's drag of the card, from press to release. */
+interface Drag {
+    readonly pointerId: number;
+    readonly startX: number;
+    readonly startY: number;
+    lastX: number;
+    lastTime: number;
+    velocityPxS: number;
+    horizontal: boolean;
+}
 
 /** The keys that swipe the card on top. */
 const DeckKey = Schema.Literals(["ArrowLeft", "ArrowRight", "Enter"]);
@@ -33,14 +50,14 @@ const KEY_SWIPES = {
 /** The fields of a document `KeyboardEvent` that decide whether it swipes. */
 export type SwipeKey = Pick<KeyboardEvent, "key" | "altKey" | "ctrlKey" | "metaKey" | "target">;
 
-/** Whether the event happened inside a control, which keeps it for itself. */
+/** Whether the event happened inside a control, which keeps keys and presses for itself. */
 const onControl = ({ target }: Pick<Event, "target">) =>
     Option.exists(
         Option.filter(
             Option.fromNullishOr(target),
             (candidate): candidate is Element => "closest" in candidate,
         ),
-        (element) => element.closest(CONTROLS) !== null,
+        (element) => element.closest("button,a,input,textarea,select,[contenteditable]") !== null,
     );
 
 /**
@@ -64,13 +81,7 @@ export const TrackSwipes = Mount.makeStream("TrackSwipes", {}, (card: HTMLElemen
             const preference = window.matchMedia("(prefers-reduced-motion: reduce)");
             const like = card.querySelector<HTMLElement>(`[data-stamp='${SWIPES.right.stamp}']`);
             const skip = card.querySelector<HTMLElement>(`[data-stamp='${SWIPES.left.stamp}']`);
-            let pointer = Option.none<number>();
-            let startX = 0;
-            let startY = 0;
-            let lastX = 0;
-            let lastTime = 0;
-            let velocity = 0;
-            let horizontal = false;
+            let drag = Option.none<Drag>();
             let snap = Option.none<AnimationPlaybackControlsWithThen>();
 
             const paint = (x: number) => {
@@ -92,86 +103,108 @@ export const TrackSwipes = Mount.makeStream("TrackSwipes", {}, (card: HTMLElemen
 
             const stopSnap = () => Option.map(snap, (running) => running.stop());
 
-            const isPointer = (event: PointerEvent) => Option.contains(pointer, event.pointerId);
-
             const down = (event: PointerEvent) => {
-                if (card.dataset.exiting === "true" || event.button !== 0 || Option.isSome(pointer))
+                if (card.dataset.exiting === "true" || event.button !== 0 || Option.isSome(drag))
                     return;
 
                 if (onControl(event)) return;
 
                 stopSnap();
-                pointer = Option.some(event.pointerId);
-                startX = lastX = event.clientX;
-                startY = event.clientY;
-                lastTime = event.timeStamp;
-                velocity = 0;
-                horizontal = false;
+                drag = Option.some({
+                    pointerId: event.pointerId,
+                    startX: event.clientX,
+                    startY: event.clientY,
+                    lastX: event.clientX,
+                    lastTime: event.timeStamp,
+                    velocityPxS: 0,
+                    horizontal: false,
+                });
                 card.setPointerCapture(event.pointerId);
             };
 
             const move = (event: PointerEvent) => {
-                if (!isPointer(event) || card.dataset.exiting === "true") return;
+                const held = Option.getOrNull(drag);
 
-                const dx = event.clientX - startX;
-                const dy = event.clientY - startY;
+                if (held?.pointerId !== event.pointerId || card.dataset.exiting === "true") return;
 
-                if (!horizontal && Math.abs(dy) > Math.abs(dx) && Math.abs(dy) > 8) {
-                    pointer = Option.none();
+                const dx = event.clientX - held.startX;
+                const dy = event.clientY - held.startY;
+
+                if (
+                    !held.horizontal &&
+                    Math.abs(dy) > Math.abs(dx) &&
+                    Math.abs(dy) > SCROLL_INTENT_PX
+                ) {
+                    drag = Option.none();
                     paint(0);
 
                     return;
                 }
 
-                horizontal ||= Math.abs(dx) > 5;
+                held.horizontal ||= Math.abs(dx) > DRAG_INTENT_PX;
 
-                if (!horizontal) return;
+                if (!held.horizontal) return;
 
-                const elapsed = event.timeStamp - lastTime;
+                const elapsed = event.timeStamp - held.lastTime;
 
-                if (elapsed > 0) velocity = ((event.clientX - lastX) / elapsed) * 1000;
+                if (elapsed > 0) held.velocityPxS = ((event.clientX - held.lastX) / elapsed) * 1000;
 
-                lastX = event.clientX;
-                lastTime = event.timeStamp;
+                held.lastX = event.clientX;
+                held.lastTime = event.timeStamp;
                 paint(preference.matches ? 0 : dx * DRAG_ELASTIC);
             };
 
+            /** Ends this pointer's drag; none when it holds no drag or the card is already leaving. */
+            const endDrag = (event: PointerEvent): Option.Option<Drag> => {
+                const ended = Option.filter(drag, (held) => held.pointerId === event.pointerId);
+
+                if (Option.isSome(ended)) drag = Option.none();
+
+                return card.dataset.exiting === "true" ? Option.none() : ended;
+            };
+
+            const snapBack = (ended: Drag) => {
+                if (preference.matches) {
+                    paint(0);
+
+                    return;
+                }
+
+                snap = Option.some(
+                    animate((ended.lastX - ended.startX) * DRAG_ELASTIC, 0, {
+                        ...SNAP_BACK_SPRING,
+                        onUpdate: paint,
+                    }),
+                );
+            };
+
             const release = (event: PointerEvent) => {
-                if (!isPointer(event)) return;
+                const held = endDrag(event);
 
-                pointer = Option.none();
+                if (Option.isNone(held)) return;
 
-                if (card.dataset.exiting === "true") return;
+                const ended = held.value;
 
-                const direction =
-                    event.type !== "pointerup" || !horizontal
-                        ? Option.none<SwipeDirection>()
-                        : commitDirection({
-                              offsetPx: event.clientX - startX,
-                              velocityPxS: event.timeStamp - lastTime > 100 ? 0 : velocity,
-                          });
+                const direction = ended.horizontal
+                    ? commitDirection({
+                          offsetPx: event.clientX - ended.startX,
+                          velocityPxS:
+                              event.timeStamp - ended.lastTime > STALE_VELOCITY_MS
+                                  ? 0
+                                  : ended.velocityPxS,
+                      })
+                    : Option.none<SwipeDirection>();
 
                 Option.match(direction, {
                     onSome: (committed) => {
                         card.dataset.exiting = "true";
                         Queue.offerUnsafe(queue, committed);
                     },
-                    onNone: () => {
-                        if (preference.matches) {
-                            paint(0);
-
-                            return;
-                        }
-
-                        snap = Option.some(
-                            animate((lastX - startX) * DRAG_ELASTIC, 0, {
-                                ...SNAP_BACK_SPRING,
-                                onUpdate: paint,
-                            }),
-                        );
-                    },
+                    onNone: () => snapBack(ended),
                 });
             };
+
+            const cancel = (event: PointerEvent) => Option.map(endDrag(event), snapBack);
 
             const key = (event: KeyboardEvent) =>
                 Option.map(swipeForKey(event), (direction) => {
@@ -184,8 +217,8 @@ export const TrackSwipes = Mount.makeStream("TrackSwipes", {}, (card: HTMLElemen
                     card.addEventListener("pointerdown", down);
                     card.addEventListener("pointermove", move);
                     card.addEventListener("pointerup", release);
-                    card.addEventListener("pointercancel", release);
-                    card.addEventListener("lostpointercapture", release);
+                    card.addEventListener("pointercancel", cancel);
+                    card.addEventListener("lostpointercapture", cancel);
                     card.addEventListener("cats:exit", stopSnap);
                     document.addEventListener("keydown", key);
                 }),
@@ -195,8 +228,8 @@ export const TrackSwipes = Mount.makeStream("TrackSwipes", {}, (card: HTMLElemen
                         card.removeEventListener("pointerdown", down);
                         card.removeEventListener("pointermove", move);
                         card.removeEventListener("pointerup", release);
-                        card.removeEventListener("pointercancel", release);
-                        card.removeEventListener("lostpointercapture", release);
+                        card.removeEventListener("pointercancel", cancel);
+                        card.removeEventListener("lostpointercapture", cancel);
                         card.removeEventListener("cats:exit", stopSnap);
                         document.removeEventListener("keydown", key);
                     }),
@@ -208,10 +241,7 @@ export const TrackSwipes = Mount.makeStream("TrackSwipes", {}, (card: HTMLElemen
 /** Animates the current card off the deck; completes at once when motion is reduced. */
 export const exitCard = (direction: SwipeDirection): Effect.Effect<void> =>
     Effect.callback<void>((resume) => {
-        // A host with no document, such as a test host, has no card to move: it leaves at once.
-        const page = Option.fromNullishOr(globalThis.document);
-
-        const current = Option.flatMap(page, (dom) =>
+        const current = Option.flatMap(Option.fromNullishOr(globalThis.document), (dom) =>
             Option.fromNullishOr(dom.querySelector<HTMLElement>("[data-deck-current]")),
         );
 
@@ -229,15 +259,14 @@ export const exitCard = (direction: SwipeDirection): Effect.Effect<void> =>
         card.dataset.exiting = "true";
         card.dispatchEvent(new Event("cats:exit"));
 
-        // The rect includes the live drag; rotation keeps the center, so only translation moves it.
         const rect = card.getBoundingClientRect();
         const transform = getComputedStyle(card).transform;
-        const dragged = transform === "none" ? 0 : new DOMMatrixReadOnly(transform).m41;
+        const liveDragX = transform === "none" ? 0 : new DOMMatrixReadOnly(transform).m41;
 
         const x = exitTranslation(
             direction,
             {
-                centerX: rect.left + rect.width / 2 - dragged,
+                centerX: rect.left + rect.width / 2 - liveDragX,
                 width: card.offsetWidth,
                 height: card.offsetHeight,
             },

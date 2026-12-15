@@ -1,8 +1,7 @@
 import { waapi } from "animejs";
-import * as Record from "effect/Record";
 import * as Schema from "effect/Schema";
 import { orientStacks } from "./residents.ts";
-import { height, openingElevation, projectSurfaces, width } from "./scene.ts";
+import { height, openingElevation, projectSurfaces, View, width } from "./scene.ts";
 
 const surfaces = projectSurfaces();
 
@@ -10,7 +9,25 @@ const motion = matchMedia("(prefers-reduced-motion: reduce)");
 
 const isElement = Schema.is(Schema.instanceOf(HTMLElement));
 
+const isView = Schema.is(View);
+
 const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(n, max));
+
+const CameraCommand = Schema.Literals([
+    "ArrowUp",
+    "ArrowDown",
+    "ArrowLeft",
+    "ArrowRight",
+    "TurnLeft",
+    "TurnRight",
+    "+",
+    "=",
+    "-",
+    "Home",
+    "0",
+]);
+
+type CameraCommand = typeof CameraCommand.Type;
 
 const directions = {
     ArrowUp: [0, -1],
@@ -19,9 +36,11 @@ const directions = {
     ArrowRight: [1, 0],
 } as const;
 
-function isDirection(key: string): key is keyof typeof directions {
-    return Record.has<string, readonly [number, number]>(directions, key);
+function isDirection(command: CameraCommand): command is keyof typeof directions {
+    return command in directions;
 }
+
+const isCameraCommand = Schema.is(CameraCommand);
 
 class Camera {
     private x = width / 2;
@@ -190,28 +209,25 @@ class Camera {
         this.draw();
     }
 
-    command(key: string, pan = false) {
-        const direction = isDirection(key) ? directions[key] : undefined;
+    // Arrows either turn the viewing angle or pan the camera across the room.
+    command(command: CameraCommand, arrows: "orbit" | "pan") {
+        if (isDirection(command)) {
+            const [dx, dy] = directions[command];
 
-        if (direction !== undefined) {
-            if (pan) {
-                this.pan(direction[0] * 55, direction[1] * 55);
+            if (arrows === "pan") {
+                this.pan(dx * 55, dy * 55);
             } else {
-                this.orbit(direction[0] * 15, -direction[1] * 6);
+                this.orbit(dx * 15, -dy * 6);
             }
-        } else if (key === "TurnLeft" || key === "TurnRight") {
-            this.orbit(key === "TurnLeft" ? -15 : 15, 0);
-        } else if (key === "+" || key === "=") {
+        } else if (command === "TurnLeft" || command === "TurnRight") {
+            this.orbit(command === "TurnLeft" ? -15 : 15, 0);
+        } else if (command === "+" || command === "=") {
             this.magnify(1.3);
-        } else if (key === "-") {
+        } else if (command === "-") {
             this.magnify(1 / 1.3);
-        } else if (key === "Home" || key === "0") {
-            this.home();
         } else {
-            return false;
+            this.home();
         }
-
-        return true;
     }
 
     reveal(button: HTMLElement) {
@@ -243,29 +259,29 @@ function navigate(scene: HTMLElement, signal: AbortSignal) {
     let startY = 0;
     let repeat = 0;
 
-    const groups = new Map<string, HTMLElement[]>();
+    const groups = new Map<View, HTMLElement[]>();
 
     for (const face of world.querySelectorAll<HTMLElement>("[data-view], [data-face]")) {
-        const id = face.dataset.view ?? face.dataset.face;
+        const view = face.dataset.view ?? face.dataset.face;
 
-        if (id === undefined) {
+        if (!isView(view)) {
             continue;
         }
 
-        const group = groups.get(id);
+        const group = groups.get(view);
 
         if (group !== undefined) {
             group.push(face);
         } else {
-            groups.set(id, [face]);
+            groups.set(view, [face]);
         }
     }
 
     const none: HTMLElement[] = [];
     let highlighted = none;
 
-    const highlight = (id?: string) => {
-        const next = id === undefined ? none : (groups.get(id) ?? none);
+    const highlight = (view?: View) => {
+        const next = view === undefined ? none : (groups.get(view) ?? none);
 
         if (next === highlighted) {
             return;
@@ -287,7 +303,9 @@ function navigate(scene: HTMLElement, signal: AbortSignal) {
             ? event.target.closest<HTMLElement>("[data-view], [data-face]")
             : null;
 
-        highlight(face?.dataset.view ?? face?.dataset.face);
+        const view = face?.dataset.view ?? face?.dataset.face;
+
+        highlight(isView(view) ? view : undefined);
     };
 
     scene.addEventListener(
@@ -350,7 +368,8 @@ function navigate(scene: HTMLElement, signal: AbortSignal) {
                 menu.open = false;
             }
 
-            if (camera.command(event.key, event.shiftKey)) {
+            if (isCameraCommand(event.key)) {
+                camera.command(event.key, event.shiftKey ? "pan" : "orbit");
                 event.preventDefault();
             }
         },
@@ -501,11 +520,11 @@ function navigate(scene: HTMLElement, signal: AbortSignal) {
     for (const button of scene.querySelectorAll<HTMLButtonElement>("[data-camera]")) {
         const key = button.dataset.camera;
 
-        if (key === undefined) {
+        if (!isCameraCommand(key)) {
             continue;
         }
 
-        const activate = () => camera.command(key, isDirection(key));
+        const activate = () => camera.command(key, "pan");
         let held = false;
 
         button.addEventListener(
@@ -562,27 +581,35 @@ class StudioScene extends HTMLElement {
         }
 
         if (value) {
-            const focused =
-                this.querySelector<HTMLElement>(".target:focus, .cat:focus") ??
-                this.querySelector<HTMLElement>("summary");
+            this.leaveRoom();
+        } else {
+            this.returnToRoom();
+        }
+    }
 
-            if (focused !== null) {
-                this.origin = focused;
-            }
+    // Remembers what opened the close-up so closing it can hand focus back.
+    private leaveRoom() {
+        const focused =
+            this.querySelector<HTMLElement>(".target:focus, .cat:focus") ??
+            this.querySelector<HTMLElement>("summary");
+
+        if (focused !== null) {
+            this.origin = focused;
         }
 
-        this.inert = value;
+        this.inert = true;
+    }
 
-        if (!value) {
-            this.origin?.focus({ preventScroll: true });
+    private returnToRoom() {
+        this.inert = false;
+        this.origin?.focus({ preventScroll: true });
 
-            if (!motion.matches) {
-                waapi.animate(this, {
-                    transform: ["scale(1.12)", "scale(1)"],
-                    duration: 260,
-                    ease: "outCubic",
-                });
-            }
+        if (!motion.matches) {
+            waapi.animate(this, {
+                transform: ["scale(1.12)", "scale(1)"],
+                duration: 260,
+                ease: "outCubic",
+            });
         }
     }
 

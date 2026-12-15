@@ -15,12 +15,14 @@ import { collectPhotos, photoUrl, readPhotos } from "@artisann-port/presence/pho
 import {
     LEADERBOARD_SIZE,
     SITE_PHOTO_TAG,
-    decodeCatPhotoKey,
+    CatPhotoKey,
+    catPhotoKeyOf,
     type DeckPayload,
     type DeckPhoto,
     type LeaderboardEntry,
     type LeaderboardPayload,
     type PhotoDetail,
+    type PhotoId,
 } from "#domain/Contracts";
 import type { PhotosR2ReadBinding } from "../env.ts";
 import { HeartsService } from "./hearts-service.ts";
@@ -40,6 +42,7 @@ export class PhotoNotFound extends Schema.TaggedError<
     { readonly brand: unique symbol }
 >()("Deck.PhotoNotFound", {
     id: Schema.String,
+    cause: Schema.optional(Schema.Defect()),
 }) {}
 
 /** The read-only assets bucket surface; Portfolio alone owns mutations. */
@@ -61,9 +64,9 @@ export interface DeckOperations {
     readonly shuffled: (visitorId: VisitorId) => Effect.Effect<DeckPayload, DeckError>;
     /** The most-hearted photos present in the bucket, best first. */
     readonly leaderboard: (visitorId: VisitorId) => Effect.Effect<LeaderboardPayload, DeckError>;
-    /** One photo's page, or `PhotoNotFound` when it is not a live cat photo. */
+    /** One photo's page, or `PhotoNotFound` when the bucket has no such cat photo. */
     readonly detail: (
-        id: string,
+        id: PhotoId,
         visitorId: VisitorId,
     ) => Effect.Effect<PhotoDetail, DeckError | PhotoNotFound>;
 }
@@ -101,11 +104,21 @@ export class DeckService extends Context.Service<DeckService, DeckOperations>()(
         const config = yield* PhotosConfig;
         const hearts = yield* HeartsService;
 
-        /** Every managed photo of this collection, straight from the bucket. */
+        /** Every managed photo of this collection, straight from the bucket, by its cat key. */
         const listManaged = (operation: DeckError["operation"]) =>
             collectPhotos(SITE_PHOTO_TAG, (cursor) =>
                 readPhotos(binding, SITE_PHOTO_TAG, cursor, config.assetsHost),
-            ).pipe(Effect.mapError((error) => new DeckError({ operation, cause: error })));
+            ).pipe(
+                Effect.flatMap(
+                    Effect.forEach((photo) =>
+                        Effect.map(Schema.decodeEffect(CatPhotoKey)(photo.key), (key) => ({
+                            key,
+                            url: photo.url,
+                        })),
+                    ),
+                ),
+                Effect.mapError((error) => new DeckError({ operation, cause: error })),
+            );
 
         const shuffled = Effect.fn("Deck.shuffled")(function* (visitorId: VisitorId) {
             const photos = yield* listManaged("deck.read");
@@ -179,11 +192,8 @@ export class DeckService extends Context.Service<DeckService, DeckOperations>()(
             return { entries } satisfies LeaderboardPayload;
         });
 
-        const detail = Effect.fn("Deck.detail")(function* (id: string, visitorId: VisitorId) {
-            const keyOption = decodeCatPhotoKey(`${SITE_PHOTO_TAG}/${id}.webp`);
-
-            if (Option.isNone(keyOption)) return yield* new PhotoNotFound({ id });
-            const key = keyOption.value;
+        const detail = Effect.fn("Deck.detail")(function* (id: PhotoId, visitorId: VisitorId) {
+            const key = catPhotoKeyOf(id);
 
             const object = yield* Effect.tryPromise({
                 try: () => binding.head(key),

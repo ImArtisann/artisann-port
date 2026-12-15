@@ -69,6 +69,7 @@ export default defineConfig({
                 command: [
                     "pnpm run deploy:presence --yes",
                     "pnpm run deploy:website --yes",
+                    "pnpm run deploy:redirects --yes",
                     "pnpm run deploy:cats --yes",
                 ],
                 cache: false,
@@ -91,7 +92,7 @@ export default defineConfig({
             { name: effectJevPluginName, specifier: "./tools/oxlint/anti-slop/jev/plugin.ts" },
             {
                 name: martinFowlerJevPluginName,
-                specifier: "./tools/oxlint/anti-slop/martinfowler/jev-plugin.ts",
+                specifier: "./tools/oxlint/fowler-jev.ts",
             },
         ],
         rules: {

@@ -11,12 +11,17 @@ import * as Arr from "effect/Array";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import { PRESENCE_STALE_AFTER_MS } from "./config.ts";
 import { findSongCandidate, presenceStatus } from "./activity.ts";
 import type { DiscordPresence, SongCandidate } from "./activity.ts";
-import { MAX_PRESENCE_HISTORY, type PresenceSnapshot, type PresenceSong } from "./schema.ts";
+import { MAX_PRESENCE_HISTORY, PresenceSnapshot, type PresenceSong } from "./schema.ts";
 
 const STALE_AFTER = Duration.millis(PRESENCE_STALE_AFTER_MS);
+
+const isCurrentTrack = Schema.is(PresenceSnapshot.fields.playback.pick(["playing", "paused"]));
+
+const isPaused = Schema.is(PresenceSnapshot.fields.playback.pick(["paused"]));
 
 /** Two songs are the same track when they link to the same URL. */
 function sameTrack(left: PresenceSong, right: PresenceSong): boolean {
@@ -85,14 +90,14 @@ function liveTiming(
     candidate: SongCandidate,
     observedAt: Date,
 ): Pick<PresenceSnapshot, "startedAt" | "endsAt" | "pausedAt"> {
-    if (candidate.playback === "playing") return trackTiming(candidate.startedAt, candidate.endsAt);
+    if (!isPaused(candidate.playback)) return trackTiming(candidate.startedAt, candidate.endsAt);
 
     // Discord's timestamps describe the last playing stretch, if it still
     // sends any; the stored ones win while the same track stays current.
     const continuing = Option.filter(
         previous,
         (snapshot) =>
-            (snapshot.playback === "playing" || snapshot.playback === "paused") &&
+            isCurrentTrack(snapshot.playback) &&
             snapshot.song !== null &&
             sameTrack(snapshot.song, candidate.song),
     );
@@ -110,7 +115,7 @@ function liveTiming(
     );
 
     const pausedAt = continuing.pipe(
-        Option.filter((snapshot) => snapshot.playback === "paused"),
+        Option.filter((snapshot) => isPaused(snapshot.playback)),
         Option.flatMapNullishOr((snapshot) => snapshot.pausedAt),
         Option.getOrElse(() => observedAt.getTime()),
     );
@@ -125,10 +130,10 @@ function liveTiming(
 function retainedSong(
     song: Option.Option<PresenceSong>,
 ): Pick<PresenceSnapshot, "song" | "playback"> {
-    return Option.match(song, {
-        onNone: () => ({ song: null, playback: "none" }),
-        onSome: (kept) => ({ song: kept, playback: "last-played" }),
-    });
+    return {
+        song: Option.getOrNull(song),
+        playback: Option.isSome(song) ? "last-played" : "none",
+    };
 }
 
 /**
@@ -176,13 +181,14 @@ export function mergePresence(
  * confirming as if it were live.
  */
 export function withFreshness(snapshot: PresenceSnapshot, now: Date): PresenceSnapshot {
-    const fresh = Option.fromNullOr(snapshot.updatedAt).pipe(
-        Option.flatMap((updatedAt) => DateTime.make(updatedAt)),
-        Option.exists((updatedAt) =>
-            Duration.isLessThanOrEqualTo(
-                Duration.millis(now.getTime() - DateTime.toEpochMillis(updatedAt)),
-                STALE_AFTER,
-            ),
+    const refreshed = Option.flatMap(Option.fromNullOr(snapshot.updatedAt), (value) =>
+        DateTime.make(value),
+    );
+
+    const fresh = Option.exists(refreshed, (updatedAt) =>
+        Duration.isLessThanOrEqualTo(
+            Duration.millis(now.getTime() - DateTime.toEpochMillis(updatedAt)),
+            STALE_AFTER,
         ),
     );
 

@@ -1,5 +1,5 @@
 import { HeartCount } from "#components/HeartCount";
-import { photoPagePath, type DeckPhoto } from "#domain/Contracts";
+import { photoPagePath, type CatPhotoKey, type DeckPhoto } from "#domain/Contracts";
 import { Mount } from "effect/ui";
 import type { Html } from "effect/ui/html";
 import * as Option from "effect/Option";
@@ -8,7 +8,7 @@ import { STAMP_ROTATE_DEG, SWIPES, type SwipeDirection } from "../swipe.ts";
 
 /** What the deck reports: a photo that failed to load, and a swipe from a drag or a key. */
 export interface DeckMessages<M> {
-    readonly failedImage: (key: string) => M;
+    readonly failedImage: (key: CatPhotoKey) => M;
     readonly swiped: (direction: SwipeDirection) => M;
 }
 
@@ -17,7 +17,7 @@ const CardFace = <M>(
     h: Html.H<M>,
     photo: DeckPhoto,
     loading: "eager" | "lazy",
-    failedImages: ReadonlyArray<string>,
+    failedImages: ReadonlyArray<CatPhotoKey>,
     messages: DeckMessages<M>,
 ) =>
     failedImages.includes(photo.key)
@@ -61,7 +61,7 @@ export const Deck = <M>(
         readonly photo: DeckPhoto;
         readonly next: Option.Option<DeckPhoto>;
         readonly turn: number;
-        readonly failedImages: ReadonlyArray<string>;
+        readonly failedImages: ReadonlyArray<CatPhotoKey>;
     },
     messages: DeckMessages<M>,
 ) =>
@@ -100,16 +100,12 @@ export const Deck = <M>(
                     h.div
                         .class("pointer-events-none absolute bottom-3 left-3")
                         .children(HeartCount(h, deck.photo.likes)),
-                    Option.match(photoPagePath(deck.photo.key), {
-                        onNone: () => null,
-                        onSome: (path) =>
-                            h.a
-                                .attrs({
-                                    href: path,
-                                    class: "bg-card/90 text-ink focus-visible:ring-heart absolute right-3 bottom-3 rounded-full px-3 py-1 text-sm font-semibold focus-visible:ring-2 focus-visible:outline-hidden",
-                                })
-                                .children("Comments"),
-                    }),
+                    h.a
+                        .attrs({
+                            href: photoPagePath(deck.photo.key),
+                            class: "bg-card/90 text-ink focus-visible:ring-heart absolute right-3 bottom-3 rounded-full px-3 py-1 text-sm font-semibold focus-visible:ring-2 focus-visible:outline-hidden",
+                        })
+                        .children("Comments"),
                     Stamp(h, "right"),
                     Stamp(h, "left"),
                 ),

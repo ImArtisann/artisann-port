@@ -18,7 +18,12 @@ import * as Stream from "effect/Stream";
 import * as Str from "effect/String";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 
-import { normalizeNoteName, normalizeNoteText } from "@artisann-port/portfolio-domain/content";
+import {
+    EntryId,
+    IsoTimestamp,
+    normalizeNoteName,
+    normalizeNoteText,
+} from "@artisann-port/portfolio-domain/content";
 import type { VisitorNote } from "@artisann-port/portfolio-domain/content";
 import {
     NOTE_BODY_MAX,
@@ -27,9 +32,10 @@ import {
     TURNSTILE_ACTION,
     newSubmissionId,
 } from "@artisann-port/presence/notes";
+import { TurnstileSiteKey } from "#domain/Challenge";
 import { NOTES_SETTINGS } from "../lib/notes-settings.ts";
 import { GetSiteContent } from "#queries/GetSiteContent";
-import { PortfolioApi, PortfolioTag, savedCopy } from "./content.ts";
+import { PortfolioApi, RefreshPortfolio, savedCopy } from "./content.ts";
 import type { SiteReading } from "./content.ts";
 import { sprite } from "./sprites.ts";
 import "./cork.css";
@@ -55,7 +61,9 @@ interface TurnstileApi {
     readonly remove: (widgetId: string) => void;
 }
 
-const turnstileSiteKey = NOTES_SETTINGS.composerEnabled ? NOTES_SETTINGS.siteKey : "";
+const turnstileSiteKey: Option.Option<TurnstileSiteKey> = NOTES_SETTINGS.composerEnabled
+    ? Option.some(NOTES_SETTINGS.siteKey)
+    : Option.none();
 
 const turnstileScript = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
 
@@ -64,7 +72,7 @@ const PendingNote = Schema.Struct({
     id: NoteSubmissionId,
     name: Schema.NullOr(Schema.String),
     body: Schema.String,
-    submittedAt: Schema.String,
+    submittedAt: IsoTimestamp,
 });
 
 type PendingNote = typeof PendingNote.Type;
@@ -88,7 +96,7 @@ type Failure = typeof Failure.Type;
 
 const CorkModel = Schema.Struct({
     composing: Schema.Boolean,
-    reading: Schema.NullOr(Schema.String),
+    reading: Schema.NullOr(EntryId),
     name: Schema.String,
     body: Schema.String,
     token: Schema.String.pipe(Schema.Redacted, Schema.NullOr),
@@ -105,11 +113,11 @@ type CorkModel = typeof CorkModel.Type;
 const CorkMessage = UiSchema.TaggedEnum({
     ClickedAddNote: {},
     ClickedCloseComposer: {},
-    ClickedNote: { id: Schema.String },
+    ClickedNote: { id: EntryId },
     ClickedCloseNote: {},
     ClickedRetry: {},
     PressedEscape: {},
-    SteppedToNote: { id: Schema.String },
+    SteppedToNote: { id: EntryId },
     UpdatedName: { value: Schema.String },
     UpdatedBody: { value: Schema.String },
     SubmittedNote: {},
@@ -119,7 +127,7 @@ const CorkMessage = UiSchema.TaggedEnum({
     SucceededSubmitNote: { note: PendingNote },
     FailedSubmitNote: { reason: Failure, draft: Draft },
     LoadedPendingNotes: { notes: Schema.Array(PendingNote) },
-    ReceivedApprovedNotes: { ids: Schema.Array(Schema.String) },
+    ReceivedApprovedNotes: { ids: Schema.Array(EntryId) },
 });
 
 type CorkMessage = typeof CorkMessage.Type;
@@ -178,8 +186,8 @@ class SavePendingNotes extends Command.Service<SavePendingNotes>()("cork/SavePen
 class SubmitNote extends Command.Service<SubmitNote>()("cork/SubmitNote", {
     args: {
         retryId: Schema.NullOr(NoteSubmissionId),
-        name: Schema.NullOr(Schema.String),
-        body: Schema.String,
+        name: Draft.fields.name,
+        body: Draft.fields.body,
         turnstileToken: Schema.Redacted(Schema.String),
     },
     success: CorkMessage,
@@ -194,7 +202,10 @@ class SubmitNote extends Command.Service<SubmitNote>()("cork/SubmitNote", {
                     const id = retryId ?? (yield* Effect.sync(newSubmissionId));
                     const draft = { id, name, body };
 
-                    const accepted = yield* api
+                    const failed = (reason: Failure) =>
+                        CorkMessage.FailedSubmitNote({ reason, draft });
+
+                    return yield* api
                         .submitNote({
                             id,
                             name,
@@ -202,33 +213,25 @@ class SubmitNote extends Command.Service<SubmitNote>()("cork/SubmitNote", {
                             turnstileToken: Redacted.value(turnstileToken),
                         })
                         .pipe(
-                            Effect.map((response) => response.id === id),
+                            Effect.flatMap((response): Effect.Effect<CorkMessage> =>
+                                response.id === id
+                                    ? Effect.map(DateTime.now, (now) =>
+                                          CorkMessage.SucceededSubmitNote({
+                                              note: {
+                                                  ...draft,
+                                                  submittedAt: DateTime.formatIso(now),
+                                              },
+                                          }),
+                                      )
+                                    : Effect.succeed(failed("unavailable")),
+                            ),
                             Effect.catchTag("NoteSubmissionError", (error) =>
-                                Effect.succeed(error.reason),
+                                Effect.succeed(failed(error.reason)),
                             ),
                         );
-
-                    if (accepted === true) {
-                        const now = yield* DateTime.now;
-
-                        return CorkMessage.SucceededSubmitNote({
-                            note: { ...draft, submittedAt: DateTime.formatIso(now) },
-                        });
-                    }
-
-                    return CorkMessage.FailedSubmitNote({
-                        reason: accepted === false ? "unavailable" : accepted,
-                        draft,
-                    });
                 });
         }),
     );
-}
-
-class RetryNotes extends Command.Service<RetryNotes>()("cork/RetryNotes", {
-    invalidates: () => [PortfolioTag],
-}) {
-    static readonly layer = this.toLayer(() => Effect.void);
 }
 
 class TurnstileUnavailable extends Schema.TaggedError<
@@ -281,7 +284,7 @@ const loadTurnstile = Effect.callback<TurnstileApi, TurnstileUnavailable>((resum
 /** Renders one Turnstile challenge into the element; a new `attempt` key remounts it for a fresh single-use token. */
 const RenderTurnstile = Mount.makeStream(
     "RenderTurnstile",
-    { args: { siteKey: Schema.String } },
+    { args: { siteKey: TurnstileSiteKey } },
     (node: HTMLElement, { siteKey }) =>
         Stream.callback<CorkMessage>(
             Effect.fnUntraced(function* (queue) {
@@ -473,7 +476,7 @@ const submittedNote = CorkDef.update("SubmittedNote", ($) => {
         return model;
     }
 
-    if (turnstileSiteKey === "") {
+    if (Option.isNone(turnstileSiteKey)) {
         return $.evolve({ status: "failed", failure: "unconfigured" });
     }
 
@@ -502,7 +505,8 @@ const freshChallenge = {
     attempt: (attempt: number) => attempt + 1,
 } as const;
 
-const corkNoDeps = CorkDef.make({
+/** The visitor corkboard: approved notes from the portfolio API, plus a moderated, Turnstile-checked composer. */
+export const Cork = CorkDef.make({
     init: ($) =>
         $.set({
             composing: false,
@@ -528,7 +532,7 @@ const corkNoDeps = CorkDef.make({
                 HtmlCommand.Focus.make({ ref: CloseButton }).pipe(Command.asNoop),
             ),
         ClickedCloseNote: closeNote,
-        ClickedRetry: ($) => $.run(RetryNotes.make()),
+        ClickedRetry: ($) => $.run(RefreshPortfolio.make()),
         PressedEscape: ($) => ($.model.composing ? $.combine(closeComposer) : $.combine(closeNote)),
         SteppedToNote: ($, { id }) =>
             $.run(HtmlCommand.Focus.make({ ref: NoteButton.at(id) }).pipe(Command.asNoop)),
@@ -620,7 +624,7 @@ const corkNoDeps = CorkDef.make({
                                 h.h2.id("cork-title").class("cork-title").children("Visitor notes"),
                                 BoardStatus(h, reading, model.pending.length),
                             ),
-                        NOTES_SETTINGS.composerEnabled &&
+                        Option.isSome(turnstileSiteKey) &&
                             h.button
                                 .ref(AddButton)
                                 .class("cork-add")
@@ -647,7 +651,15 @@ const corkNoDeps = CorkDef.make({
                 }),
             );
     },
-});
+}).pipe(
+    Component.provide([
+        SubmitNote.layer,
+        Layer.mergeAll(LoadPendingNotes.layer, SavePendingNotes.layer).pipe(
+            Layer.provide(PendingNotes.layer),
+        ),
+        RefreshPortfolio.layer,
+    ]),
+);
 
 type CorkH = Html.H<CorkMessage>;
 
@@ -667,9 +679,9 @@ function BoardStatus(h: CorkH, reading: Option.Option<SiteReading>, pendingCount
 
 interface BoardOrder {
     /** Note ids in board order: this visitor's waiting notes first, then approved notes, newest first. */
-    readonly ids: ReadonlyArray<string>;
+    readonly ids: ReadonlyArray<EntryId>;
     readonly waiting: number;
-    readonly open: Option.Option<string>;
+    readonly open: Option.Option<EntryId>;
 }
 
 function StickyNote(h: CorkH, note: VisitorNote | PendingNote, index: number, board: BoardOrder) {
@@ -729,7 +741,7 @@ function Board(
     h: CorkH,
     reading: Option.Option<SiteReading>,
     pending: ReadonlyArray<PendingNote>,
-    open: Option.Option<string>,
+    open: Option.Option<EntryId>,
 ) {
     return Option.match(reading, {
         onNone: () =>
@@ -788,7 +800,7 @@ function Board(
 
 function Reader(
     h: CorkH,
-    id: string,
+    id: EntryId,
     reading: Option.Option<SiteReading>,
     pending: ReadonlyArray<PendingNote>,
 ) {
@@ -845,7 +857,7 @@ function feedback(model: CorkModel): string {
         return "Sending…";
     }
 
-    if (turnstileSiteKey === "") {
+    if (Option.isNone(turnstileSiteKey)) {
         return failureText.unconfigured;
     }
 
@@ -857,7 +869,6 @@ function feedback(model: CorkModel): string {
 }
 
 function Composer(h: CorkH, model: CorkModel) {
-    const enabled = turnstileSiteKey !== "";
     const sending = model.status === "sending";
 
     return h.div.class("cork-overlay").children(
@@ -954,12 +965,15 @@ function Composer(h: CorkH, model: CorkModel) {
                               .disabled(sending)
                               .on("input", ({ value }) => CorkMessage.UpdatedBody({ value })),
                       ),
-                      enabled &&
-                          model.turnstile !== "unavailable" &&
-                          h.div
-                              .key(`turnstile-${model.attempt}`)
-                              .class("cork-turnstile")
-                              .onMount(RenderTurnstile({ siteKey: turnstileSiteKey })),
+                      model.turnstile !== "unavailable" &&
+                          Option.match(turnstileSiteKey, {
+                              onNone: () => null,
+                              onSome: (siteKey) =>
+                                  h.div
+                                      .key(`turnstile-${model.attempt}`)
+                                      .class("cork-turnstile")
+                                      .onMount(RenderTurnstile({ siteKey })),
+                          }),
                       h.p
                           .class("cork-feedback")
                           .attrs({ role: "status", "aria-live": "polite" })
@@ -973,20 +987,9 @@ function Composer(h: CorkH, model: CorkModel) {
                           h.button
                               .class("cork-button", "is-primary")
                               .attr("type", "submit")
-                              .disabled(sending || !enabled)
+                              .disabled(sending || Option.isNone(turnstileSiteKey))
                               .children(sending ? "Sending…" : "Post note"),
                       ),
                   ),
     );
 }
-
-/** The visitor corkboard: approved notes from the portfolio API, plus a moderated, Turnstile-checked composer. */
-export const Cork = corkNoDeps.pipe(
-    Component.provide([
-        SubmitNote.layer,
-        Layer.mergeAll(LoadPendingNotes.layer, SavePendingNotes.layer).pipe(
-            Layer.provide(PendingNotes.layer),
-        ),
-        RetryNotes.layer,
-    ]),
-);

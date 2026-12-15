@@ -9,6 +9,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
+import { portfolioDomain } from "./portfolio.ts";
 
 const OWNER = "ImArtisann";
 
@@ -34,7 +35,7 @@ const WORKFLOW_SECRET_NAMES = [
     "TYPESAFE_API_KEY",
 ] as const;
 
-const readWorkflowSecrets = Effect.fn("readWorkflowSecrets")(function* () {
+const workflowSecrets = Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
 
     const discordEnv = (yield* fs.exists(DISCORD_ENV_FILE).pipe(Effect.orDie))
@@ -43,39 +44,39 @@ const readWorkflowSecrets = Effect.fn("readWorkflowSecrets")(function* () {
           )
         : Option.none<ConfigProvider.ConfigProvider>();
 
-    return yield* Effect.forEach(WORKFLOW_SECRET_NAMES, (name) =>
-        Effect.gen(function* () {
-            const config = Config.option(Config.NonEmptyString(name));
-            const local = yield* config;
+    return Effect.fn("readWorkflowSecret")(function* (
+        name: (typeof WORKFLOW_SECRET_NAMES)[number],
+    ) {
+        const config = Config.option(Config.NonEmptyString(name));
+        const local = yield* config;
 
-            const discord = Option.isSome(discordEnv)
-                ? yield* config.parse(discordEnv.value)
-                : Option.none<string>();
+        const discord = Option.isSome(discordEnv)
+            ? yield* config.parse(discordEnv.value)
+            : Option.none<string>();
 
-            if (Option.isSome(local) && Option.isSome(discord) && local.value !== discord.value) {
-                return yield* Effect.die(
-                    new Error(`${name} differs between the shell or .env and .env.discord`),
-                );
-            }
+        if (Option.isSome(local) && Option.isSome(discord) && local.value !== discord.value) {
+            return yield* Effect.die(
+                new Error(`${name} differs between the shell or .env and .env.discord`),
+            );
+        }
 
-            const value = Option.orElse(local, () => discord);
+        const value = Option.orElse(local, () => discord);
 
-            if (Option.isNone(value)) {
-                return yield* Effect.die(
-                    new Error(`${name} is not set in the shell, .env, or .env.discord`),
-                );
-            }
+        if (Option.isNone(value)) {
+            return yield* Effect.die(
+                new Error(`${name} is not set in the shell, .env, or .env.discord`),
+            );
+        }
 
-            return { name, value: Redacted.make(value.value) };
-        }),
-    );
+        return Redacted.make(value.value);
+    });
 });
 
 /**
- * One-shot stack for https://github.com/ImArtisann/artisann-port: converges the
- * repository settings, mints a scoped Cloudflare deployment token, and stores it
- * plus the workflow values from `.env` / `.env.discord` as GitHub Actions secrets.
- * Deploy with `pnpm run deploy:github` after `pnpm run login`.
+ * One-shot admin stack for https://github.com/ImArtisann/artisann-port: converges the
+ * repository settings and the visitor notes Turnstile widget, mints a scoped Cloudflare
+ * deployment token, and stores it plus the workflow values from `.env` / `.env.discord`
+ * as GitHub Actions secrets. Deploy with `pnpm run deploy:github` after `pnpm run login`.
  */
 export default Alchemy.Stack(
     "ArtisannPortfolioGitHub",
@@ -84,7 +85,7 @@ export default Alchemy.Stack(
         state: Cloudflare.state(),
     },
     Effect.gen(function* () {
-        const workflowSecrets = yield* readWorkflowSecrets();
+        const readSecret = yield* workflowSecrets;
 
         const repository = yield* GitHub.Repository("Repository", {
             owner: OWNER,
@@ -115,6 +116,15 @@ export default Alchemy.Stack(
             return yield* Effect.die(new Error('Cloudflare zone "artisann.dev" was not found'));
         }
 
+        const studioZone = yield* Cloudflare.Zone.findZoneByName({
+            accountId,
+            name: "jak.es",
+        }).pipe(Effect.orDie);
+
+        if (!studioZone) {
+            return yield* Effect.die(new Error('Cloudflare zone "jak.es" was not found'));
+        }
+
         const catsZone = yield* Cloudflare.Zone.findZoneByName({
             accountId,
             name: "jakes.cat",
@@ -123,6 +133,14 @@ export default Alchemy.Stack(
         if (!catsZone) {
             return yield* Effect.die(new Error('Cloudflare zone "jakes.cat" was not found'));
         }
+
+        // Turnstile permissions cover a whole account, so the widget stays with the admin
+        // profile and the Actions deployment token gets no Turnstile access.
+        yield* Cloudflare.Turnstile.Widget("VisitorNotes", {
+            name: "Portfolio visitor notes",
+            domains: ["127.0.0.1", "artisann.dev", portfolioDomain, "localhost"],
+            mode: "managed",
+        }).pipe(Alchemy.RemovalPolicy.retain());
 
         const apiToken = yield* Cloudflare.ApiToken.AccountApiToken("DeploymentToken", {
             accountId,
@@ -149,7 +167,10 @@ export default Alchemy.Stack(
                         "Workers Routes Write",
                         "Dynamic URL Redirects Write",
                     ],
-                    resources: { [`com.cloudflare.api.account.zone.${zone.id}`]: "*" },
+                    resources: {
+                        [`com.cloudflare.api.account.zone.${zone.id}`]: "*",
+                        [`com.cloudflare.api.account.zone.${studioZone.id}`]: "*",
+                    },
                 },
                 {
                     effect: "allow",
@@ -173,12 +194,12 @@ export default Alchemy.Stack(
             value: Redacted.make(accountId),
         });
 
-        yield* Effect.forEach(workflowSecrets, ({ name, value }) =>
+        yield* Effect.forEach(WORKFLOW_SECRET_NAMES, (name) =>
             GitHub.Secret(name, {
                 owner: OWNER,
                 repository: repositoryName,
                 name,
-                value,
+                value: Output.fromEffect(readSecret(name).pipe(Effect.orDie)),
             }),
         );
     }),

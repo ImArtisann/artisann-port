@@ -66,6 +66,12 @@ const PrivateResult = Schema.Union([
     Schema.Struct({ error: ContentWriterErrorKind }),
 ]);
 
+export const ContentCommandId = Schema.NonEmptyString.check(Schema.isMaxLength(128)).pipe(
+    Schema.brand("Presence.ContentCommandId"),
+);
+
+export type ContentCommandId = typeof ContentCommandId.Type;
+
 export class CmsContentService extends Context.Service<
     CmsContentService,
     {
@@ -73,7 +79,7 @@ export class CmsContentService extends Context.Service<
         readonly readState: Effect.Effect<ContentWriterState, ApiUnavailable>;
         readonly apply: (
             action: ContentWriterAction,
-            commandId: string,
+            commandId: ContentCommandId,
         ) => Effect.Effect<ContentWriterResult, ContentWriteError | ApiUnavailable>;
         readonly recordReview: (id: string) => Effect.Effect<void, ApiUnavailable>;
         /** Whether a review message for this note was already delivered and recorded. */
@@ -148,7 +154,7 @@ export class CmsContentService extends Context.Service<
         });
 
         const apply = Effect.fn("Cms.apply")(
-            function* (action: ContentWriterAction, commandId: string) {
+            function* (action: ContentWriterAction, commandId: ContentCommandId) {
                 const value = yield* Schema.decodeEffect(ContentWriterAction)(action).pipe(
                     Effect.tapError((error) => Effect.logWarning("Cms.apply failed", error._tag)),
                     Effect.mapError(() => new ContentWriteError({ kind: "validation" })),
@@ -209,8 +215,8 @@ export class CmsContentService extends Context.Service<
                         );
 
                 // Each note's NoteReview decides finality first; SiteContent then owns the notes.
-                const result = yield* Match.value(value).pipe(
-                    Match.when({ action: "replace" }, (action) =>
+                const result = yield* ContentWriterAction.match(value, {
+                    replace: (action) =>
                         owner(
                             content.send(
                                 new ReplaceContent({
@@ -227,11 +233,12 @@ export class CmsContentService extends Context.Service<
                                 }),
                             ),
                         ),
-                    ),
-                    Match.when({ action: "approve" }, (action) =>
+                    approve: (action) =>
                         Effect.gen(function* () {
-                            const settle = (approved: boolean) =>
-                                owner(
+                            const settle = (decision: "confirm" | "release") => {
+                                const approved = decision === "confirm";
+
+                                return owner(
                                     reviews.send(
                                         new SettleNoteApproval({ reviewId: action.id, approved }),
                                         {
@@ -239,6 +246,7 @@ export class CmsContentService extends Context.Service<
                                         },
                                     ),
                                 );
+                            };
 
                             const refused = yield* owner(
                                 reviews.send(new ClaimNoteApproval({ reviewId: action.id }), {
@@ -271,14 +279,15 @@ export class CmsContentService extends Context.Service<
                                     }),
                                 ),
                                 Effect.catchTag("ReviewFinal", final),
-                                Effect.tap(() => settle(true)),
+                                Effect.tap(() => settle("confirm")),
                                 // A refused approval releases its claim unless the note is published.
-                                Effect.tapErrorTag("NoteReviewPayloadChanged", () => settle(true)),
-                                Effect.tapErrorTag("NotesCapacityReached", () => settle(false)),
+                                Effect.tapErrorTag("NoteReviewPayloadChanged", () =>
+                                    settle("confirm"),
+                                ),
+                                Effect.tapErrorTag("NotesCapacityReached", () => settle("release")),
                             );
                         }),
-                    ),
-                    Match.when({ action: "reject" }, (action) =>
+                    reject: (action) =>
                         Effect.gen(function* () {
                             const unpublished = yield* unpublishedRevision(action.id);
 
@@ -296,8 +305,7 @@ export class CmsContentService extends Context.Service<
                                 Effect.catchTag("ReviewFinal", final),
                             );
                         }),
-                    ),
-                    Match.when({ action: "delete" }, (action) =>
+                    delete: (action) =>
                         Effect.gen(function* () {
                             if (Option.isSome(yield* unpublishedRevision(action.id)))
                                 return yield* final(
@@ -324,8 +332,7 @@ export class CmsContentService extends Context.Service<
                                 Effect.catchTag("ReviewFinal", final),
                             );
                         }),
-                    ),
-                    Match.exhaustive,
+                }).pipe(
                     Effect.mapError((error) =>
                         Match.value(error).pipe(
                             Match.tag(

@@ -43,6 +43,13 @@ class UploadError extends Schema.TaggedError<UploadError, { readonly brand: uniq
     { message: Schema.String },
 ) {}
 
+/** One object write: the content-addressed key, its bytes and their media type. */
+interface ObjectWrite {
+    readonly key: string;
+    readonly data: Uint8Array;
+    readonly contentType: string;
+}
+
 /**
  * Object-level R2 access. `head` answers "does this key already hold bytes",
  * which is all a content-addressed upload needs to stay idempotent.
@@ -53,9 +60,7 @@ interface Transport {
         key: string,
     ) => Effect.Effect<HttpClientResponse.HttpClientResponse, UploadError, HttpClient.HttpClient>;
     readonly put: (
-        key: string,
-        data: Uint8Array,
-        contentType: string,
+        object: ObjectWrite,
     ) => Effect.Effect<HttpClientResponse.HttpClientResponse, UploadError, HttpClient.HttpClient>;
 }
 
@@ -68,9 +73,15 @@ const optionalSecret = (name: string) =>
         Config.map(Option.filter((secret) => Redacted.value(secret).length > 0)),
     );
 
-function encodeKey(key: string): string {
-    return key.split("/").map(encodeURIComponent).join("/");
+function objectUrl(base: string, key: string): string {
+    return `${base}/${key.split("/").map(encodeURIComponent).join("/")}`;
 }
+
+const putObjectRequest = (base: string, { key, data, contentType }: ObjectWrite) =>
+    HttpClientRequest.put(objectUrl(base, key)).pipe(
+        HttpClientRequest.bodyUint8Array(data, contentType),
+        HttpClientRequest.setHeader("cache-control", ASSET_CACHE_CONTROL),
+    );
 
 const executeSigned = (client: AwsClient, request: HttpClientRequest.HttpClientRequest) =>
     HttpClientRequest.toWeb(request).pipe(
@@ -87,11 +98,15 @@ const executeSigned = (client: AwsClient, request: HttpClientRequest.HttpClientR
         Effect.map((response) => HttpClientResponse.fromWeb(request, response)),
     );
 
-const discardBody = (response: HttpClientResponse.HttpClientResponse) =>
-    Stream.runHead(response.stream).pipe(
-        Effect.catchReason("HttpClientError", "EmptyBodyError", () => Effect.succeedNone),
+const discardBody = (response: HttpClientResponse.HttpClientResponse) => {
+    if (response.request.method === "HEAD" || response.status === 204 || response.status === 205) {
+        return Effect.void;
+    }
+
+    return Stream.runHead(response.stream).pipe(
         Effect.mapError((error) => new UploadError({ message: error.message })),
     );
+};
 
 const s3Transport = Effect.fn("Assets.s3Transport")(function* (bucketName: string) {
     const credentials = Option.all({
@@ -112,16 +127,8 @@ const s3Transport = Effect.fn("Assets.s3Transport")(function* (bucketName: strin
 
         return {
             name: "R2 S3 API",
-            head: (key) =>
-                executeSigned(client, HttpClientRequest.head(`${base}/${encodeKey(key)}`)),
-            put: (key, data, contentType) =>
-                executeSigned(
-                    client,
-                    HttpClientRequest.put(`${base}/${encodeKey(key)}`).pipe(
-                        HttpClientRequest.bodyUint8Array(data, contentType),
-                        HttpClientRequest.setHeader("cache-control", ASSET_CACHE_CONTROL),
-                    ),
-                ),
+            head: (key) => executeSigned(client, HttpClientRequest.head(objectUrl(base, key))),
+            put: (object) => executeSigned(client, putObjectRequest(base, object)),
         } satisfies Transport;
     });
 });
@@ -146,17 +153,11 @@ const cloudflareTransport = Effect.fn("Assets.cloudflareTransport")(function* (b
             // ranged GET; only the status is read, never the body.
             head: (key) =>
                 authorized(
-                    HttpClientRequest.get(`${base}/${encodeKey(key)}`).pipe(
+                    HttpClientRequest.get(objectUrl(base, key)).pipe(
                         HttpClientRequest.setHeader("range", "bytes=0-0"),
                     ),
                 ),
-            put: (key, data, contentType) =>
-                authorized(
-                    HttpClientRequest.put(`${base}/${encodeKey(key)}`).pipe(
-                        HttpClientRequest.bodyUint8Array(data, contentType),
-                        HttpClientRequest.setHeader("cache-control", ASSET_CACHE_CONTROL),
-                    ),
-                ),
+            put: (object) => authorized(putObjectRequest(base, object)),
         } satisfies Transport;
     });
 });
@@ -187,7 +188,7 @@ const uploadOne = Effect.fn("Assets.uploadObject")(function* (
     if (existing.status >= 200 && existing.status < 300) {
         yield* discardBody(existing);
 
-        return { uploaded: false, bytes: 0 } as const;
+        return "skipped" as const;
     }
 
     if (existing.status !== 404) {
@@ -214,7 +215,11 @@ const uploadOne = Effect.fn("Assets.uploadObject")(function* (
         });
     }
 
-    const response = yield* transport.put(asset.key, data, asset.contentType);
+    const response = yield* transport.put({
+        key: asset.key,
+        data,
+        contentType: asset.contentType,
+    });
 
     if (response.status < 200 || response.status >= 300) {
         const body = yield* response.text.pipe(
@@ -228,7 +233,7 @@ const uploadOne = Effect.fn("Assets.uploadObject")(function* (
 
     yield* discardBody(response);
 
-    return { uploaded: true, bytes: asset.bytes } as const;
+    return "uploaded" as const;
 });
 
 const upload = Effect.gen(function* () {
@@ -257,25 +262,16 @@ const upload = Effect.gen(function* () {
 
     const transport = yield* resolveTransport(bucketName);
 
-    const results = yield* Effect.forEach(assets, (asset) => uploadOne(transport, asset), {
+    const outcomes = yield* Effect.forEach(assets, (asset) => uploadOne(transport, asset), {
         concurrency: CONCURRENCY,
     });
 
-    let uploaded = 0;
-    let skipped = 0;
-    let uploadedBytes = 0;
-
-    for (const result of results) {
-        if (result.uploaded) {
-            uploaded += 1;
-            uploadedBytes += result.bytes;
-        } else {
-            skipped += 1;
-        }
-    }
+    const uploaded = assets.filter((_, index) => outcomes[index] === "uploaded");
+    const skipped = assets.length - uploaded.length;
+    const uploadedBytes = uploaded.reduce((total, asset) => total + asset.bytes, 0);
 
     yield* Console.log(
-        `uploaded ${uploaded}, skipped ${skipped}, bytes ${uploadedBytes} ` +
+        `uploaded ${uploaded.length}, skipped ${skipped}, bytes ${uploadedBytes} ` +
             `(${bucketName} via ${transport.name})`,
     );
 });

@@ -1,13 +1,14 @@
-import { Command, Component, UiSchema } from "effect/ui";
+import { Component, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import * as Arr from "effect/Array";
 import * as DateTime from "effect/DateTime";
-import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Record from "effect/Record";
 import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 
+import { EntryId } from "@artisann-port/portfolio-domain/content";
 import type { DeployedApp, SiteContent } from "@artisann-port/portfolio-domain/content";
 import type { GithubSnapshot } from "@artisann-port/presence/github-schema";
 import { projectPreviewUrl } from "@artisann-port/presence/projects";
@@ -16,9 +17,9 @@ import type { Weather } from "@artisann-port/presence/api";
 import { GetGithub } from "#queries/GetGithub";
 import { GetSiteContent } from "#queries/GetSiteContent";
 import { GetWeather } from "#queries/GetWeather";
-import { PortfolioTag, hostOf } from "./content.ts";
-import type { GithubReading, SiteReading } from "./content.ts";
-import { jobs, projects, toolkit } from "./resume.ts";
+import { RefreshPortfolio, hostOf } from "./content.ts";
+import type { Freshness, GithubReading, SiteReading } from "./content.ts";
+import { jobs, projects } from "./resume.ts";
 import type { Project } from "./resume.ts";
 import { sprite } from "./sprites.ts";
 import "./zen.css";
@@ -31,7 +32,7 @@ const ZenModel = Schema.Struct({
     history: Schema.Array(ZenPage),
     at: Schema.Int,
     sidebar: Schema.Boolean,
-    brokenPreviews: Schema.Array(Schema.String),
+    brokenPreviews: Schema.Array(EntryId),
 });
 
 type ZenModel = typeof ZenModel.Type;
@@ -42,21 +43,13 @@ const ZenMessage = UiSchema.TaggedEnum({
     ClickedForward: {},
     ClickedReload: {},
     ClickedSidebarToggle: {},
-    FailedPreview: { id: Schema.String },
+    FailedPreview: { id: EntryId },
 });
 
 type ZenMessage = typeof ZenMessage.Type;
 
-class ReloadPortfolio extends Command.Service<ReloadPortfolio>()("zen/ReloadPortfolio", {
-    invalidates: () => [PortfolioTag],
-}) {
-    static readonly layer = this.toLayer(() => Effect.void);
-}
-
-type Sheet = "github" | "resume" | "blog";
-
 interface Crop {
-    readonly sheet: Sheet;
+    readonly sheet: "github" | "resume" | "blog";
     readonly x: number;
     readonly y: number;
     readonly w: number;
@@ -88,7 +81,7 @@ const crops = {
     arrow: { sheet: "github", x: 1294, y: 254, w: 18, h: 19 },
     dot: { sheet: "resume", x: 352, y: 250, w: 27, h: 28 },
     blogCats: { sheet: "blog", x: 760, y: 211, w: 139, h: 147 },
-} satisfies Record<string, Crop>;
+} satisfies Record.ReadonlyRecord<string, Crop>;
 
 const sheets = {
     "--zen-github": `url("${sprite("Zen-github.webp")}")`,
@@ -97,6 +90,18 @@ const sheets = {
 };
 
 const tagline = "Developer & automation architect · Dallas, TX";
+
+const defaultProfileUrl = "https://github.com/ImArtisann";
+
+const freshnessNotices: Record.ReadonlyRecord<Exclude<Freshness, "live">, string> = {
+    saved: "Showing the last saved copy. Reload to try again.",
+    offline: "Offline. Showing the published defaults. Reload to try again.",
+};
+
+/** Readings in a listed unit get both scales, Fahrenheit first; any other unit shows as reported. */
+const temperatureFormats: Record.ReadonlyRecord<string, (temperature: number) => string> = {
+    "°C": (celsius) => `${Math.round(celsius * 1.8 + 32)}°F · ${Math.round(celsius)}°C`,
+};
 
 const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -125,10 +130,10 @@ const tabs = [
     { page: "blog", label: "Blog", icon: crops.blogTab },
 ] as const;
 
-const apps = [
-    { page: "blocky", host: "blocky.so", label: "Blocky", icon: crops.blocky },
-    { page: "cats", host: "jakes.cat", label: "Jake's Cats", icon: crops.cats },
-] as const;
+const apps = {
+    blocky: { host: "blocky.so", label: "Blocky", icon: crops.blocky },
+    cats: { host: "jakes.cat", label: "Jake's Cats", icon: crops.cats },
+} as const;
 
 type Weeks = GithubSnapshot["calendar"]["weeks"];
 
@@ -149,58 +154,40 @@ function CropImage<M>(h: Html.H<M>, crop: Crop) {
         });
 }
 
-function socialUrl(content: SiteContent, icon: "github" | "mail") {
-    return Arr.findFirst(content.socials, (social) => social.icon === icon).pipe(
-        Option.map((social) => social.url),
+function profileUrl(content: SiteContent): string {
+    return Arr.findFirst(content.socials, (social) => social.icon === "github").pipe(
+        Option.match({ onNone: () => defaultProfileUrl, onSome: (social) => social.url }),
     );
 }
 
-function appFor(content: SiteContent, host: string): Option.Option<DeployedApp> {
-    return Arr.findFirst(content.apps, (app) => hostOf(app.url) === host);
-}
-
-function address(page: ZenPage, githubUrl: Option.Option<string>): string {
+function address(page: ZenPage, reading: Option.Option<SiteReading>): string {
     switch (page) {
         case "github":
-            return Option.match(githubUrl, {
-                onNone: () => "github.com/ImArtisann",
-                onSome: (url) => Str.replace(url, /^https:\/\/(www\.)?/u, ""),
-            });
+            return Str.replace(
+                Option.match(reading, {
+                    onNone: () => defaultProfileUrl,
+                    onSome: ({ content }) => profileUrl(content),
+                }),
+                /^https:\/\/(www\.)?/u,
+                "",
+            );
         case "resume":
-            return `${location.host}/resume`;
         case "blog":
-            return `${location.host}/blog`;
+            return `${location.host}/${page}`;
         case "blocky":
-            return "blocky.so";
         case "cats":
-            return "jakes.cat";
+            return apps[page].host;
     }
 }
 
-function FreshnessNotice<M>(h: Html.H<M>, reading: SiteReading) {
-    switch (reading.freshness) {
-        case "live":
-            return null;
-        case "saved":
-            return h.p
-                .class("zen-note")
-                .attr("role", "status")
-                .children("Showing the last saved copy. Reload to try again.");
-        case "offline":
-            return h.p
-                .class("zen-note")
-                .attr("role", "status")
-                .children("Offline. Showing the published defaults. Reload to try again.");
-    }
-}
-
-function Profile<M>(h: Html.H<M>, content: SiteContent, profileUrl: string) {
+function Profile<M>(h: Html.H<M>, content: SiteContent) {
+    const url = profileUrl(content);
     const links = Arr.filter(content.socials, (social) => social.icon !== "github");
 
     return h.header.class("zen-profile").children(
         CropImage(h, crops.avatar).class("zen-avatar"),
         h.div.class("zen-profile-text").children(
-            h.h2.class("zen-name").children(repoName(profileUrl, "ImArtisann")),
+            h.h2.class("zen-name").children(repoName(url, "ImArtisann")),
             h.p.class("zen-tagline").children(tagline),
             h.ul
                 .class("zen-socials")
@@ -228,7 +215,7 @@ function Profile<M>(h: Html.H<M>, content: SiteContent, profileUrl: string) {
         ),
         h.a
             .class("zen-button")
-            .attrs({ href: profileUrl, target: "_blank", rel: "noopener" })
+            .attrs({ href: url, target: "_blank", rel: "noopener" })
             .children(CropImage(h, crops.octocat), "View profile"),
     );
 }
@@ -441,7 +428,9 @@ function projectCards(content: SiteContent): ReadonlyArray<ProjectCard> {
     const resume = Arr.map(projects, (project) =>
         projectCard(
             project,
-            Option.flatMap(Option.fromNullishOr(project.host), (host) => appFor(content, host)),
+            Option.flatMap(Option.fromNullishOr(project.host), (host) =>
+                Arr.findFirst(content.apps, (app) => hostOf(app.url) === host),
+            ),
         ),
     );
 
@@ -513,13 +502,8 @@ function GithubPage<M>(
     github: AsyncResult.AsyncResult<GithubReading, unknown>,
     reload: M,
 ) {
-    const profileUrl = Option.getOrElse(
-        socialUrl(content, "github"),
-        () => "https://github.com/ImArtisann",
-    );
-
     return [
-        Profile(h, content, profileUrl),
+        Profile(h, content),
         h.section
             .class("zen-section")
             .attr("aria-labelledby", "zen-projects")
@@ -611,30 +595,7 @@ function ResumePage<M>(h: Html.H<M>) {
                     ),
                 ),
             ),
-        h.section
-            .class("zen-section")
-            .attr("aria-labelledby", "zen-toolkit")
-            .children(
-                h.h2.id("zen-toolkit").class("zen-heading").children("Tools & languages"),
-                h.div
-                    .class("zen-groups")
-                    .children(
-                        Arr.map(toolkit, (group) => ChipGroup(h, group.heading, group.items)),
-                    ),
-            ),
     ];
-}
-
-function ChipGroup<M>(h: Html.H<M>, heading: string, items: ReadonlyArray<string>) {
-    return h.div
-        .key(heading)
-        .class("zen-group")
-        .children(
-            h.h3.class("zen-group-heading").children(heading),
-            h.ul
-                .class("zen-chips")
-                .children(Arr.map(items, (item) => h.li.key(item).children(item))),
-        );
 }
 
 function BlogPage<M>(h: Html.H<M>) {
@@ -651,10 +612,10 @@ function BlogPage<M>(h: Html.H<M>) {
 function AppPage(
     h: Html.H<ZenMessage>,
     content: SiteContent,
-    entry: (typeof apps)[number],
-    brokenPreviews: ReadonlyArray<string>,
+    entry: (typeof apps)[keyof typeof apps],
+    brokenPreviews: ReadonlyArray<EntryId>,
 ) {
-    const app = appFor(content, entry.host);
+    const app = Arr.findFirst(content.apps, (found) => hostOf(found.url) === entry.host);
     const name = Option.match(app, { onNone: () => entry.label, onSome: (found) => found.name });
 
     const url = Option.match(app, {
@@ -727,16 +688,9 @@ function Page(
         case "blog":
             return [BlogPage(h)];
         case "blocky":
-            return [AppPage(h, reading.content, apps[0], model.brokenPreviews)];
         case "cats":
-            return [AppPage(h, reading.content, apps[1], model.brokenPreviews)];
+            return [AppPage(h, reading.content, apps[page], model.brokenPreviews)];
     }
-}
-
-function go(model: ZenModel, page: ZenPage) {
-    return current(model) === page
-        ? model
-        : { ...model, history: [...model.history.slice(0, model.at + 1), page], at: model.at + 1 };
 }
 
 function ChromeButton(
@@ -760,8 +714,6 @@ function Chrome(
     reading: Option.Option<SiteReading>,
     loading: boolean,
 ) {
-    const githubUrl = Option.flatMap(reading, ({ content }) => socialUrl(content, "github"));
-
     return h.div.class("zen-chrome").children(
         CropImage(h, crops.lights).class("zen-lights"),
         h.button
@@ -796,7 +748,7 @@ function Chrome(
             h.span
                 .class("zen-address-text")
                 .attr("aria-label", "Address")
-                .children(address(current(model), githubUrl)),
+                .children(address(current(model), reading)),
             CropImage(h, crops.star).class("zen-star"),
         ),
         CropImage(h, crops.download).class("zen-download"),
@@ -808,9 +760,10 @@ function WeatherWidget(h: Html.H<ZenMessage>, result: AsyncResult.AsyncResult<We
     const temperature = Option.match(AsyncResult.value(result), {
         onNone: () => (AsyncResult.isWaiting(result) ? "…" : "Unavailable"),
         onSome: ({ temperature, unit }) =>
-            unit === "°C"
-                ? `${Math.round(temperature * 1.8 + 32)}°F · ${Math.round(temperature)}°C`
-                : `${Math.round(temperature)}${unit}`,
+            Option.match(Record.get(temperatureFormats, unit), {
+                onNone: () => `${Math.round(temperature)}${unit}`,
+                onSome: (format) => format(temperature),
+            }),
     });
 
     return h.div
@@ -835,17 +788,17 @@ function Sidebar(
         .attr("aria-label", "Zen")
         .children(
             h.div.class("zen-pins").children(
-                Arr.map(apps, (entry) =>
+                Arr.map(Record.toEntries(apps), ([app, entry]) =>
                     h.button
-                        .key(entry.page)
+                        .key(app)
                         .class("zen-pin")
                         .attrs({
                             type: "button",
                             "aria-label": entry.label,
                             title: entry.host,
-                            "aria-current": page === entry.page ? "page" : undefined,
+                            "aria-current": page === app ? "page" : undefined,
                         })
-                        .on("click", ZenMessage.ClickedPage({ page: entry.page }))
+                        .on("click", ZenMessage.ClickedPage({ page: app }))
                         .children(CropImage(h, entry.icon)),
                 ),
             ),
@@ -876,7 +829,8 @@ function Sidebar(
         );
 }
 
-const ZenNoDeps = Html.component({
+/** The Zen browser on the main monitor: GitHub, Resume and Blog tabs plus Blocky and jakes.cat detail pages. */
+export const Zen = Html.component({
     name: "Zen",
     model: ZenModel,
     message: ZenMessage,
@@ -888,54 +842,64 @@ const ZenNoDeps = Html.component({
         },
         weather: { query: GetWeather, args: () => ({}) },
     },
-}).make({
-    init: () => ({ history: ["github"], at: 0, sidebar: true, brokenPreviews: [] }),
-    update: {
-        ClickedPage: ($, { page }) => go($.model, page),
-        ClickedBack: ($) => $.evolve({ at: (at) => Math.max(0, at - 1) }),
-        ClickedForward: ($) =>
-            $.evolve({ at: (at) => Math.min($.model.history.length - 1, at + 1) }),
-        ClickedReload: ($) => $.evolve({ brokenPreviews: [] }).run(ReloadPortfolio.make()),
-        ClickedSidebarToggle: ($) => $.evolve({ sidebar: (open) => !open }),
-        FailedPreview: ($, { id }) =>
-            $.evolve({ brokenPreviews: (ids) => (ids.includes(id) ? ids : [...ids, id]) }),
-    },
-    view: (h, model) => {
-        const reading = AsyncResult.value(h.queries.site);
+})
+    .make({
+        init: () => ({ history: ["github"], at: 0, sidebar: true, brokenPreviews: [] }),
+        update: {
+            ClickedPage: ($, { page }) =>
+                current($.model) === page
+                    ? $.model
+                    : {
+                          ...$.model,
+                          history: [...$.model.history.slice(0, $.model.at + 1), page],
+                          at: $.model.at + 1,
+                      },
+            ClickedBack: ($) => $.evolve({ at: (at) => Math.max(0, at - 1) }),
+            ClickedForward: ($) =>
+                $.evolve({ at: (at) => Math.min($.model.history.length - 1, at + 1) }),
+            ClickedReload: ($) => $.evolve({ brokenPreviews: [] }).run(RefreshPortfolio.make()),
+            ClickedSidebarToggle: ($) => $.evolve({ sidebar: (open) => !open }),
+            FailedPreview: ($, { id }) =>
+                $.evolve({ brokenPreviews: (ids) => (ids.includes(id) ? ids : [...ids, id]) }),
+        },
+        view: (h, model) => {
+            const reading = AsyncResult.value(h.queries.site);
 
-        const loading =
-            AsyncResult.isWaiting(h.queries.site) ||
-            (current(model) === "github" && AsyncResult.isWaiting(h.queries.github));
+            const loading =
+                AsyncResult.isWaiting(h.queries.site) ||
+                (current(model) === "github" && AsyncResult.isWaiting(h.queries.github));
 
-        return h.section
-            .class("zen", !model.sidebar && "is-bare")
-            .attr("aria-label", "Zen browser")
-            .style(sheets)
-            .children(
-                Chrome(h, model, reading, loading),
-                Sidebar(h, current(model), h.queries.weather),
-                h.div
-                    .key(current(model))
-                    .class("zen-panel")
-                    .attrs({ role: "document", tabindex: "-1" })
-                    .children(
-                        h.div.class("zen-page").children(
-                            Option.match(reading, {
-                                onNone: () =>
-                                    h.p
-                                        .class("zen-muted", "zen-loading")
-                                        .attr("role", "status")
-                                        .children("Loading…"),
-                                onSome: (site) => [
-                                    FreshnessNotice(h, site),
-                                    ...Page(h, model, site, h.queries.github),
-                                ],
-                            }),
+            return h.section
+                .class("zen", !model.sidebar && "is-bare")
+                .attr("aria-label", "Zen browser")
+                .style(sheets)
+                .children(
+                    Chrome(h, model, reading, loading),
+                    Sidebar(h, current(model), h.queries.weather),
+                    h.div
+                        .key(current(model))
+                        .class("zen-panel")
+                        .attrs({ role: "document", tabindex: "-1" })
+                        .children(
+                            h.div.class("zen-page").children(
+                                Option.match(reading, {
+                                    onNone: () =>
+                                        h.p
+                                            .class("zen-muted", "zen-loading")
+                                            .attr("role", "status")
+                                            .children("Loading…"),
+                                    onSome: (site) => [
+                                        site.freshness !== "live" &&
+                                            h.p
+                                                .class("zen-note")
+                                                .attr("role", "status")
+                                                .children(freshnessNotices[site.freshness]),
+                                        ...Page(h, model, site, h.queries.github),
+                                    ],
+                                }),
+                            ),
                         ),
-                    ),
-            );
-    },
-});
-
-/** The Zen browser on the main monitor: GitHub, Resume and Blog tabs plus Blocky and jakes.cat detail pages. */
-export const Zen = ZenNoDeps.pipe(Component.provide(ReloadPortfolio.layer));
+                );
+        },
+    })
+    .pipe(Component.provide(RefreshPortfolio.layer));

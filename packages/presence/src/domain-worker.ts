@@ -77,7 +77,7 @@ export default class PortfolioBackend extends Cloudflare.Worker<PortfolioBackend
                 TURNSTILE_SECRET_KEY: Config.Redacted("TURNSTILE_SECRET_KEY"),
                 DISCORD_NOTES_CHANNEL_ID: Config.NonEmptyString("DISCORD_NOTES_CHANNEL_ID"),
                 WEBSITE_ORIGIN: Config.NonEmptyString("WEBSITE_ORIGIN").pipe(
-                    Config.withDefault("https://www.artisann.dev"),
+                    Config.withDefault("https://jak.es"),
                 ),
             },
         };
@@ -103,9 +103,6 @@ export default class PortfolioBackend extends Cloudflare.Worker<PortfolioBackend
             Context.add(WeatherService, yield* WeatherService),
         );
 
-        const withPublicCors = (response: HttpServerResponse.HttpServerResponse) =>
-            HttpServerResponse.setHeaders(response, publicCorsHeaders);
-
         /** The public Domain API; a POST body is buffered under its cap before the API reads it. */
         const serveDomainApi = (request: Request) =>
             Match.value(request.method).pipe(
@@ -114,7 +111,9 @@ export default class PortfolioBackend extends Cloudflare.Worker<PortfolioBackend
                         HttpServerResponse.empty({ status: 204, headers: publicCorsHeaders }),
                     ),
                 ),
-                Match.when("GET", () => api.fetch.pipe(Effect.map(withPublicCors))),
+                Match.when("GET", () =>
+                    api.fetch.pipe(Effect.map(HttpServerResponse.setHeaders(publicCorsHeaders))),
+                ),
                 Match.when("POST", () =>
                     readRequestBody(request, DOMAIN_BODY_LIMIT).pipe(
                         Effect.matchEffect({
@@ -133,7 +132,7 @@ export default class PortfolioBackend extends Cloudflare.Worker<PortfolioBackend
                                             }),
                                         ),
                                     ),
-                                    Effect.map(withPublicCors),
+                                    Effect.map(HttpServerResponse.setHeaders(publicCorsHeaders)),
                                 ),
                         }),
                     ),

@@ -12,7 +12,6 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
@@ -43,41 +42,38 @@ export class AttachmentError extends Schema.TaggedError<
 }) {}
 
 /**
- * Validate an attachment URL before any network access: HTTPS only, Discord's
+ * An attachment URL validated before any network access: HTTPS only, Discord's
  * attachment CDNs, a regular or ephemeral attachment path, no credentials,
- * no custom port. Preserve signed query parameters for the download.
- * `None` means the caller answers with a validation response.
+ * no custom port. Signed query parameters are preserved for the download.
  */
-export const parseAttachmentUrl = (raw: string): Option.Option<URL> => {
-    let url: URL;
-
-    try {
-        url = new URL(raw);
-    } catch {
-        return Option.none();
-    }
-
-    if (url.protocol !== "https:") return Option.none();
-
-    if (!DISCORD_ATTACHMENT_HOSTS.includes(url.hostname)) return Option.none();
-
-    if (
-        !url.pathname.startsWith("/attachments/") &&
-        !url.pathname.startsWith("/ephemeral-attachments/")
-    ) {
-        return Option.none();
-    }
-
+export const AttachmentUrl = Schema.String.check(
     // URL normalizes an explicit `:443` to an empty `port`, but the request
     // boundary must reject custom ports (including that explicit default).
-    const authority = raw.slice("https://".length).split("/", 1)[0] ?? "";
+    Schema.makeFilter(
+        (raw: string) => !(raw.slice("https://".length).split("/", 1)[0] ?? "").includes(":"),
+    ),
+).pipe(
+    Schema.decodeTo(
+        Schema.URLFromString.check(
+            Schema.makeFilter(
+                (url: URL) =>
+                    url.protocol === "https:" &&
+                    DISCORD_ATTACHMENT_HOSTS.includes(url.hostname) &&
+                    (url.pathname.startsWith("/attachments/") ||
+                        url.pathname.startsWith("/ephemeral-attachments/")) &&
+                    url.port === "" &&
+                    url.username === "" &&
+                    url.password === "",
+            ),
+        ),
+    ),
+    Schema.brand("Discord.AttachmentUrl"),
+);
 
-    if (authority.includes(":") || url.port !== "") return Option.none();
+export type AttachmentUrl = typeof AttachmentUrl.Type;
 
-    if (url.username !== "" || url.password !== "") return Option.none();
-
-    return Option.some(url);
-};
+/** `None` means the caller answers with a validation response. */
+export const parseAttachmentUrl = Schema.decodeOption(AttachmentUrl);
 
 /**
  * Map a download failure to one sanitized attachment error. A cap breach or
@@ -101,7 +97,7 @@ const downloadFailure = (cause: unknown): AttachmentError =>
  */
 export const downloadAttachment = (
     client: HttpClient.HttpClient,
-    url: URL,
+    url: AttachmentUrl,
 ): Effect.Effect<Buffer, AttachmentError, never> =>
     Effect.gen(function* () {
         const response = yield* client

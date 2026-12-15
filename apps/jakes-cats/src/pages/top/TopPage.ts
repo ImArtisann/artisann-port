@@ -47,36 +47,30 @@ type LeaderboardResult = AsyncResult.AsyncResult<LeaderboardPayload, CatsApiFail
 const isLoading = (result: LeaderboardResult) => AsyncResult.isInitial(result) || result.waiting;
 
 const LeaderboardRow = <M>(h: Html.H<M>, entry: LeaderboardEntry, hearts: Hearts) =>
-    Option.match(photoPagePath(entry.photo.key), {
-        onNone: () => null,
-        onSome: (path) =>
-            h.li.key(entry.photo.key).children(
-                h.a
-                    .attrs({
-                        href: path,
-                        class: "border-line bg-card hover:border-pass focus-visible:ring-ink flex items-center gap-3 rounded-2xl border p-3 transition-colors focus-visible:ring-2 focus-visible:outline-hidden",
-                    })
-                    .children(
-                        h.span
-                            .class(
-                                "text-pass w-6 shrink-0 text-right text-sm font-semibold tabular-nums",
-                            )
-                            .children(String(entry.rank)),
-                        h.img.attrs({
-                            src: entry.photo.url,
-                            alt: "A cat",
-                            width: "96",
-                            height: "96",
-                            loading: "lazy",
-                            decoding: "async",
-                            class: "size-24 shrink-0 rounded-xl object-cover",
-                        }),
-                        h.span
-                            .class("text-ink text-sm font-semibold tabular-nums")
-                            .children(`♥ ${showPhoto(entry.photo, hearts).likes}`),
-                    ),
+    h.li.key(entry.photo.key).children(
+        h.a
+            .attrs({
+                href: photoPagePath(entry.photo.key),
+                class: "border-line bg-card hover:border-pass focus-visible:ring-ink flex items-center gap-3 rounded-2xl border p-3 transition-colors focus-visible:ring-2 focus-visible:outline-hidden",
+            })
+            .children(
+                h.span
+                    .class("text-pass w-6 shrink-0 text-right text-sm font-semibold tabular-nums")
+                    .children(String(entry.rank)),
+                h.img.attrs({
+                    src: entry.photo.url,
+                    alt: "A cat",
+                    width: "96",
+                    height: "96",
+                    loading: "lazy",
+                    decoding: "async",
+                    class: "size-24 shrink-0 rounded-xl object-cover",
+                }),
+                h.span
+                    .class("text-ink text-sm font-semibold tabular-nums")
+                    .children(`♥ ${showPhoto(entry.photo, hearts).likes}`),
             ),
-    });
+    );
 
 /** The server's ranking, in its order, at the counts the visitor's own hearts reached. */
 const Leaderboard = <M>(h: Html.H<M>, entries: ReadonlyArray<LeaderboardEntry>, hearts: Hearts) =>

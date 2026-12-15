@@ -47,6 +47,24 @@ function freshProjection(snapshot: PresenceSnapshot, now: number): PresenceSnaps
     return withFreshness(snapshot, DateTime.toDateUtc(DateTime.makeUnsafe(now)));
 }
 
+/** The server owns history and freshness. A client's clock cannot extend the window. */
+function canonicalObservation(
+    validated: PresenceSnapshot,
+    current: PresenceSnapshot,
+    updatedAt: IsoTimestamp,
+) {
+    const { history: _published, ...observation } = validated;
+
+    return {
+        ...observation,
+        stale: false,
+        updatedAt,
+        ...historyField(
+            nextPresenceHistory(Option.some(current), Option.fromNullOr(observation.song)),
+        ),
+    } satisfies PresenceSnapshot;
+}
+
 /** What hosts the presence authority: its storage, the legacy KV value, peers, and clock. */
 export interface PresenceHost {
     readonly presenceStorage: PresenceStorage;
@@ -205,25 +223,13 @@ export const PresenceBehavior = <Base extends new (...args: any[]) => PresenceHo
                         return yield* unavailable("presence.publish");
                     }
 
-                    // History is owned here: whatever the publisher sent is replaced
-                    // by the stored history plus the stored song when the track changed.
-                    const { history: _published, ...observation } = validated;
-
-                    const canonical = {
-                        ...observation,
-                        // `stale` is a reader projection, never an observation fact.
-                        stale: false,
-                        updatedAt:
-                            observedAt > now
-                                ? DateTime.formatIso(DateTime.makeUnsafe(now))
-                                : observationTime,
-                        ...historyField(
-                            nextPresenceHistory(
-                                Option.some(current),
-                                Option.fromNullOr(observation.song),
-                            ),
-                        ),
-                    } satisfies PresenceSnapshot;
+                    const canonical = canonicalObservation(
+                        validated,
+                        current,
+                        observedAt > now
+                            ? DateTime.formatIso(DateTime.makeUnsafe(now))
+                            : observationTime,
+                    );
 
                     const currentAt =
                         current.updatedAt === null ? null : Date.parse(current.updatedAt);

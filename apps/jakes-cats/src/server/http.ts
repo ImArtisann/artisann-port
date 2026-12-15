@@ -7,12 +7,13 @@ import * as Schema from "effect/Schema";
 import {
     CommentInput,
     LikeInput,
+    PhotoId,
     SERVER_FAILURE_MESSAGES,
     type ServerFailureMessage,
 } from "#domain/Contracts";
 import { isAuthorized } from "./auth.ts";
 import { capRequestBody } from "./body-limit.ts";
-import { DeckService } from "./deck-service.ts";
+import { DeckService, PhotoNotFound } from "./deck-service.ts";
 import { HeartService, type HeartError } from "./heart-service.ts";
 import { jsonResponse } from "./json-response.ts";
 import {
@@ -174,8 +175,12 @@ const readRoute = Effect.fn("Cats.http.read")(function* (path: string, visitorId
                 ),
             );
 
-    if (path.startsWith("/api/photo/"))
-        return yield* deck.detail(path.slice("/api/photo/".length), visitorId).pipe(
+    if (path.startsWith("/api/photo/")) {
+        const requested = path.slice("/api/photo/".length);
+
+        return yield* Schema.decodeEffect(PhotoId)(requested).pipe(
+            Effect.mapError((cause) => new PhotoNotFound({ id: requested, cause })),
+            Effect.flatMap((id) => deck.detail(id, visitorId)),
             toHttpAnswer((refusal) =>
                 Match.valueTags(refusal, {
                     "Deck.PhotoNotFound": () =>
@@ -185,6 +190,7 @@ const readRoute = Effect.fn("Cats.http.read")(function* (path: string, visitorId
                 }),
             ),
         );
+    }
 
     return jsonResponse({ error: { code: "not_found" } }, 404);
 });

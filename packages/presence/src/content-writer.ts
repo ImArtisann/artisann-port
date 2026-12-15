@@ -88,7 +88,7 @@ export const ContentWriterAction = Schema.Union([
     ApproveAction,
     RejectAction,
     DeleteNoteAction,
-]);
+]).pipe(Schema.toTaggedUnion("action"));
 
 export type ContentWriterAction = Schema.Schema.Type<typeof ContentWriterAction>;
 
