@@ -83,6 +83,17 @@ Pass it no extra flags: each stack already gets `--yes`. Coolify deploys the
 Discord container separately from GitHub webhooks. Follow the release order
 below instead of treating this command as a migration.
 
+The presence step switches note submissions to `https://jak.es`, the default
+`WEBSITE_ORIGIN`. Until the website and redirect steps finish, PortfolioBackend
+refuses every note from the old composer on `www.artisann.dev` before Turnstile
+or Discord, and retrying cannot help. If a later step fails, rerun it until
+`jak.es` serves the composer and `artisann.dev` redirects there. To pause the
+cutover instead, redeploy presence with
+`WEBSITE_ORIGIN=https://www.artisann.dev` before the redirect is live. Browsers
+can cache the permanent redirect, so after it is live, finish the `jak.es`
+deployment instead. A deployed site and a working redirect do not prove that
+notes submit.
+
 Before the first deployment from this repo to `jak.es`, preview the existing
 Actions token with `pnpm run deploy:token --dry-run`. After separate approval,
 run `pnpm run deploy:token` to grant access to the `jak.es` zone and the visitor
@@ -304,12 +315,31 @@ interactive review buttons.
       or mismatched tokens refuse writes. Retry failed operations only after all
       consumers use the replacement. Do not substitute a Cloudflare management
       token.
-3. **Notes webhook** — the URL is a secret held in two places: `.env.discord`
-   for the bot and a presence Worker secret for the submission route. Rotating
-   the webhook means recreating it with the bot application against the same
-   private channel and updating both. Grant Manage Webhooks only while
-   provisioning, then remove it; runtime needs just View Channel, Send Messages
-   and Embed Links (permissions integer 19456).
+3. **Notes webhook** — PortfolioBackend posts each review through
+   `DISCORD_NOTES_WEBHOOK_URL`, a presence Worker secret. The bot reads and
+   edits review messages only through its own `DISCORD_NOTES_WEBHOOK_URL` and
+   `DISCORD_NOTES_WEBHOOK_ID` in `.env.discord`, so it cannot act on a review
+   that another webhook posted. A pending note exists only in its review
+   message, and resubmitting it does not post a new review. Keep the old webhook
+   until the bot switches, so no pending note is lost. If the old URL leaked,
+   delete it first and skip the review step. Its pending reviews then stay in
+   the channel, nobody can approve or reject them, and new notes fail until the
+   presence deployment. To rotate the webhook:
+    - Grant Manage Webhooks. Create a new webhook with the bot application in
+      the same private channel.
+    - Replace `DISCORD_NOTES_WEBHOOK_URL` in the Alchemy process environment and
+      the GitHub Actions secret, then run `pnpm run deploy:presence --yes`. New
+      reviews now use the new webhook. `pnpm run deploy:github` refuses while
+      `.env.discord` holds the old URL, so update that secret directly.
+    - With the bot still on the old webhook, approve or reject every review that
+      still shows buttons. Buttons on reviews from the new webhook do nothing
+      yet and stay usable.
+    - Set both `DISCORD_NOTES_WEBHOOK_URL` and `DISCORD_NOTES_WEBHOOK_ID` in
+      `.env.discord`, then restart the bot with the new environment. Startup
+      fails if the ID does not match the URL, or if the webhook does not belong
+      to the bot and the review channel.
+    - Delete the old webhook and remove Manage Webhooks. Runtime needs just View
+      Channel, Send Messages and Embed Links (permissions integer 19456).
 4. **Turnstile keys** — secret key is a Worker secret; only the site key is
    exposed to the browser.
 
